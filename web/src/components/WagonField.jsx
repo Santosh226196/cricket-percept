@@ -234,6 +234,9 @@ export default function WagonField({ shots = [], deliveries = [], hand = "right"
   }, [allShots]);
 
   const zones = useMemo(() => Array.from(new Set(allShots.map((s) => s.zone))).sort(), [allShots]);
+  const strikeRate = summary.bf ? ((summary.runs / summary.bf) * 100).toFixed(1) : "0.0";
+  const boundaries = summary[4] + summary[6];
+  const control = summary.bf ? Math.round(((summary.bf - summary[0]) / summary.bf) * 100) : 0;
 
   const showTip = (lines, p) => {
     const box = svgRef.current?.getBoundingClientRect();
@@ -269,6 +272,15 @@ export default function WagonField({ shots = [], deliveries = [], hand = "right"
             <option value="all">All</option>{zones.map((z) => <option key={z} value={z}>{z}</option>)}
           </select></label>
         </div>
+      </div>
+
+      <div className="wf-batcard">
+        <div className="wf-bat-title">TV wagon wheel <span>{hand === "left" ? "LHB" : "RHB"}</span></div>
+        <div><b>{summary.runs}</b><span>Runs</span></div>
+        <div><b>{summary.bf}</b><span>Balls</span></div>
+        <div><b>{strikeRate}</b><span>SR</span></div>
+        <div><b>{boundaries}</b><span>4s+6s</span></div>
+        <div><b>{control}%</b><span>Control</span></div>
       </div>
 
       <div className="wf-stage">
@@ -317,9 +329,9 @@ export default function WagonField({ shots = [], deliveries = [], hand = "right"
             const lx = p.x + (p.x > CX ? 7 : -7);
             return (
               <g key={`${f.name}-${i}`} tabIndex={0}
-                 onMouseEnter={() => showTip([f.name, f.type, `${Math.abs(f.angle)}°`, `${(f.distance * ropeM).toFixed(1)} m from centre`], p)}
+                 onMouseEnter={() => showTip([f.name, f.type, `${Math.abs(f.angle)}°`, `${(f.distance * ropeM).toFixed(1)} m from batter`], p)}
                  onMouseLeave={() => setTip(null)}
-                 onFocus={() => showTip([f.name, f.type, `${Math.abs(f.angle)}°`, `${(f.distance * ropeM).toFixed(1)} m from centre`], p)}
+                 onFocus={() => showTip([f.name, f.type, `${Math.abs(f.angle)}°`, `${(f.distance * ropeM).toFixed(1)} m from batter`], p)}
                  onBlur={() => setTip(null)}>
                 {f.type === "umpire"
                   ? <rect x={p.x - 5.5} y={p.y - 5.5} width="11" height="11" fill={fill} stroke="#fff" strokeWidth="1" />
