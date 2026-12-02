@@ -1,0 +1,33 @@
+.f3d-shell{display:flex;flex-direction:column;gap:8px;min-width:0}
+.f3d{position:relative;height:460px;border-radius:10px;overflow:hidden;background:#0a1620;border:1px solid #26384a}
+.f3d-canvas{position:absolute;inset:0}
+.f3d-canvas canvas{display:block;width:100%;height:100%}
+.f3d-bar{display:flex;flex-wrap:wrap;align-items:center;gap:6px;padding:7px 8px;border-radius:10px;
+  background:#16222e;border:1px solid #26384a}
+.f3d-bar button,.f3d-bar select{background:rgba(16,32,44,.96);border:1px solid #3b5264;border-radius:8px;
+  padding:6px 10px;color:#eaf2f7;font:inherit;font-size:.8rem;cursor:pointer;min-height:32px}
+.f3d-bar button:hover{border-color:#8fa3b5}
+.f3d-bar button.on{background:#7bd389;border-color:#7bd389;color:#0b1a10;font-weight:700}
+.f3d-bar button:focus-visible,.f3d-bar select:focus-visible{outline:2px solid #7bd389;outline-offset:2px}
+.f3d-bar select{min-width:120px}
+.f3d-hud{position:absolute;top:10px;right:10px;z-index:2;display:grid;gap:1px;min-width:150px;padding:10px 12px;border-radius:10px;background:rgba(10,22,32,.9);border:1px solid var(--c);color:#eaf2f7}
+.f3d-hud b{font-size:2rem;line-height:1;color:var(--c);font-variant-numeric:tabular-nums}
+.f3d-hud b small{font-size:.75rem;color:#8fa3b5}
+.f3d-hud span{font-size:.78rem;color:#c6d4de}
+.f3d-legend{position:absolute;bottom:8px;left:10px;right:10px;z-index:2;display:flex;flex-wrap:wrap;gap:12px;color:#a9bccb;font-size:.75rem;pointer-events:none}
+.f3d-legend span{display:flex;align-items:center;gap:5px}
+.f3d-legend i{width:10px;height:10px;border-radius:50%;display:inline-block}
+@media(max-width:720px){
+  .f3d{height:360px}
+  .f3d-bar{gap:4px;padding:6px}
+  .f3d-bar button{flex:1 1 auto;min-width:0;padding:7px 6px;font-size:.74rem;text-align:center}
+  .f3d-bar select{flex:1 1 100%;min-width:0;width:100%}
+  .f3d-hud{top:auto;bottom:30px;right:6px;min-width:0;padding:7px 9px}
+  .f3d-hud b{font-size:1.45rem}
+  .f3d-legend{gap:6px;bottom:5px;left:6px;right:6px;font-size:.68rem}
+}
+@media(max-width:420px){.f3d{height:320px}.f3d-bar button{font-size:.7rem;padding:6px 4px}}
+@media(orientation:landscape) and (max-height:560px){
+  .f3d{height:68vh;min-height:230px}
+  .f3d-bar button{flex:0 1 auto}
+}

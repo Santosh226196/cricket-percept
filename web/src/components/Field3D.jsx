@@ -1,0 +1,529 @@
+import { useEffect, useRef, useState } from "react";
+import * as THREE from "three";
+import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
+import { PITCH_M, STUMP_W } from "../lib/cricketMath";
+import { HALF_PITCH_W } from "../lib/pitch";
+import { FIELDERS, fielderForAngle } from "../lib/match";
+import "./Field3D.css";
+
+const VIEWS = {
+  bowler: { pos: [0, 11, 34], target: [0, 1, 10] },
+  batter: { pos: [-26, 15, -20], target: [0, 2, 5] },
+  batting: { pos: [0, 9, -16], target: [0, 2, 14] },
+  top: { pos: [0, 82, 0.01], target: [0, 0, 10] },
+};
+
+const ZONES = [
+  [-90, -60, "Fine leg", "#b98cff"], [-60, -30, "Square leg", "#7bd389"],
+  [-30, -12, "Mid-wicket", "#5da9e9"], [-12, 12, "Straight", "#7bd389"],
+  [12, 30, "Mid-off", "#5da9e9"], [30, 60, "Cover", "#ffd166"], [60, 90, "Point", "#f4a261"],
+];
+
+/* ── procedural, hand-painted-style textures (no downloads, offline safe) ── */
+function grassTexture() {
+  const c = document.createElement("canvas"); c.width = c.height = 512;
+  const g = c.getContext("2d");
+  g.fillStyle = "#2f6b3c"; g.fillRect(0, 0, 512, 512);
+  for (let y = 0; y < 512; y += 64) {
+    g.fillStyle = (y / 64) % 2 ? "rgba(255,255,255,.035)" : "rgba(0,40,10,.055)";
+    g.fillRect(0, y, 512, 64);                       // mowing stripes
+  }
+  for (let i = 0; i < 18000; i++) {
+    const x = Math.random() * 512, y = Math.random() * 512;
+    g.fillStyle = Math.random() > .5 ? "rgba(190,230,150,.10)" : "rgba(8,40,16,.12)";
+    g.fillRect(x, y, 2, 3);
+  }
+  const t = new THREE.CanvasTexture(c);
+  t.wrapS = t.wrapT = THREE.RepeatWrapping; t.repeat.set(5, 5);
+  t.colorSpace = THREE.SRGBColorSpace;
+  return t;
+}
+
+function pitchTexture() {
+  const c = document.createElement("canvas"); c.width = 256; c.height = 512;
+  const g = c.getContext("2d");
+  g.fillStyle = "#c3a074"; g.fillRect(0, 0, 256, 512);
+  for (let i = 0; i < 9000; i++) {
+    g.fillStyle = Math.random() > .5 ? "rgba(255,240,200,.09)" : "rgba(90,60,30,.10)";
+    g.fillRect(Math.random() * 256, Math.random() * 512, 3, 2);
+  }
+  g.strokeStyle = "rgba(92,62,34,.28)"; g.lineWidth = 1.5;   // cracks and scuffs
+  for (let i = 0; i < 26; i++) {
+    const x = Math.random() * 256, y = Math.random() * 512;
+    g.beginPath(); g.moveTo(x, y);
+    g.lineTo(x + (Math.random() - .5) * 24, y + Math.random() * 40); g.stroke();
+  }
+  for (const y of [40, 460]) {                               // footmarks at the creases
+    for (let i = 0; i < 14; i++) {
+      g.fillStyle = "rgba(80,54,30,.22)";
+      g.beginPath(); g.ellipse(40 + Math.random() * 176, y + Math.random() * 24, 5, 9, 0, 0, 7); g.fill();
+    }
+  }
+  const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace;
+  return t;
+}
+
+function labelSprite(text, color = "#eaf2f7", size = 44, scale = 8) {
+  const c = document.createElement("canvas"); c.width = 320; c.height = 80;
+  const g = c.getContext("2d");
+  g.font = `700 ${size}px system-ui, sans-serif`;
+  g.textAlign = "center"; g.textBaseline = "middle";
+  g.lineWidth = 7; g.strokeStyle = "rgba(6,16,22,.85)"; g.strokeText(text, 160, 40);
+  g.fillStyle = color; g.fillText(text, 160, 40);
+  const tex = new THREE.CanvasTexture(c); tex.colorSpace = THREE.SRGBColorSpace;
+  const s = new THREE.Sprite(new THREE.SpriteMaterial({ map: tex, transparent: true, depthTest: false }));
+  s.scale.set(scale, scale / 4, 1);
+  return s;
+}
+
+/** Ground sector between two angles (0° = straight down the ground, +° = off side). */
+function sector(rInner, rOuter, lo, hi, color) {
+  const verts = [], n = 18;
+  for (let i = 0; i < n; i++) {
+    const a0 = ((lo + (hi - lo) * i / n) * Math.PI) / 180;
+    const a1 = ((lo + (hi - lo) * (i + 1) / n) * Math.PI) / 180;
+    const p = (r, a) => [r * Math.sin(a), 0, r * Math.cos(a)];
+    verts.push(...p(rInner, a0), ...p(rOuter, a0), ...p(rOuter, a1));
+    verts.push(...p(rInner, a0), ...p(rOuter, a1), ...p(rInner, a1));
+  }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute("position", new THREE.Float32BufferAttribute(verts, 3));
+  geo.computeVertexNormals();
+  return new THREE.Mesh(geo, new THREE.MeshBasicMaterial({
+    color, transparent: true, opacity: .16, side: THREE.DoubleSide, depthWrite: false,
+  }));
+}
+
+/** Low-poly player built from primitives; faces the bowler (+z). */
+function player({ batting, hand, batRef }) {
+  const g = new THREE.Group();
+  const kit = batting
+    ? { shirt: "#1d4e89", pants: "#f4f7fa", helm: "#16305a", glove: "#e5383b" }
+    : { shirt: "#a33030", pants: "#e8edf2", helm: "#e8edf2", glove: "#333" };
+  const mat = (c) => new THREE.MeshStandardMaterial({ color: c, roughness: .8 });
+  const box = (w, h, d, c, x, y, z) => {
+    const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat(c));
+    m.position.set(x, y, z); g.add(m); return m;
+  };
+  box(.46, .72, .3, kit.shirt, 0, 1.15, 0);             // torso
+  box(.42, .62, .34, kit.pants, -.14, .42, .02);        // pads
+  box(.42, .62, .34, kit.pants, .14, .42, .02);
+  box(.26, .28, .26, kit.helm, 0, 1.66, .02);           // helmet
+  box(.14, .44, .14, kit.shirt, -.33, 1.14, .02);       // arms
+  box(.14, .44, .14, kit.shirt, .33, 1.14, .02);
+  const side = batting ? (hand === "right" ? 1 : -1) : 1;
+  const bat = new THREE.Mesh(new THREE.CylinderGeometry(.035, .048, .92, 8), mat("#a9743f"));
+  bat.position.set(side * .48, .82, .3); bat.rotation.z = side * .45;
+  g.add(bat); if (batRef) batRef.current = bat;
+  const glove = new THREE.Mesh(new THREE.SphereGeometry(.09, 10, 8), mat(kit.glove));
+  glove.position.set(side * .36, 1.02, .16); g.add(glove);
+  return g;
+}
+
+/** 3D cricket ground in the style of a textured, game-ready street pitch. */
+export default function Field3D({ mode, report, points = [], ropeM = 65, hand = "right", power = null, score = null, runs = 0, deliveries = [] }) {
+  const mountRef = useRef(null);
+  const controlsRef = useRef(null);
+  const batRef = useRef(null);
+  const groundRef = useRef(null);
+  const viewRef = useRef(mode === "batter" ? "shot" : "bowler");
+  const [view, setView] = useState(viewRef.current);
+  const [showZones, setShowZones] = useState(mode === "batter");
+  const [showFielders, setShowFielders] = useState(true);
+  const [placing, setPlacing] = useState(false);
+  const [custom, setCustom] = useState([]);
+  const [fielderName, setFielderName] = useState("Fielder");
+  viewRef.current = view;
+
+  /** Broadcast-style batting camera: zoom in from the batter along the shot. */
+  const shotCam = () => {
+    const a = ((report?.direction?.angleDeg ?? 0) * Math.PI) / 180;
+    const d = Math.min(ropeM * .8, Math.max(16, report?.distance || 24));
+    return {
+      pos: [-Math.sin(a) * 7, 6.5, -10],
+      target: [Math.sin(a) * d * .55, 1.5, Math.cos(a) * d * .55],
+    };
+  };
+
+  useEffect(() => {
+    const mount = mountRef.current;
+    if (!mount) return;
+    const textures = [];
+
+    const scene = new THREE.Scene();
+    scene.background = new THREE.Color("#0a1620");
+    scene.fog = new THREE.Fog("#0a1620", ropeM * 1.05, ropeM * 2.8);
+    const camera = new THREE.PerspectiveCamera(48, 1, .1, 700);
+    const renderer = new THREE.WebGLRenderer({ antialias: true });
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+    renderer.outputColorSpace = THREE.SRGBColorSpace;
+    mount.appendChild(renderer.domElement);
+
+    const controls = new OrbitControls(camera, renderer.domElement);
+    controls.enableDamping = true; controls.dampingFactor = .08;
+    controls.maxPolarAngle = Math.PI / 2.03;
+    controls.minDistance = 4; controls.maxDistance = ropeM * 2.4;
+    controls.enabled = !placing;                         // tap-to-place vs orbit
+    controlsRef.current = controls;
+    const preset = viewRef.current === "shot" ? shotCam() : VIEWS[viewRef.current];
+    camera.position.set(...preset.pos);
+    controls.target.set(...preset.target); controls.update();
+
+    scene.add(new THREE.HemisphereLight("#e6f2e2", "#1a3324", 1.35));
+    const sun = new THREE.DirectionalLight("#fff3d6", 1.7);
+    sun.position.set(-28, 48, 18); scene.add(sun);
+    const solid = (color, extra = {}) => new THREE.MeshStandardMaterial({ color, roughness: .9, ...extra });
+
+    /* ground + painted markings */
+    const grass = grassTexture(); textures.push(grass);
+    const ground = new THREE.Mesh(new THREE.CircleGeometry(ropeM + 12, 128),
+      new THREE.MeshStandardMaterial({ map: grass, roughness: 1 }));
+    ground.rotation.x = -Math.PI / 2; ground.position.y = -.04; scene.add(ground);
+    groundRef.current = ground;
+
+    const line = (radius, color, y = .02, opacity = 1) => {
+      const m = new THREE.Mesh(new THREE.TorusGeometry(radius, .035, 4, 160),
+        new THREE.MeshBasicMaterial({ color, transparent: opacity < 1, opacity }));
+      m.rotation.x = -Math.PI / 2; m.position.set(0, y, PITCH_M / 2); scene.add(m);
+    };
+    line(ropeM, "#f7fbff");                               // boundary line
+    line(27.43, "#f7fbff", .015, .45);                    // 30-yard circle
+    line(ropeM - .9, "#eaf2f7", .05);                     // inner rope line
+
+    /* rope + posts */
+    const rope = new THREE.Mesh(new THREE.TorusGeometry(ropeM, .075, 8, 160), solid("#f7fbff", { emissive: "#5a7180" }));
+    rope.rotation.x = -Math.PI / 2; rope.position.y = .12; scene.add(rope);
+    for (let i = 0; i < 24; i++) {
+      const a = (i / 24) * Math.PI * 2;
+      const p = new THREE.Mesh(new THREE.CylinderGeometry(.05, .06, .55, 6), solid("#d7e0e7"));
+      p.position.set(Math.sin(a) * ropeM, .27, PITCH_M / 2 + Math.cos(a) * ropeM);
+      scene.add(p);
+    }
+
+    /* pitch: dirt strip, creases, stumps */
+    const dirt = pitchTexture(); textures.push(dirt);
+    const pitch = new THREE.Mesh(new THREE.BoxGeometry(HALF_PITCH_W * 2, .07, PITCH_M),
+      new THREE.MeshStandardMaterial({ map: dirt, roughness: 1 }));
+    pitch.position.set(0, .005, PITCH_M / 2); scene.add(pitch);
+    [0, 1.22, PITCH_M - 1.22, PITCH_M].forEach((z) => {
+      const c = new THREE.Mesh(new THREE.BoxGeometry(HALF_PITCH_W * 2, .015, .06),
+        new THREE.MeshBasicMaterial({ color: "#fffdef" }));
+      c.position.set(0, .05, z); scene.add(c);
+    });
+    [0, PITCH_M].forEach((z) => {
+      [-STUMP_W, 0, STUMP_W].forEach((x) => {
+        const s = new THREE.Mesh(new THREE.CylinderGeometry(.026, .026, .72, 8), solid("#f7fbff"));
+        s.position.set(x, .4, z); scene.add(s);
+      });
+      const bail = new THREE.Mesh(new THREE.CylinderGeometry(.012, .012, STUMP_W * 2, 6), solid("#e8c15a"));
+      bail.rotation.x = Math.PI / 2; bail.position.set(0, .73, z); scene.add(bail);
+    });
+
+    /* street-ground props: sightscreen, scoreboard, floodlights, fence, hoardings */
+    const screen = new THREE.Mesh(new THREE.BoxGeometry(12, 4, .2), solid("#17324a"));
+    screen.position.set(0, 2, PITCH_M + 8); scene.add(screen);
+    const boardCanvas = document.createElement("canvas"); boardCanvas.width = 512; boardCanvas.height = 256;
+    const bg = boardCanvas.getContext("2d");
+    bg.fillStyle = "#10202c"; bg.fillRect(0, 0, 512, 256);
+    bg.fillStyle = "#7bd389"; bg.font = "700 54px system-ui"; bg.textAlign = "center";
+    bg.fillText("CRICKET", 256, 70);
+    bg.fillStyle = "#eaf2f7"; bg.font = "800 92px system-ui";
+    bg.fillText(score ? `${score.runs}/${score.wickets}` : "0/0", 256, 168);
+    bg.fillStyle = "#8fa3b5"; bg.font = "500 34px system-ui";
+    bg.fillText(score ? `${score.overs} ov · RR ${score.runRate.toFixed(1)}` : "0.0 ov", 256, 218);
+    const boardTex = new THREE.CanvasTexture(boardCanvas); boardTex.colorSpace = THREE.SRGBColorSpace;
+    textures.push(boardTex);
+    const board = new THREE.Mesh(new THREE.PlaneGeometry(9, 4.5), new THREE.MeshBasicMaterial({ map: boardTex }));
+    board.position.set(-ropeM + 5, 3, PITCH_M / 2 + 14); board.lookAt(0, 3, PITCH_M / 2); scene.add(board);
+
+    for (let i = 0; i < 4; i++) {
+      const a = Math.PI / 4 + i * Math.PI / 2;
+      const x = Math.sin(a) * (ropeM - 4), z = PITCH_M / 2 + Math.cos(a) * (ropeM - 4);
+      const tower = new THREE.Mesh(new THREE.CylinderGeometry(.22, .38, 17, 8), solid("#5c6b75"));
+      tower.position.set(x, 8.5, z); scene.add(tower);
+      const lamps = new THREE.Mesh(new THREE.BoxGeometry(3.5, 1.6, .5),
+        solid("#fff3cf", { emissive: "#fff0c0", emissiveIntensity: 1.1 }));
+      lamps.position.set(x, 17, z); lamps.lookAt(0, 2, PITCH_M / 2); scene.add(lamps);
+    }
+    for (let i = 0; i < 60; i++) {
+      const a = (i / 60) * Math.PI * 2;
+      const p = new THREE.Mesh(new THREE.CylinderGeometry(.035, .045, 2.2, 5), solid("#8899a4"));
+      p.position.set(Math.sin(a) * (ropeM + 5), 1.1, PITCH_M / 2 + Math.cos(a) * (ropeM + 5));
+      scene.add(p);
+      if (i % 2 === 0) {
+        const rail = new THREE.Mesh(new THREE.BoxGeometry(2.15, .05, .05), solid("#8899a4"));
+        rail.position.set(Math.sin(a + .05) * (ropeM + 5), 1.4, PITCH_M / 2 + Math.cos(a + .05) * (ropeM + 5));
+        rail.rotation.y = -a; scene.add(rail);
+      }
+    }
+    for (let i = 0; i < 12; i++) {                          // advertising hoardings
+      const a = (i / 12) * Math.PI * 2 + .1;
+      const h = new THREE.Mesh(new THREE.BoxGeometry(8, .95, .18),
+        solid(["#1d4e89", "#a33030", "#7bd389", "#e8c15a"][i % 4]));
+      h.position.set(Math.sin(a) * (ropeM + 2.5), .5, PITCH_M / 2 + Math.cos(a) * (ropeM + 2.5));
+      h.rotation.y = -a; scene.add(h);
+    }
+
+    /* players */
+    const batter = player({ batting: true, hand, batRef });
+    batter.position.set(hand === "right" ? -.3 : .3, 0, .9); scene.add(batter);
+    const bowler = player({ batting: false, hand });
+    bowler.position.set(.4, 0, PITCH_M + 1.4); bowler.rotation.y = Math.PI; scene.add(bowler);
+
+    /* fielding zones and wagon-wheel spokes for batting analysis */
+    const battingDeliveries = deliveries.filter((d) => Number.isFinite(d?.angleDeg) || d?.shotResult?.direction);
+    if (showZones && (mode === "batter" || battingDeliveries.length)) {
+      ZONES.forEach(([lo, hi, name, color]) => {
+        scene.add(sector(6, ropeM * .9, lo, hi, color));
+        const mid = (lo + hi) / 2, r = ropeM * .68, a = (mid * Math.PI) / 180;
+        const tag = labelSprite(name, color, 38);
+        tag.position.set(r * Math.sin(a), 1.2, r * Math.cos(a)); scene.add(tag);
+      });
+    }
+    if (mode === "batter" && battingDeliveries.length) {
+      battingDeliveries.slice(-6).forEach((d) => {
+        const a = ((d.angleDeg ?? d.shotResult?.direction?.angleDeg ?? 0) * Math.PI) / 180;
+        const len = Math.min(ropeM * .85, Math.max(10, d.carry || 20));
+        const col = d.runs >= 6 ? "#e5383b" : d.runs >= 4 ? "#ffd166" : d.runs > 0 ? "#7bd389" : "#5da9e9";
+        const pts = [new THREE.Vector3(0, .12, .6), new THREE.Vector3(Math.sin(a) * len, .12, Math.cos(a) * len)];
+        scene.add(new THREE.Line(new THREE.BufferGeometry().setFromPoints(pts),
+          new THREE.LineBasicMaterial({ color: col, transparent: true, opacity: .7 })));
+        const runsTag = labelSprite(`${d.runs === -1 ? "W" : d.runs}`, col, 30, 2.6);
+        runsTag.position.set(Math.sin(a) * len, 1, Math.cos(a) * len); scene.add(runsTag);
+      });
+    }
+
+    /* fielders: fixed positions + any points the user taps onto the ground */
+    if (showFielders) {
+      const fielder = (x, z, name, color) => {
+        const g = new THREE.Group();
+        const body = new THREE.Mesh(new THREE.CylinderGeometry(.16, .21, 1.05, 8), solid(color));
+        body.position.y = .55; g.add(body);
+        const head = new THREE.Mesh(new THREE.SphereGeometry(.15, 10, 8), solid("#e8c9a0"));
+        head.position.y = 1.23; g.add(head);
+        const tag = labelSprite(name, color, 32, 4.4);
+        tag.position.y = 1.75; g.add(tag);
+        g.position.set(x, 0, z); scene.add(g);
+      };
+      FIELDERS.forEach((f, i) => {
+        const x = hand === "left" ? -f.x : f.x;
+        fielder(x, f.z, f.n, i === 0 ? "#e5383b" : "#d7e0e7");
+      });
+      custom.forEach((p) => fielder(p.x, p.z, p.n, "#ffd166"));
+    }
+
+    /* ball movement projected onto the ground (red line) and swing trail */
+    const srcPts = report?.path ?? points ?? [];
+    const groundPts = srcPts
+      .filter((p) => Number.isFinite(p?.x) && Number.isFinite(p?.z))
+      .map((p) => new THREE.Vector3(p.x, .1, p.z));
+    if (groundPts.length > 1) {
+      scene.add(new THREE.Line(
+        new THREE.BufferGeometry().setFromPoints(groundPts),
+        new THREE.LineBasicMaterial({ color: "#e5383b" })
+      ));
+      const startDot = new THREE.Mesh(new THREE.CircleGeometry(.22, 16), new THREE.MeshBasicMaterial({ color: "#e5383b" }));
+      startDot.rotation.x = -Math.PI / 2;
+      startDot.position.copy(groundPts[0]); startDot.position.y = .11; scene.add(startDot);
+    }
+    if (mode === "bowler" && srcPts.length > 1) {
+      // Blue line shows deviation/swing at bounce height along the path.
+      const swingPts = srcPts.map((p) => new THREE.Vector3(p.x, Math.max(.08, p.y || .08), p.z));
+      scene.add(new THREE.Line(new THREE.BufferGeometry().setFromPoints(swingPts),
+        new THREE.LineBasicMaterial({ color: "#5da9e9", transparent: true, opacity: .95 })));
+      const release = srcPts[0], end = srcPts[srcPts.length - 1];
+      const straight = [new THREE.Vector3(release.x, .1, release.z), new THREE.Vector3(release.x, .1, end.z)];
+      scene.add(new THREE.Line(new THREE.BufferGeometry().setFromPoints(straight),
+        new THREE.LineDashedMaterial({ color: "#f7fbff", dashSize: .5, gapSize: .35, transparent: true, opacity: .7 }).clone()));
+      scene.children[scene.children.length - 1].computeLineDistances();
+    }
+
+    /* completed runs: red lane lines between the two creases */
+    if (runs > 0) {
+      const lanes = Math.min(runs, 3);
+      for (let i = 0; i < lanes; i++) {
+        const x = (i - (lanes - 1) / 2) * .6;
+        const a = new THREE.Vector3(x, .13, 1.4), b = new THREE.Vector3(x, .13, PITCH_M - 1.4);
+        scene.add(new THREE.Line(new THREE.BufferGeometry().setFromPoints([a, b]),
+          new THREE.LineBasicMaterial({ color: "#e5383b" })));
+        scene.add(new THREE.ArrowHelper(new THREE.Vector3(0, 0, -1), b, 1.4, 0xe5383b, .55, .3));
+      }
+      const tag = labelSprite(`${runs} RUN${runs === 1 ? "" : "S"}`, "#e5383b", 40, 7);
+      tag.position.set(0, 1.4, PITCH_M / 2); scene.add(tag);
+    }
+
+    /* measured flight */
+    const raw = report?.path ?? points;
+    const valid = raw.filter((p) => Number.isFinite(p.x) && Number.isFinite(p.y) && Number.isFinite(p.z));
+    const tube = (pts, color, radius = .085) => {
+      if (pts.length < 2) return;
+      const curve = new THREE.CatmullRomCurve3(pts.map((p) => new THREE.Vector3(p.x, Math.max(.07, p.y), p.z)));
+      scene.add(new THREE.Mesh(new THREE.TubeGeometry(curve, Math.max(12, pts.length * 2), radius, 6, false),
+        solid(color, { emissive: color, emissiveIntensity: .28 })));
+    };
+    if (mode === "bowler" && report?.bounce) {
+      tube(valid.filter((p) => p.t <= report.bounce.t), "#e5383b");
+      tube([report.bounce, ...valid.filter((p) => p.t > report.bounce.t)], "#ffd166");
+    } else if (mode === "batter") {
+      tube(report?.path ?? [], "#ffd166", .085);       // projected carry + roll
+      tube(valid, "#e5383b", .06);                     // measured post-contact flight
+    } else tube(valid, "#e5383b");
+
+    const marker = (p, color, r = .28) => {
+      const m = new THREE.Mesh(new THREE.SphereGeometry(r, 16, 12),
+        solid(color, { emissive: color, emissiveIntensity: .6 }));
+      m.position.set(p.x, Math.max(.14, p.y ?? 0), p.z); scene.add(m);
+    };
+    if (mode === "bowler" && report?.bounce) marker(report.bounce, "#ff3b3b");
+    if (mode === "batter" && points.length) marker(points[0], "#7bd389", .22);
+    if (mode === "batter" && report?.path?.length) {
+      const land = report.path[report.path.length - 1];
+      marker(land, "#ffd166", .34);
+      const ring = new THREE.Mesh(new THREE.TorusGeometry(.9, .06, 6, 32), new THREE.MeshBasicMaterial({ color: "#ffd166" }));
+      ring.rotation.x = -Math.PI / 2; ring.position.set(land.x, .08, land.z); scene.add(ring);
+    }
+
+    if (mode === "batter" && report?.direction) {
+      const a = (report.direction.angleDeg * Math.PI) / 180;
+      const land = report.path?.[report.path.length - 1];
+      const from = new THREE.Vector3(0, .35, .6);
+      const to = land && Number.isFinite(land.x)
+        ? new THREE.Vector3(land.x, .35, land.z)
+        : new THREE.Vector3(Math.sin(a) * Math.min(ropeM * .9, Math.max(8, report.distance || 25)), .35,
+          Math.cos(a) * Math.min(ropeM * .9, Math.max(8, report.distance || 25)));
+      const vec = to.clone().sub(from);
+      const len = Math.max(4, vec.length());
+      scene.add(new THREE.ArrowHelper(vec.normalize(), from, len, 0xe5383b, 2.8, 1.4));
+
+      // Highlight the fielder nearest the landing point (angle fallback).
+      const target = land && Number.isFinite(land.x)
+        ? FIELDERS.map((f) => ({ ...f, d: Math.hypot(Math.abs(land.x) - Math.abs(f.x), land.z - f.z) }))
+          .sort((p, q) => p.d - q.d)[0].n
+        : fielderForAngle(report.direction.angleDeg);
+      const fx = hand === "left" ? -1 : 1;
+      const fp = FIELDERS.find((f) => f.n === target) || { x: Math.sin(a) * len * .7, z: Math.cos(a) * len * .7, n: target };
+      const hx = fx * fp.x, hz = fp.z;
+      const ring = new THREE.Mesh(new THREE.RingGeometry(1.1, 1.45, 36), new THREE.MeshBasicMaterial({ color: "#ffd166", side: THREE.DoubleSide }));
+      ring.rotation.x = -Math.PI / 2; ring.position.set(hx, .09, hz); scene.add(ring);
+      const tag = labelSprite(`${target} fields`, "#ffd166", 34, 5.5);
+      tag.position.set(hx, 2.2, hz); scene.add(tag);
+    } else if (mode === "bowler" && report?.bounce && valid.length) {
+      const from = new THREE.Vector3(valid[0].x, .35, valid[0].z);
+      const to = new THREE.Vector3(report.bounce.x, .35, report.bounce.z);
+      const d = to.clone().sub(from);
+      if (d.length() > .5) scene.add(new THREE.ArrowHelper(d.clone().normalize(), from, Math.min(d.length(), 25), 0x5da9e9, 2, 1));
+    }
+
+    /* tap on the ground to point a fielder */
+    const raycaster = new THREE.Raycaster();
+    const onPick = (event) => {
+      if (!placing || !groundRef.current) return;
+      const rect = renderer.domElement.getBoundingClientRect();
+      const ndc = new THREE.Vector2(
+        ((event.clientX - rect.left) / rect.width) * 2 - 1,
+        -((event.clientY - rect.top) / rect.height) * 2 + 1
+      );
+      raycaster.setFromCamera(ndc, camera);
+      const hit = raycaster.intersectObject(groundRef.current)[0];
+      if (hit) setCustom((c) => [...c, { x: hit.point.x, z: hit.point.z, n: fielderName }]);
+    };
+    renderer.domElement.addEventListener("pointerdown", onPick);
+
+    /* resize + render loop */
+    const resize = () => {
+      const w = mount.clientWidth, h = mount.clientHeight;
+      if (!w || !h) return;
+      renderer.setSize(w, h, false); camera.aspect = w / h; camera.updateProjectionMatrix();
+    };
+    const ro = new ResizeObserver(resize); ro.observe(mount); resize();
+    let raf;
+    const animate = () => {
+      raf = requestAnimationFrame(animate);
+      const t = performance.now() / 1000;
+      if (batRef.current) batRef.current.rotation.z = (hand === "right" ? 1 : -1) * (.45 + Math.sin(t * 1.3) * .12);
+      controls.update(); renderer.render(scene, camera);
+    };
+    animate();
+
+    return () => {
+      cancelAnimationFrame(raf); ro.disconnect(); controls.dispose();
+      renderer.domElement.removeEventListener("pointerdown", onPick);
+      groundRef.current = null;
+      scene.traverse((o) => {
+        if (o.geometry) o.geometry.dispose();
+        if (o.material) (Array.isArray(o.material) ? o.material : [o.material]).forEach((m) => m.dispose());
+      });
+      textures.forEach((t) => t.dispose());
+      renderer.dispose();
+      if (renderer.domElement.parentNode === mount) mount.removeChild(renderer.domElement);
+      controlsRef.current = null; batRef.current = null;
+    };
+  }, [report, points, ropeM, mode, hand, showZones, score, runs, showFielders, placing, custom, deliveries, fielderName]);
+
+  useEffect(() => {
+    const cam = controlsRef.current?.object;
+    const ctl = controlsRef.current;
+    if (!cam || !ctl) return;
+    const p = view === "shot" ? shotCam() : VIEWS[view];
+    if (!p) return;
+    const fromP = cam.position.clone(), fromT = ctl.target.clone();
+    const toP = new THREE.Vector3(...p.pos), toT = new THREE.Vector3(...p.target);
+    let raf; const start = performance.now();
+    const ease = (t) => 1 - Math.pow(1 - t, 3);
+    const step = (now) => {
+      const t = Math.min(1, (now - start) / 650);
+      const e = ease(t);
+      cam.position.lerpVectors(fromP, toP, e);
+      ctl.target.lerpVectors(fromT, toT, e);
+      ctl.update();
+      if (t < 1) raf = requestAnimationFrame(step);
+    };
+    raf = requestAnimationFrame(step);
+    return () => cancelAnimationFrame(raf);
+  }, [view, report, ropeM]);
+
+  const batting = mode === "batter";
+  return (
+    <div className="f3d-shell">
+      {/* Controls live above the canvas — never on top of the ground. */}
+      <div className="f3d-bar" role="toolbar" aria-label="3D ground controls">
+        {Object.keys(VIEWS).map((key) => (
+          <button key={key} className={view === key ? "on" : ""} onClick={() => setView(key)}>
+            {key === "top" ? "Top" : key === "bowler" ? "Bowler" : key === "batting" ? "Batting" : "Batter"}
+          </button>
+        ))}
+        {batting && <button className={view === "shot" ? "on" : ""} onClick={() => setView("shot")}>Shot cam</button>}
+        <button className={showZones ? "on" : ""} onClick={() => setShowZones((v) => !v)}>Zones</button>
+        <button className={showFielders ? "on" : ""} onClick={() => setShowFielders((v) => !v)}>Fielders</button>
+        <select aria-label="Fielder name" value={fielderName} onChange={(e) => setFielderName(e.target.value)}>
+          {["Fielder", "Short third", "Deep third", "Fine leg", "Deep fine leg", "Square leg", "Deep square leg", "Mid-wicket", "Long-on", "Long-off", "Cover", "Point", "Third man"].map((n) => <option key={n}>{n}</option>)}
+        </select>
+        <button className={placing ? "on" : ""} onClick={() => setPlacing((v) => !v)}>
+          {placing ? `Tap to place ${fielderName}…` : "Place fielder"}
+        </button>
+        {custom.length > 0 && <button onClick={() => setCustom([])}>Clear placed</button>}
+      </div>
+
+      <div className="f3d">
+        {batting && power && (
+          <div className="f3d-hud" style={{ "--c": power.color }}>
+            <b>{power.score}<small>/100</small></b>
+            <span>{power.label}</span>
+            <span>{power.quality.label}</span>
+            <span>{report?.direction?.region ?? "–"} · {Math.round(report?.distance ?? 0)} m</span>
+          </div>
+        )}
+
+        <div ref={mountRef} className="f3d-canvas" />
+        <div className="f3d-legend">
+          <span><i style={{ background: "#e5383b" }} /> {batting ? "tracked flight" : "before bounce"}</span>
+          <span><i style={{ background: "#ffd166" }} /> {batting ? "projected landing" : "after bounce"}</span>
+          <span><i style={{ background: "#7bd389" }} /> {batting ? "contact" : "release"}</span>
+          {!batting && <span><i style={{ background: "#5da9e9" }} /> swing path / dashed = straight</span>}
+          {runs > 0 && <span><i style={{ background: "#e5383b", borderRadius: 2 }} /> {runs} run ground line</span>}
+          <span><i style={{ background: "#ffd166" }} /> placed fielder</span>
+        </div>
+      </div>
+    </div>
+  );
+}

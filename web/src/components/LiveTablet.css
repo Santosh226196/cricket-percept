@@ -1,0 +1,25 @@
+.lt{--ink:#0f1720;--panel:#16222e;--line:#26384a;--chalk:#eaf2f7;--dim:#8fa3b5;--ball:#e5383b;--turf:#7bd389;
+  max-width:760px;margin:0 auto;color:var(--chalk);font:16px/1.5 system-ui,sans-serif}
+.lt button{background:var(--panel);color:var(--chalk);border:1px solid var(--line);border-radius:10px;padding:12px 16px;font:inherit;cursor:pointer}
+.lt button:disabled{opacity:.5;cursor:not-allowed}
+.lt button.go{background:var(--turf);color:#0b1a10;border-color:var(--turf);font-weight:800;font-size:1.2rem;flex:1 1 220px}
+.lt button.stop{background:var(--ball);border-color:var(--ball);font-weight:800}
+.lt button:focus-visible,.lt input:focus-visible{outline:2px solid var(--turf);outline-offset:2px}
+.lt-top{display:flex;gap:10px;align-items:center;margin-bottom:14px;color:var(--dim)}
+.lt-top input{flex:1;background:var(--ink);border:1px solid var(--line);border-radius:8px;padding:8px;color:var(--chalk)}
+.lt-dot{width:10px;height:10px;border-radius:50%;background:var(--dim)}
+.lt-dot.connected{background:var(--turf)}.lt-dot.offline{background:var(--ball)}
+.lt-card{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:22px;margin-bottom:14px}
+.lt-big{font-size:clamp(4rem,16vw,7rem);font-weight:800;line-height:1;font-variant-numeric:tabular-nums}
+.lt-big small{font-size:1.4rem;font-weight:500;color:var(--dim)}
+.lt-call{font-size:1.3rem;margin-top:8px}.lt-warn{color:#f2b84b;margin-top:6px}
+.lt-actions{display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin-bottom:18px}
+.lt-hist{width:100%;border-collapse:collapse}.lt-hist th,.lt-hist td{text-align:left;padding:8px;border-bottom:1px solid var(--line)}
+.lt-hist th{color:var(--dim);font-weight:500}
+.lt-runs{display:inline-block;margin-top:10px;padding:5px 12px;border-radius:999px;background:#24405c;color:#bcdcff;font-weight:800;letter-spacing:.08em}
+@media(max-width:600px){
+  .lt-top{flex-wrap:wrap}.lt-top input{flex:1 1 100%}
+  .lt-actions button{flex:1 1 45%;padding:10px 8px;font-size:.95rem}
+  .lt-big{font-size:clamp(3rem,18vw,5rem)}
+  .lt-call{font-size:1.05rem}
+}

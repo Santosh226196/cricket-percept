@@ -1,0 +1,9 @@
+.pm-svg,.sm-svg{width:100%;height:auto;display:block;font-family:inherit}
+.pm-title{fill:#eaf2f7;font-size:14px;font-weight:800;letter-spacing:.06em}
+.pm-sub{fill:#8fa3b5;font-size:11px;letter-spacing:.05em}
+.pm-tick{fill:#8fa3b5;font-size:11px;font-variant-numeric:tabular-nums}
+.pm-label{fill:#eaf2f7;font-size:12px;font-weight:700;font-variant-numeric:tabular-nums}
+.pm-label.dim,.sm-shot.dim{fill:#8fa3b5;font-weight:500}
+.pm-side{fill:#eaf2f7;font-size:12px;font-weight:800;letter-spacing:.1em}
+.sm-wedge{fill:#cfe0d5;font-size:11px;font-weight:700;letter-spacing:.04em}
+.sm-shot{fill:#eaf2f7;font-size:13px;font-weight:800;letter-spacing:.03em}

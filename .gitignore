@@ -1,0 +1,14 @@
+# Python
+service/.venv/
+service/__pycache__/
+service/machines/
+*.pyc
+*.pyo
+__pycache__/
+
+# Node
+web/node_modules/
+web/dist/
+
+# Misc
+.DS_Store
