@@ -61,10 +61,23 @@ def pick_ball_track(tracks, w):
     return best
 
 
-def analyze(grays, times, w):
-    """grays: list of 2-D uint8 arrays, times: seconds. Returns best track dict or None."""
+def analyze(grays, times, w, colors=None, detector=None):
+    """grays: list of 2-D uint8 arrays, times: seconds. Returns best track dict or None.
+
+    ``colors`` + ``detector`` enable the optional local YOLO path. If the model
+    cannot produce a stable track we fall back to motion instead of losing the ball.
+    """
+    if detector is not None and getattr(detector, 'available', False) and colors:
+        model_frames = [detector.detect(c) for c in colors]
+        best = pick_ball_track(build_tracks(model_frames, times, w, min_points=3), w)
+        if best:
+            best['detector'] = detector.kind
+            return best
     cands = [[]]
     for i in range(1, len(grays) - 1):
         cands.append(candidates(grays[i - 1], grays[i], grays[i + 1]))
     cands.append([])
-    return pick_ball_track(build_tracks(cands, times, w), w)
+    best = pick_ball_track(build_tracks(cands, times, w), w)
+    if best:
+        best['detector'] = 'motion'
+    return best

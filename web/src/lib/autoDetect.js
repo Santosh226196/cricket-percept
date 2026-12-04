@@ -82,7 +82,11 @@ export function buildTracks(frames, times, { w, maxGap = 3, minPoints = 5 } = {}
         px = last.u + (last.u - prev.u) * k;
         py = last.v + (last.v - prev.v) * k;
         const speed = Math.hypot(last.u - prev.u, last.v - prev.v) / (last.i - prev.i);
-        gate = Math.max(8, 0.45 * speed * gap + 6);
+        // A noisy blob centroid can drift a few px between frames. The old gate
+        // sat right on that jitter and split one clean delivery into several
+        // short tracks (losing the bounce entirely). Keep a floor tied to frame
+        // width and follow the predicted velocity more generously.
+        gate = Math.max(w * 0.03, 0.7 * speed * gap + 8);
       }
       cands.forEach((c, ci) => {
         const dist = Math.hypot(c.u - px, c.v - py);
@@ -103,25 +107,90 @@ export function buildTracks(frames, times, { w, maxGap = 3, minPoints = 5 } = {}
   return tracks.filter((t) => t.pts.length >= minPoints);
 }
 
-/** Pick the most ball-like track: long, straight-ish, fast, small, smooth. */
-export function pickBallTrack(tracks, { w }) {
-  let best = null;
+/** Score every track, best first. Shared by auto-scan and manual picking. */
+export function rankBallTracks(tracks, { w }) {
+  const scored = [];
   for (const tr of tracks) {
     const p = tr.pts;
     const first = p[0], last = p[p.length - 1];
     const net = Math.hypot(last.u - first.u, last.v - first.v);
     let path = 0;
     for (let k = 1; k < p.length; k++) path += Math.hypot(p[k].u - p[k - 1].u, p[k].v - p[k - 1].v);
-    if (net < w * 0.12 || net / path < 0.8) continue;      // jitter and wandering objects
+    // Cricket balls legitimately bend at the bounce and again at the bat, so a
+    // single straight-line gate rejected real release-to-shot tracks. Keep a
+    // curvature limit but allow a clear deflection.
+    if (net < w * 0.10 || net / path < 0.55) continue;     // jitter and wandering objects
     const ts = p.map((q) => q.t - first.t);
     const fu = quadFit(ts, p.map((q) => q.u)), fv = quadFit(ts, p.map((q) => q.v));
     const rms = Math.sqrt(p.reduce((a, q, k) => a + (q.u - fu(ts[k])) ** 2 + (q.v - fv(ts[k])) ** 2, 0) / p.length);
     const span = last.i - first.i + 1;
     const coverage = p.length / span;
-    const score = (p.length * net / w) * coverage / (1 + rms);
-    if (!best || score > best.score) best = { pts: p, score, rms, coverage, net };
+    const score = (p.length * net / w) * coverage / (1 + Math.min(rms, 24) / 4);
+    scored.push({ pts: p, score, rms, coverage, net });
   }
-  return best;
+  return scored.sort((a, b) => b.score - a.score);
+}
+
+/** Pick the most ball-like track: long, straight-ish, fast, small, smooth. */
+export function pickBallTrack(tracks, { w }) {
+  return rankBallTracks(tracks, { w })[0] || null;
+}
+
+/**
+ * Join fragments of the same ball. A fast delivery, a bat strike or a few
+ * missed detections can split one ball into two tracks; neither fragment then
+ * contains a full release→bounce→shot flight. We link a track's end to the
+ * start of another when their times are close and the next point lies near the
+ * velocity-predicted continuation (a generous radius allows the bat kick).
+ */
+export function stitchTracks(tracks, { w, maxGapSec = 0.4 } = {}) {
+  const list = (tracks || []).map((tr) => ({ ...tr, pts: [...tr.pts] }));
+  let changed = true;
+  while (changed) {
+    changed = false;
+    outer: for (let a = 0; a < list.length; a++) {
+      const A = list[a];
+      if (A.pts.length < 2) continue;
+      const last = A.pts[A.pts.length - 1];
+      const prev = A.pts[A.pts.length - 2];
+      const dt = last.t - prev.t;
+      if (!(dt > 1e-6)) continue;
+      const vx = (last.u - prev.u) / dt;
+      const vy = (last.v - prev.v) / dt;
+      let bestB = -1, bestD = Infinity;
+      for (let b = 0; b < list.length; b++) {
+        if (b === a) continue;
+        const first = list[b].pts[0];
+        const gap = first.t - last.t;
+        if (gap <= 0 || gap > maxGapSec) continue;
+        const pu = last.u + vx * gap;
+        const pv = last.v + vy * gap;
+        const d = Math.hypot(first.u - pu, first.v - pv);
+        // A bat strike changes direction sharply; allow a wide jump but never
+        // link across the whole frame.
+        const maxD = Math.min(w * 0.5, w * 0.14 + 260 * gap);
+        if (d <= maxD && d < bestD) { bestD = d; bestB = b; }
+      }
+      if (bestB >= 0) {
+        const B = list[bestB];
+        const extra = B.pts.filter((p) => p.t > last.t);
+        if (extra.length) {
+          A.pts = [...A.pts, ...extra];
+          list.splice(bestB, 1);
+          changed = true;
+          break outer;
+        }
+      }
+    }
+  }
+  return list;
+}
+
+/** Rank tracks after joining fragments so a split ball can score as one. */
+export function rankStitchedTracks(tracks, { w } = {}) {
+  const joined = stitchTracks(tracks, { w });
+  // Keep the originals too: a bad join must never throw away a good clean track.
+  return rankBallTracks([...(tracks || []), ...joined], { w });
 }
 
 /** Whole pipeline on already-extracted frames. */
@@ -130,5 +199,5 @@ export function analyzeFrames(grays, times, w, h, opts = {}) {
   for (let i = 1; i < grays.length - 1; i++) cands.push(motionCandidates(grays[i - 1], grays[i], grays[i + 1], w, h, opts));
   cands.push([]);
   const tracks = buildTracks(cands, times, { w, ...opts });
-  return pickBallTrack(tracks, { w });
+  return rankStitchedTracks(tracks, { w, ...opts })[0] || null;
 }

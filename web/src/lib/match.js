@@ -183,3 +183,33 @@ export function matchStats(deliveries = []) {
     perOver: perOver.reverse().slice(0, 4),
   };
 }
+
+/** Chip text for one ball: W, •, 4, 1wd, 1nb … */
+export function ballChipText(d = {}) {
+  if (d.runs === -1) return "W";
+  if (d.extraType === "Wide") return `${Math.max(1, d.runs || 1)}wd`;
+  if (d.extraType === "No-ball") return `${Math.max(1, d.runs || 1)}nb`;
+  if (d.extraType === "Bye") return `${d.runs || 1}b`;
+  if (d.extraType === "Leg-bye") return `${d.runs || 1}lb`;
+  return d.runs > 0 ? String(d.runs) : "•";
+}
+
+/**
+ * Per-ball scorecard grouped by over (wides / no-balls do not use up a ball).
+ * @returns {Array<{over:number, runs:number, wickets:number, balls:Array<{label:string, chip:string, index:number, d:object}>}>}
+ */
+export function oversWithBalls(deliveries = []) {
+  const overs = [];
+  let cur = null, legal = 0;
+  deliveries.forEach((d, index) => {
+    const overNo = Math.floor(legal / 6) + 1;
+    if (!cur || cur.over !== overNo) { cur = { over: overNo, runs: 0, wickets: 0, balls: [] }; overs.push(cur); }
+    const isLegal = d.legalBall !== false;
+    // An extra is scored against the ball that is then re-bowled (0.3wd, then 0.3).
+    cur.balls.push({ label: `${overNo - 1}.${(legal % 6) + 1}`, chip: ballChipText(d), index, d });
+    cur.runs += d.runs > 0 ? d.runs : 0;
+    if (d.runs === -1) cur.wickets++;
+    if (isLegal) legal++;
+  });
+  return overs;
+}

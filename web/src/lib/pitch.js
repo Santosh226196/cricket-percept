@@ -59,9 +59,17 @@ function smooth(values, half = 2) {
 export function trackToWorld(points, cam, { smoothHalf = 2 } = {}) {
   if (!points || points.length < 2 || !cam) return [];
   const ds = smooth(points.map((p) => Math.max(2, p.d || 10)), smoothHalf);
-  return points
+  const raw = points
     .map((p, i) => toWorld({ ...p, d: ds[i] }, cam))
     .filter((p) => Number.isFinite(p.x) && Number.isFinite(p.y) && Number.isFinite(p.z) && p.y > -2 && p.y < 6);
+  if (raw.length < 3) return raw;
+  // Ball diameter -> depth is the noisiest part of motion tracking. A short
+  // median on each world axis removes single-frame spikes without rounding off
+  // the sharp bounce and bat-contact edges we classify on.
+  const xs = smooth(raw.map((p) => p.x), 1);
+  const ys = smooth(raw.map((p) => p.y), 1);
+  const zs = smooth(raw.map((p) => p.z), 1);
+  return raw.map((p, i) => ({ ...p, x: xs[i], y: ys[i], z: zs[i] }));
 }
 
 /* ───────────── classification ───────────── */
@@ -92,9 +100,20 @@ export function lineZone(x) {
 export function findBounce(points, { ballR = BALL_R } = {}) {
   if (!points || points.length < 4) return null;
   const t0 = points[0].t;
-  // A low interior minimum is the bounce itself: fit only the descent to it.
-  let minIdx = 0;
-  for (let i = 1; i < points.length; i++) if (points[i].y < points[minIdx].y) minIdx = i;
+  // The delivery bounce is the FIRST low valley where the ball stops falling
+  // and starts to rise. Taking the global minimum picked up a later shot
+  // landing instead, which corrupted length and even rejected valid deliveries.
+  let minIdx = -1;
+  for (let i = 1; i < points.length - 1; i++) {
+    if (points[i].y <= 0.35 && points[i].y <= points[i - 1].y && points[i].y < points[i + 1].y) {
+      minIdx = i; break;
+    }
+  }
+  if (minIdx < 0) {
+    // No clear valley (e.g. the clip ends on the way down): use the lowest point.
+    minIdx = 0;
+    for (let i = 1; i < points.length; i++) if (points[i].y < points[minIdx].y) minIdx = i;
+  }
   const seenBounce = minIdx > 0 && minIdx < points.length - 1 && points[minIdx].y <= 0.35;
   const descent = seenBounce ? points.slice(0, minIdx + 1) : points;
   const ts = descent.map((p) => p.t - t0);
@@ -187,16 +206,67 @@ export function validateBowl(report, points, {
   return { ok: true, reason: "Valid delivery" };
 }
 
-/** The lowest point of a shot, followed by a genuine rise after bat contact. */
-export function findContact(points) {
-  if (!points || points.length < 5) return null;
+/**
+ * Bat contact = the sharp change in ball velocity after the bounce.
+ *
+ * The lowest point of a delivery is the bounce, not the bat. A real bat strike
+ * shows up as a sudden vertical launch (a drive), a sharp direction change (a
+ * cut/pull) or a clear speed gain (a punched single). We score every point
+ * after the bounce for those three signals and take the strongest one. The old
+ * version skipped every low point, which silently rejected low contact — the
+ * exact moment a bat meets a ball. `bounceT` is optional so a clip that starts
+ * at contact still works via the rise fallback.
+ */
+export function findContact(points, { bounceT = null } = {}) {
+  if (!points || points.length < 4) return null;
+  const n = points.length;
+  const vel = (from, to) => {
+    const a = points[from], b = points[to];
+    const dt = b.t - a.t;
+    if (!(dt > 1e-6)) return null;
+    return { x: (b.x - a.x) / dt, y: (b.y - a.y) / dt, z: (b.z - a.z) / dt };
+  };
+  const bounceIdx = Number.isFinite(bounceT)
+    ? points.reduce((best, p, i) =>
+      Math.abs(p.t - bounceT) < Math.abs(points[best].t - bounceT) ? i : best, 0)
+    : -1;
+  const start = bounceIdx >= 0 ? bounceIdx + 1 : 1;
+
+  let best = null;
+  for (let i = Math.max(start, 1); i < n - 1; i++) {
+    if (bounceIdx >= 0 && Math.abs(i - bounceIdx) <= 1) continue; // the bounce itself
+    const pre = vel(Math.max(start, i - 2), i);
+    const post = vel(i, Math.min(n - 1, i + 2));
+    if (!pre || !post) continue;
+    const preH = Math.hypot(pre.x, pre.z);
+    const postH = Math.hypot(post.x, post.z);
+    const dvy = post.y - pre.y;                 // upward kick
+    const dvh = postH - preH;                   // speed off the bat
+    const turn = preH > 1 && postH > 1
+      ? (Math.acos(clamp((pre.x * post.x + pre.z * post.z) / (preH * postH), -1, 1)) * 180) / Math.PI
+      : 0;
+    const launched = dvy > 1.5;
+    const accelerated = dvh > 2.5;
+    const turned = turn > 35 && postH > 4;
+    if (!(launched || accelerated || turned)) continue;
+    const score = Math.max(0, dvy) + Math.max(0, dvh) * 0.5 + Math.max(0, turn - 20) / 10;
+    if (score < 4) continue;
+    if (!best || score > best.score) best = { i, score };
+  }
+  if (best) return best.i;
+
+  // No bat strike. A clip that starts at contact still shows a clean rise; only
+  // use this when no bounce was supplied, otherwise the low point is the bounce.
+  if (Number.isFinite(bounceT)) return null;
   let low = 0;
-  for (let i = 1; i < points.length; i++) {
+  for (let i = 1; i < n; i++) {
     if (Number.isFinite(points[i].y) && points[i].y < points[low].y) low = i;
   }
-  if (low <= 0 || low >= points.length - 2) return null;
-  const rise = Math.max(...points.slice(low + 1).map((p) => p.y)) - points[low].y;
-  return rise >= 0.12 ? low : null;
+  if (low >= n - 2) return null;
+  const after = points.slice(low + 1).map((p) => p.y).filter(Number.isFinite);
+  if (!after.length) return null;
+  const rise = Math.max(...after) - points[low].y;
+  return rise >= 0.06 ? low : null;
 }
 
 /** Ball-in-play gate for batting mode: no bat contact means no shot stats. */

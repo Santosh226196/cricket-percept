@@ -1,0 +1,128 @@
+"""Optional local YOLO ball detector.
+
+No cloud, no API key. Point ``BALL_MODEL`` at custom cricket-ball weights:
+
+    BALL_MODEL=/path/to/best.pt       # Ultralytics YOLO11 / YOLO26
+    BALL_MODEL=/path/to/best.onnx     # exported YOLO11 / YOLO26
+
+A custom single-class ball model is strongly preferred. A generic COCO model
+only knows "sports ball" and will miss a small, motion-blurred cricket ball.
+When no weights are configured (or the runtime cannot load them) the service
+quietly falls back to the existing motion detector.
+"""
+import os
+
+import cv2
+import numpy as np
+
+
+class YoloBallDetector:
+    def __init__(self, path=None, conf=None, imgsz=None, classes=None):
+        self.path = (path if path is not None else os.getenv('BALL_MODEL', '')).strip()
+        self.conf = float(os.getenv('BALL_CONF', '0.25')) if conf is None else float(conf)
+        self.imgsz = int(os.getenv('BALL_IMGSZ', '640')) if imgsz is None else int(imgsz)
+        names = os.getenv('BALL_CLASSES', 'ball,sports ball')
+        self.classes = {c.strip().lower() for c in names.split(',') if c.strip()} if classes is None else set(classes)
+        self.model = None
+        self.net = None
+        self.kind = 'motion'
+        self.error = ''
+        if self.path:
+            self._load()
+
+    @property
+    def available(self):
+        return self.model is not None or self.net is not None
+
+    def _load(self):
+        if not os.path.exists(self.path):
+            self.error = f'model not found: {self.path}'
+            return
+        try:
+            if self.path.lower().endswith('.onnx'):
+                self.net = cv2.dnn.readNetFromONNX(self.path)
+                self.kind = 'yolo-onnx'
+            else:
+                from ultralytics import YOLO  # optional dependency
+                self.model = YOLO(self.path)
+                self.kind = 'yolo'
+        except Exception as exc:                      # noqa: BLE001 - optional backend
+            self.error = f'cannot load {self.path}: {exc}'
+            self.model = self.net = None
+
+    def detect(self, frame):
+        """Return motion-detector-shaped candidates: {u, v, area, d, conf}."""
+        if not self.available or frame is None:
+            return []
+        try:
+            if self.net is not None:
+                return self._detect_onnx(frame)
+            return self._detect_ultralytics(frame)
+        except Exception as exc:                      # noqa: BLE001 - never kill a delivery
+            self.error = f'inference failed: {exc}'
+            return []
+
+    def _detect_ultralytics(self, frame):
+        out = []
+        results = self.model.predict(frame, conf=self.conf, imgsz=self.imgsz, verbose=False)
+        for res in results:
+            names = getattr(res, 'names', {}) or {}
+            boxes = getattr(res, 'boxes', None)
+            if boxes is None:
+                continue
+            for box in boxes:
+                cls = int(box.cls[0]) if box.cls is not None else 0
+                name = str(names.get(cls, cls)).lower()
+                if self.classes and name not in self.classes:
+                    continue
+                x1, y1, x2, y2 = [float(v) for v in box.xyxy[0]]
+                out.append(_candidate(x1, y1, x2, y2, float(box.conf[0]) if box.conf is not None else self.conf))
+        return out
+
+    def _detect_onnx(self, frame):
+        h, w = frame.shape[:2]
+        blob = cv2.dnn.blobFromImage(frame, 1 / 255.0, (self.imgsz, self.imgsz),
+                                     swapRB=True, crop=False)
+        self.net.setInput(blob)
+        pred = self.net.forward()
+        pred = np.asarray(pred)
+        if pred.ndim == 3:
+            pred = pred[0]
+        # YOLO11/YOLO26 export is (4 + classes, anchors) or (anchors, 4 + classes).
+        if pred.shape[0] < pred.shape[1]:
+            pred = pred.T
+        boxes, scores = [], []
+        sx, sy = w / self.imgsz, h / self.imgsz
+        for row in pred:
+            cls_scores = row[4:]
+            cls = int(np.argmax(cls_scores))
+            conf = float(cls_scores[cls])
+            if conf < self.conf:
+                continue
+            cx, cy, bw, bh = [float(v) for v in row[:4]]
+            boxes.append([int((cx - bw / 2) * sx), int((cy - bh / 2) * sy),
+                          int(bw * sx), int(bh * sy)])
+            scores.append(conf)
+        if not boxes:
+            return []
+        keep = cv2.dnn.NMSBoxes(boxes, scores, self.conf, 0.45)
+        out = []
+        for i in np.array(keep).flatten():
+            x, y, bw, bh = boxes[int(i)]
+            out.append(_candidate(x, y, x + bw, y + bh, scores[int(i)]))
+        return out
+
+
+def _candidate(x1, y1, x2, y2, conf):
+    bw, bh = max(1.0, x2 - x1), max(1.0, y2 - y1)
+    area = bw * bh
+    return {
+        'u': (x1 + x2) / 2, 'v': (y1 + y2) / 2,
+        'area': area, 'd': float(np.sqrt(4 * area / np.pi)),
+        'conf': float(conf), 'source': 'yolo',
+    }
+
+
+def make_detector():
+    det = YoloBallDetector()
+    return det

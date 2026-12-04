@@ -26,7 +26,92 @@ cd ~/Downloads/cricket-percept && bash run-all.sh
 ```
 
 Tab "Live tablet": press BOWL NOW. The service projects pace from the tracked segment (no more 300 km/h from a short clip), estimates runs from the post-contact flight and speaks the call.
-Tab "Analyse a video": **drop any video** or **open the browser camera** — both options are on the same screen. With the camera, press **Record one ball** (6 s by default, adjustable 1–15 s); the clip is captured, scanned at **8× playback** with early finish once a stable flight is found, and **all calculations start automatically**. The app finds the ball in your browser (no service needed) and draws a **3D pitch and boundary** (Three.js — orbit/zoom, bowler/batter/top views, ball flight, bounce point, direction arrow) with a **2D toggle**, plus line/length/swing and — in batting mode — the shot direction on a field fan and a **0–100 batsman power rating** with a shot-by-shot session log. Use ◀ Frame / Frame ▶ to inspect the ball frame by frame and trim the detected flight if needed.
+Tab "Analyse a video": **drop any video** or **open the browser camera** — both options are on the same screen. With the camera, press **Record one ball** (6 s by default, adjustable 1–15 s); the clip is scanned at **4× playback** through the full delivery (release, bounce and shot), and **all calculations start automatically**. The app finds the ball in your browser (no service needed) and draws a **3D pitch and boundary** (Three.js — orbit/zoom, broadcast/batting/top views, ball flight, bounce point, direction arrow) with a **2D toggle**, plus line/length/swing and — in batting mode — the shot direction on a field fan and a **0–100 batsman power rating** with a shot-by-shot session log. Use ◀ Frame / Frame ▶ to inspect the ball frame by frame and trim the detected flight if needed.
+
+## Phone or tablet on its own (no remote, no pairing)
+Open the app on the phone/tablet itself (same Wi-Fi: `http://YOUR-COMPUTER-IP:5173`).
+Phones and tablets get a single-column layout built around one action:
+
+1. Pick **Bowling / Batting** and **RH / LH bat**.
+2. Tap **Record a ball**. This opens the device's own camera app, which works on
+   plain HTTP (the in-page live camera needs https/localhost and appears only
+   when available). Film from behind the bowler, then tap *Use video*.
+3. Analysis starts automatically (2× playback on mobile, so it keeps every
+   frame, and clips up to 20 s are scanned). When it finishes, the page scrolls
+   to the result.
+4. The result card shows runs, commentary and a **Full analysis** panel:
+   - **Bowling:** pace, length, line, swing, release angle (average descent),
+     entry angle into the pitch, bounce angle off it, angle across the pitch,
+     deviation off the pitch (seam/spin), release height and point, a
+     **projected stumps verdict** (hitting / missing off / over the top), and
+     side-on + from-above diagrams.
+   - **Batting:** shot angle (0° = straight, + off side), launch angle and
+     shot plane (along the ground / uppish / lofted / skied), exit speed, carry,
+     max height, hang time, contact height, front/back foot estimate, power
+     with its breakdown, and a shot-direction + launch diagram.
+   - Every section shows a **confidence** level based on how much flight was tracked.
+5. Tap **Record next ball**. Field, ball list, insights and the manual ball lab sit
+   in tabs below, so only one panel shows at a time.
+6. **Per-ball runs:** a "this over" strip of run chips (•, 1, 4, 6, W, 1wd …) sits
+   under the score. The **Balls** tab groups every ball by over (0.1 … 0.6, with
+   extras numbered against the re-bowled ball). Tap a ball to see its commentary,
+   full bowling/batting analysis and **View this ball in 3D**.
+7. **3D ground** works for any logged ball, also after a reload: each ball keeps a
+   small copy of its flight (`track`, `web/src/lib/track3d.js`). Balls logged before
+   that are rebuilt from their stored angles. Switch **Delivery / Shot** when a
+   ball has both.
+8. **Tracking** tab (a section on desktop), step through balls with ‹ ›:
+   - **Bowling → Hawk-Eye:** broadcast-style view from behind the bowler. The
+     tracked flight is solid red, the bounce and impact are marked, and the
+     projected path to the stumps is orange. A DRS-style panel shows **Pitching**
+     (in line / outside off / outside leg), **Impact** (in line / umpire's call /
+     outside) and **Wickets** (hitting / umpire's call / missing), and a
+     decision: Out, Not out, Umpire's call, or Bat involved when the bat hit it.
+   - **Bowling → Beehive:** where every delivery crossed the batting crease, from
+     the bowler's view, coloured by runs, with All / Dots / Scoring / 4s & 6s /
+     Wickets filters. Tap a dot to open that ball.
+   - **Batting → Shot tracker:** the shot from above (direction, carry, rolling on
+     to the rope for boundaries) with shot angle, launch, exit speed and result.
+   - **Batting → Contact map:** where the bat met each ball (height and line).
+
+   Logic: `web/src/lib/hawkeye.js` (tests: `web/tests/hawkeye.test.js`). Umpire's
+   call follows the DRS idea: the ball's centre outside the zone but part of the
+   ball still clipping it. It's an estimate from one phone camera, not certified
+   officiating.
+
+Angles are stored with each ball (`angles.bowl`, `angles.bat`) and are computed in
+`web/src/lib/angles.js` (unit-tested in `web/tests/angles.test.js`).
+
+## Phone as the camera, laptop as the broadcast desk (optional)
+On a laptop, the remote is hidden behind **"Use a phone as the camera"**. Open it only if you want to pair a phone.
+The Match centre shows a **Phone camera remote** card with a **QR code** and a short
+room code. Put the phone on the same Wi-Fi, scan the QR, and the phone opens
+`/remote?code=…` already paired. Record one delivery on the phone (or pick a clip
+from the gallery when mobile browsers block HTTP camera access); the clip is sent
+over a local WebSocket relay and the laptop runs the normal analysis, pitch map,
+wagon wheel and score strip automatically.
+
+- Every Match Centre instance creates its **own room code** (kept in `sessionStorage`).
+  Two laptops therefore show different rooms and different phone/laptop counts — a
+  phone in room `AB12CD` never appears in room `QR34XY`. Use **New room** to rotate
+  the code for the current Match Centre.
+- The QR is generated locally with `qrcode-generator` (no image service). On
+  `localhost`, the link is rewritten to the laptop's LAN IP via the service's
+  `/local-ip` helper so the phone can reach it.
+- The relay lives in `service/remote.py` and is exposed at `ws://…/remote-ws`; Vite
+  proxies `/remote-ws` and `/local-ip` to the Python service. Video is forwarded only
+  to the laptop in the same room.
+
+## Broadcast ball lab
+Above the video panel, **Broadcast ball lab** keeps one canonical ball log for the
+whole match: right- and left-hand **pitch maps** (release→bounce angle, line/length
+zones, dot/1–3/boundary/wicket colours, bowler/over/pace/line/length filters), a
+live **score strip** (over chips, score, run rate, bowler figures), manual
+ball-by-ball input (travel, hitting distance, extras, free hit, shot power,
+angles, field selection, run-out probability), a generated **report** (runs by
+zone, dot %, average shot distance, run-out chances, wides/no-balls) and **JSON
+import/export**. Manual and automatically analysed balls share the same log, so
+the pitch map, wagon wheel, scorecard and report always agree.
 
 ## Pick the video or camera
     SOURCE=/path/to/clip.mp4 bash run-service.sh     # analyse a clip each time you press BOWL NOW
@@ -50,8 +135,23 @@ Wire it with a qualified person. Keep the machine's own emergency stop working. 
   - **Batting:** carry distance, exit speed, launch angle, hang time, shot direction on a field fan (straight, cover, point, mid-wicket, fine leg, …), and a **power score** (0–100) from exit speed (45%), carry (30%), launch window (15%) and contact/timing (10%) with a quality label and an automatic session log (best, average, fours/sixes).
   - Manual tap/drag fallback, flight trimming, lens calibration from the stumps, and right/left-hand switching for correct off/leg labels.
 - **3D cricket ground** (inspired by the game-ready street-pitch style of the Sketchfab reference): procedural hand-painted-style grass/pitch textures, mowing stripes, boundary rope + posts, 30-yard circle, sightscreen, live scoreboard, floodlights, perimeter fence, hoardings, bowler and batter figures (helmet, pads, gloves, animated bat). No external model is downloaded — the reference's NoAI licence is respected and the app stays fully offline.
-- **Match centre** ("live matches" style): switch **Bowling / Batting** in the header. Record or drop **one ball at a time** — including dot balls — and every delivery is analysed and logged automatically. Bowling mode shows release speed, length (m/zone), line, **swing in cm** and swing kind (in/out/straight) with a 3D blue swing path and dashed straight reference. Batting mode finds bat contact (the low point where the ball rises), fits launch from post-contact flight, and shows shot region, carry, exit speed, power, fielding-zone fan, and a highlighted fielder most likely to collect the ball. Scoreboard with runs/wickets, overs, run rate, dot balls, 4s/6s, over-by-over summary, ball-by-ball table, and per-ball **analysis time in ms**. Runs are classified from carry, exit speed, launch and the gap to the nearest fielder (6/4/3/2/1/dot — not always 1 after contact), explained under a broadcast-style commentary line, and can be corrected with one click (0/1/2/3/4/6/W). Bowling pace is projected from the tracked flight to the batting crease, so short clips no longer read as 300 km/h. The **3D ground below** shows the current ball with a live scoreboard. Below it you can switch to **Wagon + field**, **All bounces/All shots** or **Wagon wheel**. The dedicated wagon/fielding map is a top-down ground with mow stripes, boundary rope, 30-yard and 15-yard circles, pitch, WK/bowler/umpires, a full list of off-side/leg-side fielding positions, the eleven shot-zone guides, and animated shot lines coloured by run value. It supports left-hand mirroring, run/zone filters, fielder toggles, hover tooltips, a legend and a 1s–6s / Runs / BF summary. After **6 balls** the Match centre shows a wagon wheel and last-over analysis (runs, dots, avg swing cm, avg speed). On the 3D ground: ball movement is a red ground line; bowling shows blue swing path vs dashed straight line; batting shows red shot direction arrow to the highlighted fielder/zone, last-6-ball wagon spokes on the ground, and run lanes between creases for 1/2/3 runs. View presets: Bowler / Batter / Batting / **Shot cam** (zooms in from the batter along the measured shot) / Top; all of these controls sit in a toolbar above the ground box, never on top of the field. Drag to orbit, scroll to zoom, **Zones** toggles sectors, **Fielders** shows named positions, **Place fielder** lets you tap to drop a marker. The match centre is mobile-responsive: segmented buttons share the full width and the scorecard/table stack cleanly.
-- Session logs persist in browser localStorage. Estimates come from ball size in the image: calibrate the lens and shoot 60 fps or better. Not built yet: trained detector, line/length in live tablet mode, ball-by-ball lip sync with a real broadcast feed.
+- **Match centre** ("live matches" style): switch **Bowling / Batting** in the header. Record or drop **one ball at a time** — including dot balls — and every delivery is analysed and logged automatically. **Only a real delivery is accepted:** bowling needs a tracked ball travelling from release to the batter with a plausible bounce and duration; batting looks for the bat strike (a sudden forward rise, a sharp direction change or a speed gain after the bounce) and a measurable post-contact flight. A real ball the batter misses is logged as a **dot ball**, never a fake shot; idle clips, camera shake and a bat swing with no ball show "No valid delivery" instead of inventing batting speed/power. If the tracker splits a fast delivery and the shot into two tracks — or drops a few frames at the bounce — the fragments are stitched back together before ranking, and a delivery/shot pair is analysed and merged into one scorecard row. Bowling mode shows release speed, length (m/zone), line, **swing in cm** and swing kind (in/out/straight) with a 3D blue swing path and dashed straight reference. Batting mode fits launch from post-contact flight and shows shot region, carry, exit speed, power, fielding-zone fan, and a highlighted fielder most likely to collect the ball. Scoreboard with runs/wickets, overs, run rate, dot balls, 4s/6s, over-by-over summary, ball-by-ball table, and per-ball **analysis time in ms**. Runs are classified from carry, exit speed, launch and the gap to the nearest fielder (6/4/3/2/1/dot — not always 1 after contact), explained under a broadcast-style commentary line, and can be corrected with one click (0/1/2/3/4/6/W). Bowling pace is projected from the tracked flight to the batting crease, so short clips no longer read as 300 km/h. **One TV-style wagon wheel + fielding map** is the primary view (with 3D ground and a bowling bounce map as alternates). It has a clean batter card (runs, balls, SR, 4s+6s, control), mow stripes, boundary rope, 30-yard and 15-yard circles, vertical pitch, striker/keeper/bowler, a realistic eleven-player field chosen from Attacking/Balanced/Defensive/Spin presets, optional shot-zone guides, optional field/shots layers, animated shot lines coloured by run value, left-hand mirroring, clickable run chips as the legend and filter, and hover tooltips. The default view hides zone guides so the ground and your shots read first; extra layers are one tap away. Below it, a **Tactical analysis** panel gives local expected-runs (next 5 overs), wicket risk, batter projection, powerplay/death-over reads, batter weak/strong zones, bowling matchups and a field plan. The projection slots are shaped for LightGBM (runs), XGBoost (wicket risk) and a player-contribution model, but run on a deterministic local form model today so no trained artifacts are required. After **6 balls** the Match centre shows last-over analysis (runs, dots, avg swing cm, avg speed). On the 3D ground: ball movement is a red ground line; bowling shows blue swing path vs dashed straight line; batting shows red shot direction arrow to the highlighted fielder/zone, last-6-ball wagon spokes on the ground, and run lanes between creases for 1/2/3 runs. View presets: **Bowler (broadcast)** / **Batting** / **Top** / **Shot cam** — every preset sits behind the bowler so the striker's end stays at the **top** of the screen, exactly like the wagon wheel (off side on the left for a right-hander, mirrored for a left-hander). The shot cam follows the measured shot without flipping the pitch, and the default field uses realistic square, cover, mid-off/on, mid-wicket, fine-leg and third-man positions. All of these controls sit in a toolbar above the ground box, never on top of the field. Drag to orbit, scroll to zoom, **Zones** toggles sectors, **Fielders** shows named positions, **Place fielder** lets you tap to drop a marker. The match centre is mobile-responsive: segmented buttons share the full width and the scorecard/table stack cleanly.
+- Session logs persist in browser localStorage. Estimates come from ball size in the image: calibrate the lens and shoot 60 fps or better. Optional local YOLO11/YOLO26 weights can replace motion (see above). Not built yet: line/length in live tablet mode, ball-by-ball lip sync with a real broadcast feed.
+
+## Better ball model: YOLO11 / YOLO26 (optional, local)
+The app ships with a motion detector so it works with zero downloads. For tougher
+angles, a small custom cricket-ball model is much stronger than generic COCO
+"sports ball" weights. Point the service at your own weights — no cloud:
+
+    BALL_MODEL=/absolute/path/best.pt   bash run-service.sh    # Ultralytics YOLO11/YOLO26
+    BALL_MODEL=/absolute/path/best.onnx bash run-service.sh    # exported ONNX
+
+Optional knobs: `BALL_CONF=0.25`, `BALL_IMGSZ=640`, `BALL_CLASSES=ball`.
+A single-class ball model trained on your camera angle is ideal (YOLO11n or
+YOLO26n size). `.pt` weights need `pip install ultralytics`; `.onnx` uses the
+already-installed OpenCV DNN runtime. If weights are missing or inference fails,
+the service automatically falls back to motion and reports why in `/health`.
+`/health` now shows `detector`, `model` and `modelError`.
 
 ## Check the service
     curl http://localhost:8000/health
@@ -61,5 +161,5 @@ Wire it with a qualified person. Keep the machine's own emergency stop working. 
     python3 -m unittest discover -s service -p 'test_*.py'
 
 ## Layout
-    service/   Python: main.py (API), detect.py, track.py, metrics.py, call.py, source.py, machines/
-    web/       React: src/components/{LiveTablet,CricketTracker,PitchMap,Field3D,MatchCentre}.jsx, src/lib/{cricketMath,pitch,match,autoDetect,scanVideo}.js, tests/{pitch,match,speed}.test.js; service/test_metrics.py
+    service/   Python: main.py (API), detect.py, track.py, yolo.py, metrics.py, call.py, source.py, machines/
+    web/       React: src/components/{LiveTablet,CricketTracker,PitchMap,Field3D,MatchCentre,WagonField}.jsx, src/lib/{cricketMath,pitch,match,analytics,delivery,autoDetect,scanVideo}.js, tests/{pitch,match,speed,analytics,delivery}.test.js; service/test_metrics.py, service/test_yolo.py

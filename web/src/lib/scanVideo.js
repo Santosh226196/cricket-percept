@@ -1,7 +1,8 @@
 // scanVideo.js — find the ball track by playing the clip and sampling presented frames.
 // No seeking per frame (that hung on long clips / recorded blobs), hard caps + watchdog.
-// Broadcast mode: fast playback, early finish once a stable track is found.
-import { motionCandidates, buildTracks, pickBallTrack } from "./autoDetect";
+// Full-flight mode: track the ball through release, bounce and the shot so bat
+// contact is not cut off by a premature "found it" early exit.
+import { motionCandidates, buildTracks, rankStitchedTracks } from "./autoDetect";
 
 const CANNED = () => new DOMException("cancelled", "AbortError");
 
@@ -25,18 +26,19 @@ function seekSafe(video, t, ms = 250) {
 }
 
 /**
- * @param opts.rate      playback multiplier (default 8 — up to 8× real time)
- * @param opts.maxSeconds how much of the clip to inspect (default 6)
- * @param opts.earlyExit stop as soon as a usable flight is in hand
+ * @param opts.rate      playback multiplier (default 4 — dense enough to keep
+ *                       a fast delivery linked, still faster than real time)
+ * @param opts.maxSeconds how much of the clip to inspect (default 8)
+ * @param opts.earlyExit stop before the end only when a clip is clearly done
  */
 export function scanVideo(video, {
   fps = 30,
   width = 360,
-  maxSeconds = 6,
-  maxFrames = 240,
-  timeoutMs = 12000,
-  rate = 8,
-  earlyExit = true,
+  maxSeconds = 8,
+  maxFrames = 300,
+  timeoutMs = 16000,
+  rate = 4,
+  earlyExit = false,
   onProgress,
   signal,
 } = {}) {
@@ -87,30 +89,45 @@ export function scanVideo(video, {
 
     function buildResult() {
       cands.push([]);
-      const best = pickBallTrack(buildTracks(cands, times, { w }), { w });
-      if (!best) return null;
+      const raw = buildTracks(cands, times, { w });
+      // Join a split delivery/shot before ranking so the full flight can win.
+      const ranked = rankStitchedTracks(raw, { w });
+      if (!ranked.length) return null;
+      const toPts = (track) => track.pts.map((p) => ({
+        t: p.t, u: p.u / scale, v: p.v / scale, d: Math.max(4, p.d / scale),
+      }));
+      const best = ranked[0];
       return {
         ...best,
-        pts: best.pts.map((p) => ({ t: p.t, u: p.u / scale, v: p.v / scale, d: Math.max(4, p.d / scale) })),
+        pts: toPts(best),
+        // Separate tracks often hold the delivery and the shot after a fast
+        // deflection. Analyse all of the strongest ones, not just one.
+        alternatives: ranked.slice(1, 6).map((tr) => ({ ...tr, pts: toPts(tr) })),
       };
     }
 
     const finishOk = () => settle(buildResult(), null);
 
-    // A clean, continuous flight with a bounce/landing is enough — no need to
-    // watch the rest of a 6-second recording.
+    // Only cut a scan short when the ball has left the frame and enough of the
+    // delivery has been seen. Anything earlier risks stopping mid-flight and
+    // losing the bounce or the bat contact.
     const readyToFinish = (t) => {
-      if (!earlyExit || frames < 24) return false;
-      const best = pickBallTrack(buildTracks(cands, times, { w }), { w });
-      if (!best || best.pts.length < 12 || best.coverage < .65) return false;
+      if (!earlyExit || frames < 40) return false;
+      const best = rankStitchedTracks(buildTracks(cands, times, { w }), { w })[0];
+      if (!best || best.pts.length < 20 || best.coverage < .65) return false;
       const last = best.pts[best.pts.length - 1];
-      const edge = last.u < w * .08 || last.u > w * .92 || last.v < h * .08 || last.v > h * .92;
-      return edge || (t >= 1.6 && best.pts.length >= 18);
+      const offFrame = last.u < w * .06 || last.u > w * .94 || last.v < h * .04 || last.v > h * .96;
+      return offFrame && t >= 1.2;
     };
 
     const playScan = async () => {
       await seekSafe(video, 0);
       if (stopped) return;
+      // Recorded blobs often report duration = Infinity, so the clip can end
+      // before endT. Finish on `ended` instead of waiting for the watchdog.
+      const onEnded = () => finishOk();
+      video.addEventListener("ended", onEnded, { once: true });
+      signal?.addEventListener("abort", () => video.removeEventListener("ended", onEnded), { once: true });
       try {
         video.playbackRate = rate;
         await video.play();

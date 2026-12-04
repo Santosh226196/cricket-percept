@@ -1,6 +1,6 @@
 import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
 import { PITCH_M, bowlSpeed, focalFromFov, focalFromStumps } from "../lib/cricketMath";
-import { batterPower, bowlReport, shotReport, trackToWorld, validateBowl, validateShot } from "../lib/pitch";
+import { batterPower, bowlReport, findContact, shotReport, trackToWorld, validateBowl, validateShot } from "../lib/pitch";
 import { scanVideo } from "../lib/scanVideo";
 import { PitchMap, ShotMap } from "./PitchMap";
 const Field3D = lazy(() => import("./Field3D"));
@@ -45,6 +45,8 @@ export default function CricketTracker() {
   const [use3d, setUse3d] = useState(true);
 
   const camCenter = useMemo(() => ({ ...cam, cx: size.w / 2, cy: size.h / 2 }), [cam, size]);
+  const cfgRef = useRef({ cam, hand, pitchLen, rope, mode });
+  cfgRef.current = { cam, hand, pitchLen, rope, mode };
   const trackPts = useMemo(() => (track ? track.slice(range[0], range[1] + 1) : []), [track, range]);
   const sorted = useMemo(() => (
     mode === "bowler" && track ? trackPts : [...marks].sort((a, b) => a.t - b.t)
@@ -64,9 +66,14 @@ export default function CricketTracker() {
   );
   const shot = useMemo(() => {
     if (mode !== "batter") return null;
-    const report = shotReport(world, { hand, ropeM: rope });
+    // Fit the launch from the bat strike, not from the bowler's release: the
+    // ball is still travelling toward the batter before contact.
+    const bounceT = bowlReport(world, { hand, pitchLen })?.bounce?.t;
+    const contact = findContact(world, { bounceT });
+    if (contact == null) return null;
+    const report = shotReport(world.slice(contact), { hand, ropeM: rope });
     return validateShot(report).ok ? report : null;
-  }, [mode, world, hand, rope]);
+  }, [mode, world, hand, rope, pitchLen]);
   const power = useMemo(() => (mode === "batter" ? batterPower(shot) : null), [mode, shot]);
 
   /* ───────── batting power session log ───────── */
@@ -234,12 +241,29 @@ export default function CricketTracker() {
       fps, signal: ctl.signal, onProgress: (pct) => setScan({ status: "scanning", pct }),
     }).then((res) => {
       if (!res) { setScan({ status: "none", pct: 1 }); return; }
-      setTrack(res.pts);
-      setRange([0, res.pts.length - 1]);
-      setScan({ status: "found", pct: 1, n: res.pts.length, coverage: res.coverage });
       const v = videoRef.current;
+      const cfg = cfgRef.current;
+      const camC = { ...cfg.cam, cx: v.videoWidth / 2, cy: v.videoHeight / 2 };
+      const candidates = [res.pts, ...(res.alternatives || []).map((a) => a.pts)];
+      const accepts = (pts) => {
+        const world = trackToWorld(pts, camC);
+        const bowl = bowlReport(world, { hand: cfg.hand, pitchLen: cfg.pitchLen });
+        if (cfg.mode === "bowler") {
+          return Boolean(bowl && validateBowl(bowl, world, { pitchLen: cfg.pitchLen }).ok);
+        }
+        const contact = findContact(world, { bounceT: bowl?.bounce?.t });
+        if (contact == null) return false;
+        const shot = shotReport(world.slice(contact), { hand: cfg.hand, ropeM: cfg.rope });
+        return validateShot(shot).ok;
+      };
+      // Prefer a track that validates for the selected mode; split delivery and
+      // shot tracks are common, so the top-scoring track is not always the one.
+      const chosen = candidates.find(accepts) || res.pts;
+      setTrack(chosen);
+      setRange([0, chosen.length - 1]);
+      setScan({ status: "found", pct: 1, n: chosen.length, coverage: res.coverage });
       if (v && Number.isFinite(v.duration)) {
-        try { v.currentTime = Math.min(res.pts[0].t + 0.001, Math.max(0, v.duration - 0.05)); } catch { /* keep position */ }
+        try { v.currentTime = Math.min(chosen[0].t + 0.001, Math.max(0, v.duration - 0.05)); } catch { /* keep position */ }
       }
     }).catch((e) => { if (e.name !== "AbortError") setScan({ status: "none", pct: 1 }); });
     return () => { ctl.abort(); if (scanCtlRef.current === ctl) scanCtlRef.current = null; };
@@ -320,7 +344,7 @@ export default function CricketTracker() {
   const rejected = track && !showMaps
     ? (mode === "bowler"
       ? "Track rejected: the ball did not travel from release toward the batter, so no delivery was counted."
-      : "Track rejected: no bat contact / shot trajectory, so no batting stats were counted.")
+      : "No shot detected — the batter may have missed. A miss is a dot ball in the Match centre, not a failed clip.")
     : "";
 
   return (
