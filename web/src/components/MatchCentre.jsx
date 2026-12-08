@@ -1,24 +1,37 @@
 import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
 import { PITCH_M, focalFromFov } from "../lib/cricketMath";
-import { trackToWorld } from "../lib/pitch";
 import { scanVideo } from "../lib/scanVideo";
 import { tacticalAnalysis } from "../lib/analytics";
 import { broadcastCall, isDot, lastOverAnalysis, matchStats, oversWithBalls } from "../lib/match";
-import { compactTrack, view3D } from "../lib/track3d";
-import { analyseTracks } from "../lib/delivery";
+import { compactTrack, fixReversedShot, view3D } from "../lib/track3d";
+import { heightBand } from "../lib/batterMotion";
+import { broadcastChecks, clipKey, switchBallHand, thinWorld } from "../lib/broadcast";
+import { analyseOnServer, serverEngineInfo } from "../lib/serverEngine";
+import { hashBlob, clipCacheGet, clipCacheSet } from "../lib/analysisCache";
+import { issue } from "../lib/trackGuard";
+import { analyseClipTracks } from "../lib/clipAnalysis";
+import { applyWicket, resolveWicket, wicketOnlyBall } from "../lib/clipEvents";
+import BroadcastChecks from "./BroadcastChecks";
+import CameraGuide from "./CameraGuide";
 import { ballsFromDeliveries, toDelivery } from "../lib/liveBall";
 import WagonField from "./WagonField";
 import LiveAnalyticsPanel from "./LiveAnalyticsPanel";
 import RemoteDock from "./RemoteDock";
 import DeliveryInsight from "./DeliveryInsight";
 import BallTracking from "./BallTracking";
+import BattingCharts from "./BattingCharts";
 import "./MatchCentre.css";
 
 const Field3D = lazy(() => import("./Field3D"));
 const fmt = (n, d = 1) => (Number.isFinite(n) ? n.toFixed(d) : "–");
 
 const loadLog = () => {
-  try { return JSON.parse(localStorage.getItem("cricket-match-log") || "[]"); }
+  try {
+    const log = JSON.parse(localStorage.getItem("cricket-match-log") || "[]");
+    // Older balls may have been logged with the camera end reversed (bat
+    // contact placed at the bowler's end); turn those shots the right way round.
+    return Array.isArray(log) ? log.map((d) => fixReversedShot(d)) : [];
+  }
   catch { return []; }
 };
 
@@ -83,10 +96,15 @@ export default function MatchCentre() {
   const [hand, setHand] = useState("right");
   const [side, setSide] = useState("bowling");           // bowling | batting
   const [cam, setCam] = useState({ f: 1068, height: 1.6, tiltDeg: 5, z0: PITCH_M + 4, facing: -1 });
+  const [cameraEnd, setCameraEnd] = useState("auto");    // auto | bowler | batter
+  const [engine, setEngine] = useState("auto");          // auto (Python when running) | browser
+  const [engineUsed, setEngineUsed] = useState("");
+  const srcBlobRef = useRef(null);
   const [rope, setRope] = useState(65);
   const [pitchLen, setPitchLen] = useState(PITCH_M);
   const [cameraState, setCameraState] = useState("off");
   const [recordSecs, setRecordSecs] = useState(6);
+  const [autoGo, setAutoGo] = useState(true);            // guide: record by itself once green
   const [recordLeft, setRecordLeft] = useState(0);
   const [camError, setCamError] = useState("");
   const [busy, setBusy] = useState(false);
@@ -137,6 +155,8 @@ export default function MatchCentre() {
       return;
     }
     setCameraState("starting");
+    // iPhone asks once for the motion sensor (used to check the phone is level).
+    try { if (typeof DeviceMotionEvent !== "undefined" && DeviceMotionEvent.requestPermission) DeviceMotionEvent.requestPermission().catch(() => {}); } catch { /* not offered */ }
     try {
       streamRef.current = await navigator.mediaDevices.getUserMedia({
         video: { facingMode: { ideal: "environment" }, width: { ideal: 1280 } }, audio: false,
@@ -172,6 +192,7 @@ export default function MatchCentre() {
       const blob = new Blob(chunksRef.current, { type: rec.mimeType || "video/webm" });
       stopCamera();
       setReady(false);
+      srcBlobRef.current = blob;
       setSrc(URL.createObjectURL(blob));
     };
     recorderRef.current = rec;
@@ -197,6 +218,7 @@ export default function MatchCentre() {
     setReady(false);
     setCurrent(null);
     setStatus("idle");
+    srcBlobRef.current = f;
     setSrc(URL.createObjectURL(f));
   };
 
@@ -210,6 +232,7 @@ export default function MatchCentre() {
     setCurrent(null);
     setSrc(URL.createObjectURL(blob));
     setRemoteState("analysing");
+    srcBlobRef.current = blob;
   };
 
   const addManualBall = (ball) => {
@@ -251,32 +274,90 @@ export default function MatchCentre() {
     // Native camera clips can be longer than one ball: scan up to 20 s. Phones
     // decode slower, so play at 2x there to keep every frame of the flight.
     const rate = compact ? 2 : 4;
-    const maxSeconds = Number.isFinite(dur) && dur > 0 ? Math.min(dur, 20) : 8;
-    scanVideo(videoRef.current, {
+    // Recorded blobs often report no duration: scan the whole live clip, never a guessed 8 s.
+    const maxSeconds = Number.isFinite(dur) && dur > 0 ? Math.min(dur, 20) : Math.min(20, Math.max(8, recordSecs + 2));
+    const fallbacks = [];
+    if (Number.isFinite(dur) && dur > 20) fallbacks.push(issue("truncated", "warn", "Only the first 20 s analysed", "Trim the clip to one delivery."));
+    const browserScan = () => scanVideo(videoRef.current, {
       fps, rate, maxSeconds,
       maxFrames: Math.ceil(maxSeconds * 75),
       timeoutMs: Math.round((maxSeconds / rate) * 1000 * 2.5) + 6000,
       signal: ctl.signal, onProgress: (p) => !cancelled && setPct(p),
     }).then((res) => {
+      if (res?.stoppedEarly) fallbacks.push(issue("scan-stopped", "warn", "Scan stopped early", "The phone was too slow to read the whole clip; the end of the flight may be missing."));
+      return res ? { ...res, engine: "browser" } : null;
+    });
+
+    // Python engine first when it is running: every frame, YOLO when configured.
+    const getTrack = async () => {
+      // Reuse the exact pixel track from an earlier upload of the same bytes,
+      // so the same clip always gives the same report (no re-scan, no drift).
+      const clipHash = await hashBlob(srcBlobRef.current).catch(() => null);
+      const cachedTrack = clipCacheGet(clipHash);
+      if (cachedTrack && !cancelled) {
+        setPct(1);
+        for (const w of cachedTrack.warnings || []) fallbacks.push(issue(w.id, w.level || "warn", w.label, w.detail || ""));
+        return { ...cachedTrack, engine: cachedTrack.engine || "cached" };
+      }
+      if (engine !== "browser") {
+        const info = await serverEngineInfo({ signal: ctl.signal });
+        if (info && !cancelled) {
+          setPct(0.15);
+          const res = await analyseOnServer(srcBlobRef.current, { signal: ctl.signal });
+          if (res && !res.error) {
+            for (const w of res.warnings || []) fallbacks.push(issue(w.id, w.level || "warn", w.label, w.detail || ""));
+            const out = { ...res, engine: `python-${res.detector}` };
+            clipCacheSet(clipHash, out);
+            return out;
+          }
+          // Never a silent switch: the checks say the Python engine was not used and why.
+          fallbacks.push(issue("engine", "warn", "Python engine failed, browser scan used", `${res?.error || "no result"}. Browser tracking samples fewer frames.`));
+        }
+      }
+      const r = await browserScan();
+      if (r) clipCacheSet(clipHash, r);
+      return r;
+    };
+
+    getTrack().then((res) => {
       if (cancelled) return;
       const ms = Math.round(performance.now() - started);
       if (!res) { setStatus("none"); setBusy(false); return; }
+      setEngineUsed(res.engine);
       const v = videoRef.current;
-      const camC = { ...cam, cx: v.videoWidth / 2, cy: v.videoHeight / 2 };
-      const worlds = [res.pts, ...(res.alternatives || []).map((a) => a.pts)]
-        .map((pts) => trackToWorld(pts, camC))
-        .filter((w) => w.length >= 4);
-      const result = analyseTracks(worlds, {
-        side, hand, pitchLen, ropeM: rope,
-        n: deliveries.length + 1, ms,
-      });
-      if (!result.ok) {
-        setStatus("invalid");
-        setValidation(result.reason);
-        setBusy(false);
-        return;
+      // One validated pipeline (lib/clipAnalysis.js): clean → camera end → world →
+      // analyse → physical cross-checks. It refuses rather than guesses.
+      const out = res.wicketOnly
+        ? { ok: false, reason: "The ball could not be followed in this footage." }
+        : analyseClipTracks(
+          { ...res, width: res.width || v?.videoWidth, height: res.height || v?.videoHeight },
+          { cam, cameraEnd, side, hand, pitchLen, ropeM: rope, n: deliveries.length + 1, ms },
+        );
+      // What the engine saw besides the flight: camera shots, camera motion, the wicket.
+      const events = { scenes: res.scenes || null, scene: res.scene || null, cameraMotion: res.cameraMotion || null };
+      let ball;
+      if (!out.ok) {
+        // No measurable flight. A wicket the engine saw is still the ball's result.
+        ball = wicketOnlyBall(res.wicket, { n: deliveries.length + 1, ms, side, hand, fallbacks });
+        if (!ball) {
+          setStatus("invalid"); setValidation(out.reason); setBusy(false);
+          return;
+        }
+        ball = { ...ball, engine: res.engine, clipKey: clipKey(srcBlobRef.current, dur), players: res.players || null, ...events };
+      } else {
+        ball = applyWicket({
+          ...out.ball,
+          engine: res.engine,
+          clipKey: clipKey(srcBlobRef.current, dur),
+          // Python engine: batter found in frame + where the ball met the bat.
+          players: res.players || null,
+          fallbacks: [...fallbacks, ...out.ball.fallbacks],
+          // The measured flight, so the ball can be re-analysed (e.g. other hand).
+          worlds: out.worlds.slice(0, 3).map((wl) => thinWorld(wl)),
+          ...events,
+        }, res.wicket);
       }
-      const ball = result.ball;
+      const checks = broadcastChecks(ball, { pitchLen, ropeM: rope, duplicate: deliveries.some((d) => d.clipKey && d.clipKey === ball.clipKey) });
       ball.broadcast = broadcastCall(ball);
       setCurrent(ball);
       setSelId(null);
@@ -290,7 +371,8 @@ export default function MatchCentre() {
         player.currentTime = 0;
         player.play().catch(() => {});
       }
-      speak(ball.broadcast);
+      // Numbers on hold are not read out on air; the runs still are.
+      speak(checks.status === "hold" ? (ball.runs === -1 ? "Wicket" : `${ball.runs > 0 ? ball.runs : "No"} run${ball.runs === 1 ? "" : "s"}`) : ball.broadcast);
     }).catch((e) => {
       if (cancelled || e.name === "AbortError") return;
       setStatus("none"); setBusy(false);
@@ -306,12 +388,12 @@ export default function MatchCentre() {
   const setRuns = (runs) => {
     const source = current || latest;
     if (!source) return;
-    const next = { ...source, runs, extras: 0, batterRuns: runs > 0 ? runs : 0, legalBall: true,
-      dot: isDot(runs), shot: isDot(runs) ? "DOT BALL" : source.shot,
+    const next = { ...resolveWicket(source, runs), runs, extras: 0, batterRuns: runs > 0 ? runs : 0, legalBall: true, runsCorrected: true,
+      dot: isDot(runs), shot: isDot(runs) ? "DOT BALL" : source.wicket && !source.contact && runs !== -1 ? "NO CONTACT" : source.shot,
       runDetail: { ...(source.runDetail || {}), reason: "Corrected manually" } };
     next.broadcast = broadcastCall(next);
     setCurrent(next);
-    setDeliveries((log) => log.map((d, i) => (i === log.length - 1 ? { ...d, runs, extras: 0, batterRuns: runs > 0 ? runs : 0, legalBall: true, dot: runs === 0 } : d)));
+    setDeliveries((log) => log.map((d, i) => (i === log.length - 1 ? { ...resolveWicket(d, runs), runs, extras: 0, batterRuns: runs > 0 ? runs : 0, legalBall: true, dot: runs === 0, runsCorrected: true, extraType: undefined } : d)));
   };
 
   const setExtra = (type) => {
@@ -338,9 +420,46 @@ export default function MatchCentre() {
     return m;
   }, [overs]);
   const selected = (selId && (current?.id === selId ? current : deliveries.find((d) => d.id === selId))) || latest;
-  const scene3d = useMemo(() => view3D(selected, { hand, want: view3dMode }), [selected, hand, view3dMode]);
+  const scene3d = useMemo(() => view3D(selected, { hand: selected?.hand || hand, want: view3dMode }), [selected, hand, view3dMode]);
   const anyBounce = deliveries.some((d) => d.bounce);
   const openBall = (id, nextTab) => { setSelId(id); setView3dMode("auto"); if (nextTab) setTab(nextTab); };
+
+  /** Correct one ball's batter hand: re-run its analysis so every label follows. */
+  const setBallHand = (id, nextHand) => {
+    const src0 = current?.id === id ? current : deliveries.find((d) => d.id === id);
+    if (!src0 || (src0.hand || "right") === nextHand) return;
+    const res = switchBallHand(src0, nextHand, { pitchLen, ropeM: rope });
+    if (!res) return;
+    const next = res.ball;
+    // The latest ball is the batter on strike now: the main RH/LH setting (and
+    // the charts filtered by it) follows, so the corrected ball is not hidden.
+    const isLatest = current?.id === id || deliveries[deliveries.length - 1]?.id === id;
+    if (isLatest) setHand(nextHand);
+    if (current?.id === id) setCurrent(next);
+    setDeliveries((log) => log.map((d) => (d.id === id
+      ? { ...next, track: res.how === "mirrored" ? d.track : compactTrack(next), path: undefined, report: undefined, shotResult: undefined, bowlReport: undefined }
+      : d)));
+  };
+  // Charts are drawn for one batter hand at a time, so off/leg never mixes.
+  const handBalls = useMemo(() => deliveries.filter((d) => (d.hand || hand) === hand), [deliveries, hand]);
+  const otherHand = deliveries.length - handBalls.length;
+  const checksFor = (d) => broadcastChecks(d, { pitchLen, ropeM: rope,
+    duplicate: Boolean(d?.clipKey) && deliveries.some((o) => o.id !== d.id && o.clipKey === d.clipKey) });
+  const handNote = otherHand > 0 && (
+    <p className="mc-note mc-handnote">Showing {handBalls.length} {hand === "left" ? "left" : "right"}-hand ball{handBalls.length === 1 ? "" : "s"}. {otherHand} {hand === "left" ? "right" : "left"}-hand ball{otherHand === 1 ? " is" : "s are"} hidden. Switch the batter to see them.</p>
+  );
+  const handFix = (d) => (
+    <div className="mc-handfix">
+      <span>Batter for this ball</span>
+      <div className="mc-seg mc-seg-sm" role="group" aria-label="Batter hand for this ball">
+        {["right", "left"].map((h) => (
+          <button key={h} type="button" className={(d.hand || "right") === h ? "on" : ""} aria-pressed={(d.hand || "right") === h}
+            title={d.worlds?.length ? "Re-analyse this ball for this batter" : "Mirror off/leg labels for this batter"}
+            onClick={() => setBallHand(d.id, h)}>{h === "right" ? "RH" : "LH"}</button>
+        ))}
+      </div>
+    </div>
+  );
 
   // On a phone the result is below the video: bring it into view once analysed.
   useEffect(() => {
@@ -360,7 +479,12 @@ export default function MatchCentre() {
 
   const liveCamera = (
     <div className="mc-live">
-      <video ref={camVideoRef} muted playsInline autoPlay />
+      <CameraGuide videoRef={camVideoRef} active={cameraState === "live"}
+        end={cameraEnd === "batter" ? "batter" : "bowler"} onEnd={setCameraEnd}
+        onGo={recordBall} autoStart={autoGo} onAutoStart={setAutoGo}>
+        <video ref={camVideoRef} muted playsInline autoPlay />
+        {cameraState === "recording" && <div className="cg-rec-dot" aria-hidden="true" />}
+      </CameraGuide>
       <div className="mc-cam-bar">
         {cameraState === "recording" ? (
           <><span className="mc-rec">● REC {recordLeft.toFixed(1)}s</span>
@@ -457,6 +581,7 @@ export default function MatchCentre() {
           )}
         </div>
       </div>
+      {view !== "3d" && handNote}
       {view === "3d" ? (
         <div className="mc-3d">
           <div className="mc-3d-head">
@@ -471,24 +596,38 @@ export default function MatchCentre() {
           {scene3d ? (
             <Suspense fallback={<p className="mc-note">Loading 3D ground…</p>}>
               <Field3D key={`${selected?.id}-${scene3d.mode}`} mode={scene3d.mode}
-                report={scene3d.report} points={scene3d.points} ropeM={rope} hand={hand}
+                report={scene3d.report} points={scene3d.points} ropeM={rope} hand={selected?.hand || hand}
                 power={selected?.powerInfo} score={stats} runs={selected?.runs > 0 ? selected.runs : 0}
-                deliveries={deliveries} />
+                deliveries={deliveries.filter((d) => (d.hand || hand) === (selected?.hand || hand))}
+                batterMove={selected?.batterMove || null}
+                hitHeight={selected?.angles?.bat?.contactHeightM ?? null}
+                hitBand={selected?.angles?.bat?.contactBand || heightBand(selected?.angles?.bat?.contactHeightM)} />
             </Suspense>
           ) : <p className="mc-note">This ball has no tracked flight (entered by hand). Pick an analysed ball from the ball list to see it in 3D.</p>}
         </div>
       ) : view === "bounce" && anyBounce ? (
-        <BounceHeat deliveries={deliveries} />
+        <BounceHeat deliveries={handBalls} />
       ) : (
-        <WagonField shots={deliveries} deliveries={deliveries} hand={hand} ropeM={rope}
+        <WagonField shots={handBalls} deliveries={handBalls} hand={hand} ropeM={rope}
           fieldKey={fieldKey} powerplay={powerplay} />
       )}
     </>
   );
 
   const trackingBlock = latest && (
-    <BallTracking key={hand} deliveries={deliveries} selected={selected} hand={hand} ropeM={rope}
+    <>
+    {handNote}
+    <BallTracking key={hand} deliveries={handBalls} selected={(selected?.hand || hand) === hand ? selected : null} hand={hand} ropeM={rope}
       labelOf={labelOf} onSelect={(id) => openBall(id)} />
+    </>
+  );
+
+  const battingBlock = latest && (
+    <>
+    {handNote}
+    <BattingCharts deliveries={handBalls} selected={(selected?.hand || hand) === hand ? selected : null}
+      hand={hand} ropeM={rope} labelOf={labelOf} />
+    </>
   );
 
   const analysisBlock = (
@@ -635,6 +774,15 @@ export default function MatchCentre() {
               {liveOk && <label>Live clip <select value={recordSecs} onChange={(e) => setRecordSecs(+e.target.value)}>
                 {[3, 4, 6, 8, 10, 15].map((n) => <option key={n} value={n}>{n} s</option>)}
               </select></label>}
+              <label>Camera <select value={cameraEnd} onChange={(e) => setCameraEnd(e.target.value)}>
+                <option value="auto">Auto-detect end</option>
+                <option value="bowler">Behind bowler</option>
+                <option value="batter">Behind batter</option>
+              </select></label>
+              <label>Engine <select value={engine} onChange={(e) => setEngine(e.target.value)}>
+                <option value="auto">Python if running</option>
+                <option value="browser">Browser only</option>
+              </select></label>
             </div>
           </details>
         </section>
@@ -643,14 +791,16 @@ export default function MatchCentre() {
         {latest && (!src || status === "done") && (
           <section ref={resultRef} className="mcx-card mcx-result" aria-live="polite">
             <div className="mcx-result-top">
-              <div className="mc-big">{latest.runs === -1 ? "W" : latest.dot ? "DOT" : latest.runs}<small>{latest.runs === -1 ? " wicket" : latest.dot ? " ball" : " runs"}</small></div>
+              <div className="mc-big">{latest.runs === -1 ? "W" : latest.dot ? "DOT" : latest.runs}<small>{latest.runs === -1 ? (latest.wicket?.kind ? ` ${latest.wicket.kind}${latest.wicket.confirmed ? "" : "?"}` : " wicket") : latest.dot ? " ball" : " runs"}</small></div>
               <span className="mc-side-tag mcx-tag">{latest.side === "batting" ? "BATTING" : "BOWLING"} · ball {labelOf.get(latest.id) || deliveries.length}</span>
             </div>
             <p className="mc-commentary">{latest.broadcast || broadcastCall(latest)}</p>
-            <DeliveryInsight key={latest.id} ball={latest} hand={hand} />
+            <BroadcastChecks key={`bc-${latest.id}`} result={checksFor(latest)} engine={latest.engine} />
+            <DeliveryInsight key={latest.id} ball={latest} hand={latest.hand || hand} />
             <details className="mcx-fix">
-              <summary>Wrong call? Correct runs or extras</summary>
+              <summary>Wrong call? Correct runs, extras or batter</summary>
               {correction}
+              {handFix(latest)}
               <p className="mc-note">{latest.runDetail?.reason || ""}{latest.ms ? ` · analysed in ${latest.ms} ms` : ""}</p>
             </details>
           </section>
@@ -659,7 +809,7 @@ export default function MatchCentre() {
         {deliveries.length > 0 && (
           <>
             <nav className="mcx-tabs" role="tablist">
-              {[["field", "Field"], ["tracking", "Tracking"], ["balls", `Balls (${deliveries.length})`], ["insights", "Insights"], ["lab", "Lab"]].map(([k, label]) => (
+              {[["field", "Field"], ["tracking", "Tracking"], ["batting", "Batting"], ["balls", `Balls (${deliveries.length})`], ["insights", "Insights"], ["lab", "Lab"]].map(([k, label]) => (
                 <button key={k} role="tab" aria-selected={tab === k} className={tab === k ? "on" : ""} onClick={() => setTab(k)}>{label}</button>
               ))}
             </nav>
@@ -693,11 +843,13 @@ export default function MatchCentre() {
                               {open && (
                                 <div className="mcx-balldetail">
                                   <p className="mc-commentary">{d.broadcast || broadcastCall(d)}</p>
+                                  <BroadcastChecks result={checksFor(d)} engine={d.engine} />
+                                  {handFix(d)}
                                   <div className="mcx-next">
                                     <button className="mcx-ghost" onClick={() => setTab("tracking")}>Hawk-Eye</button>
                                     <button className="mcx-ghost" onClick={() => { setTab("field"); setView("3d"); }}>3D view</button>
                                   </div>
-                                  <DeliveryInsight key={d.id} ball={current?.id === d.id ? current : d} hand={hand} />
+                                  <DeliveryInsight key={d.id} ball={current?.id === d.id ? current : d} hand={d.hand || hand} />
                                 </div>
                               )}
                             </li>
@@ -709,6 +861,7 @@ export default function MatchCentre() {
                 </div>
               )}
               {tab === "tracking" && trackingBlock}
+              {tab === "batting" && battingBlock}
               {tab === "insights" && analysisBlock}
               {tab === "lab" && labBlock}
             </section>
@@ -778,6 +931,15 @@ export default function MatchCentre() {
                 <label>FPS <select value={fps} onChange={(e) => setFps(+e.target.value)}>
                   {[24, 30, 60, 120, 240].map((f) => <option key={f}>{f}</option>)}
                 </select></label>
+                <label>Camera <select value={cameraEnd} onChange={(e) => setCameraEnd(e.target.value)}>
+                  <option value="auto">Auto-detect end</option>
+                  <option value="bowler">Behind bowler</option>
+                  <option value="batter">Behind batter</option>
+                </select></label>
+                <label>Engine <select value={engine} onChange={(e) => setEngine(e.target.value)}>
+                  <option value="auto">Python if running</option>
+                  <option value="browser">Browser only</option>
+                </select></label>
                 <label>Batting hand <select value={hand} onChange={(e) => setHand(e.target.value)}>
                   <option value="right">Right</option><option value="left">Left</option>
                 </select></label>
@@ -818,11 +980,14 @@ export default function MatchCentre() {
               <p className="mc-commentary"><span className="mc-live">LIVE</span>{latest.broadcast || broadcastCall(latest)}</p>
               <p className="mc-note">{latest.runDetail?.reason || (latest.dot ? "No bat contact" : "Manual run correction")}
                 <br />Analysed in {latest.ms} ms{latest.pace?.method ? ` · pace ${latest.pace.method} over ${fmt(latest.pace.dist, 1)} m in ${fmt(latest.pace.dt, 2)} s` : ""}</p>
+              <h2>Broadcast checks</h2>
+              <BroadcastChecks key={`bc-${selected?.id}`} result={checksFor(selected)} engine={selected?.engine} defaultOpen />
               <h2>Correct the call</h2>
               {correction}
+              {handFix(selected)}
               <h2>Full analysis · ball {labelOf.get(selected?.id) || deliveries.length}{selected?.id !== latest?.id ? " (selected)" : ""}</h2>
               {selected?.id !== latest?.id && <button className="mc-linkbtn" onClick={() => setSelId(null)}>Back to latest ball</button>}
-              <DeliveryInsight key={selected?.id} ball={selected} hand={hand} />
+              <DeliveryInsight key={selected?.id} ball={selected} hand={selected?.hand || hand} />
             </>
           ) : <p className="mc-note">Record or drop a ball. Speed, line, length, shot impact and dot balls are logged automatically.</p>}
 
@@ -860,6 +1025,10 @@ export default function MatchCentre() {
           <div className="mc-tracking">
             <h2>Ball tracking · Hawk-Eye, beehive &amp; shot tracker</h2>
             {trackingBlock}
+          </div>
+          <div className="mc-tracking">
+            <h2>Batting analytics · wagon wheel, pitch map, beehive, bat speed &amp; swing</h2>
+            {battingBlock}
           </div>
           {analysisBlock}
         </section>

@@ -64,7 +64,11 @@ class YoloBallDetector:
 
     def _detect_ultralytics(self, frame):
         out = []
-        results = self.model.predict(frame, conf=self.conf, imgsz=self.imgsz, verbose=False)
+        if self.classes and not hasattr(self, '_ids'):
+            names = getattr(self.model, 'names', {}) or {}
+            self._ids = [k for k, v in names.items() if str(v).lower() in self.classes] or None
+        results = self.model.predict(frame, conf=self.conf, imgsz=self.imgsz, verbose=False,
+                                     classes=getattr(self, '_ids', None))
         for res in results:
             names = getattr(res, 'names', {}) or {}
             boxes = getattr(res, 'boxes', None)
@@ -118,11 +122,34 @@ def _candidate(x1, y1, x2, y2, conf):
     area = bw * bh
     return {
         'u': (x1 + x2) / 2, 'v': (y1 + y2) / 2,
-        'area': area, 'd': float(np.sqrt(4 * area / np.pi)),
+        # The short side of the box is the ball diameter; blur only stretches the long side.
+        'area': area, 'd': float(min(bw, bh)),
         'conf': float(conf), 'source': 'yolo',
     }
 
 
 def make_detector():
     det = YoloBallDetector()
+    return det
+
+
+ASSIST_MODEL = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'models', 'yolo11s.pt')
+
+
+def make_assist():
+    """General COCO model used beside colour and motion detection: its "sports
+    ball" class finds a cricket ball when it is sharp enough, and its box gives a
+    steadier size than a blob. Off with BALL_ASSIST=off; another weights file with
+    BALL_ASSIST=/path.pt. Returns None when no weights or no ultralytics."""
+    path = os.getenv('BALL_ASSIST', '').strip()
+    if path.lower() == 'off':
+        return None
+    path = path or ASSIST_MODEL
+    if not os.path.exists(path):
+        return None
+    det = YoloBallDetector(path=path, conf=float(os.getenv('BALL_ASSIST_CONF', '0.1')),
+                           imgsz=int(os.getenv('BALL_ASSIST_IMGSZ', '1280')), classes={'sports ball'})
+    if not det.available:
+        return None
+    det.kind = 'assist'
     return det

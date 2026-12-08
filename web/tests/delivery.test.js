@@ -72,7 +72,9 @@ test("a static or empty track is still rejected", () => {
 test("a split delivery track and shot track are merged into one ball", () => {
   const delivery = dotDelivery();
   const full = hitDelivery();
-  const shotOnly = full.slice(18);               // starts at bat contact
+  // Shot track on the same clock: it starts just after the delivery track ends.
+  const shift = delivery[delivery.length - 1].t + 1 / 120 - full[18].t;
+  const shotOnly = full.slice(18).map((p) => ({ ...p, t: p.t + shift }));
   const out = analyseTracks([delivery, shotOnly], { side: "bowling", n: 1, ms: 38 });
   assert.equal(out.ok, true, out.reason);
   assert.equal(out.ball.mergedTracks, true);
@@ -80,4 +82,27 @@ test("a split delivery track and shot track are merged into one ball", () => {
   assert.ok(Number.isFinite(out.ball.speed), "delivery pace survives the merge");
   assert.ok(Number.isFinite(out.ball.angleDeg), "shot angle survives the merge");
   assert.ok(out.ball.contact, "shot contact survives the merge");
+});
+
+test("tracks that cannot be the same ball are not merged", () => {
+  const delivery = dotDelivery();
+  const shotOnly = hitDelivery().slice(18);      // starts before the delivery has bounced
+  const out = analyseTracks([delivery, shotOnly], { side: "bowling", n: 1, ms: 38 });
+  assert.equal(out.ok, true, out.reason);
+  assert.notEqual(out.ball.mergedTracks, true);
+  assert.match(out.ball.mergeRejected, /before the bounce|before the delivery/);
+  assert.ok(out.ball.lengthZone, "the delivery is still logged");
+});
+
+test("a slow throw hit sharply sideways keeps its bat contact (depth poorly read)", () => {
+  // Backyard tennis-ball throw from the camera end: depth barely changes and the
+  // ball never seems to reach the ground, then the bat sends it square.
+  const world = [];
+  for (let i = 0; i <= 31; i++) world.push({ t: i / 30, x: 0.3 + i * 0.003, y: 2.3 - i * 0.05, z: 22.7 - i * 0.2 });
+  for (let k = 1; k <= 6; k++) world.push({ t: (31 + k) / 30, x: 0.4 + k * 0.5, y: 1.3 + k * 0.25, z: 16.5 - k * 0.05 });
+  const r = analyseDelivery(world, { side: "batting", hand: "right" });
+  assert.equal(r.ok, true);
+  assert.equal(r.ball.contact, true);
+  assert.ok(r.ball.path.length < world.length, "the shot starts at contact, not at release");
+  assert.ok(r.ball.angleDeg > 0, "off side for a right-hander");
 });

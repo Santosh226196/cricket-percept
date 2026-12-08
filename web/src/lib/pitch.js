@@ -3,7 +3,8 @@
 //   origin = batter's stumps on the ground, +z toward the bowler, y up,
 //   +x = off side for a right-handed batter (see relativeX below).
 
-import { BALL_R, PITCH_M, STUMP_W, fitLaunch, shotResult, toWorld } from "./cricketMath.js";
+import { BALL_D, BALL_R, PITCH_M, STUMP_W, fitLaunch, shotResult, toWorld } from "./cricketMath.js";
+import { fitDepth, sizeTrend } from "./depth.js";
 
 export const PITCH_W = 3.05;            // 10 ft
 export const HALF_PITCH_W = PITCH_W / 2;
@@ -55,12 +56,49 @@ function smooth(values, half = 2) {
   return values.map((_, i) => median(values.slice(Math.max(0, i - half), Math.min(values.length, i + half + 1))));
 }
 
-/** Pixel track ({ t, u, v, d }) -> world points ({ t, x, y, z }). */
-export function trackToWorld(points, cam, { smoothHalf = 2 } = {}) {
+/**
+ * Camera depth of a ball rolling on the ground at pixel row v: where the
+ * pixel's ray meets the plane y = ball radius. Null at or above the horizon.
+ */
+export function groundDepth(v, cam) {
+  const th = (cam.tiltDeg * Math.PI) / 180;
+  const den = Math.sin(th) - ((cam.cy - v) / cam.f) * Math.cos(th);
+  if (!(den > 1e-4)) return null;
+  const zc = (cam.height - BALL_R) / den;
+  return zc > 0.3 && zc < 400 ? zc : null;
+}
+
+/**
+ * Pixel track ({ t, u, v, d }) -> world points ({ t, x, y, z }, plus the source u, v, d).
+ * opts.groundFrom: from this time on the ball is placed on the ground plane
+ * instead of by its size (a small, noisy ball rolling along the ground).
+ */
+export function trackToWorld(points, cam, { smoothHalf = 2, regularize = true, groundFrom = null } = {}) {
   if (!points || points.length < 2 || !cam) return [];
-  const ds = smooth(points.map((p) => Math.max(2, p.d || 10)), smoothHalf);
+  let ds = smooth(points.map((p) => Math.max(2, p.d || 10)), smoothHalf);
+  if (Number.isFinite(groundFrom) && Number.isFinite(cam.f)) {
+    ds = ds.map((d, i) => {
+      if (points[i].t < groundFrom) return d;
+      const zc = groundDepth(points[i].v, cam);
+      return zc ? (cam.f * BALL_D) / zc : d;
+    });
+    regularize = false;              // ground depth is already smooth: no size noise to fit away
+  }
+  // Replace per-frame depth with a robust piecewise-linear fit over time, so
+  // size noise cannot jitter the lateral position or flip the travel direction.
+  if (regularize && points.length >= 6 && Number.isFinite(cam.f)) {
+    const ts = points.map((p) => p.t);
+    const zc = ds.map((d) => (cam.f * BALL_D) / d);
+    const fit = fitDepth(ts, zc);
+    if (fit) {
+      ds = ds.map((d, i) => {
+        const z = fit.predict(ts[i]);
+        return z > 0.3 ? (cam.f * BALL_D) / z : d;
+      });
+    }
+  }
   const raw = points
-    .map((p, i) => toWorld({ ...p, d: ds[i] }, cam))
+    .map((p, i) => ({ ...toWorld({ ...p, d: ds[i] }, cam), u: p.u, v: p.v, d: p.d }))
     .filter((p) => Number.isFinite(p.x) && Number.isFinite(p.y) && Number.isFinite(p.z) && p.y > -2 && p.y < 6);
   if (raw.length < 3) return raw;
   // Ball diameter -> depth is the noisiest part of motion tracking. A short
@@ -249,6 +287,10 @@ export function findContact(points, { bounceT = null } = {}) {
     const accelerated = dvh > 2.5;
     const turned = turn > 35 && postH > 4;
     if (!(launched || accelerated || turned)) continue;
+    // An unseen bounce looks like an upward kick at ground level, but the ball
+    // keeps its heading and speed. That is the pitch, not the bat.
+    const atGround = Number.isFinite(points[i].y) && points[i].y < 0.3;
+    if (!Number.isFinite(bounceT) && atGround && !accelerated && turn < 20 && post.z < 0) continue;
     const score = Math.max(0, dvy) + Math.max(0, dvh) * 0.5 + Math.max(0, turn - 20) / 10;
     if (score < 4) continue;
     if (!best || score > best.score) best = { i, score };
@@ -289,19 +331,32 @@ export function validateShot(shot, { minCarry = 1.5 } = {}) {
 /* ───────────── batting side ───────────── */
 
 export const REGIONS = [
-  [-90, -60, "Fine leg"], [-60, -30, "Square leg"], [-30, -12, "Mid-wicket / mid-on"],
+  // Leg side mirrors the off side (mid-on ↔ mid-off, mid-wicket ↔ cover,
+  // square leg ↔ point); behind square is fine leg ↔ third man.
+  [-90, -60, "Square leg"], [-60, -30, "Mid-wicket"], [-30, -12, "Mid-on"],
   [-12, 12, "Straight"], [12, 30, "Mid-off"], [30, 60, "Cover / extra cover"], [60, 90, "Point"],
 ];
 
 /** angle: 0 = straight down the ground, + = off side, - = leg side (hand-relative). */
 export function regionForAngle(angle) {
   const a = clamp(angle, -180, 180);
-  if (Math.abs(a) > 90) return a > 0 ? "Third man" : "Behind square leg";
+  if (Math.abs(a) > 90) return a > 0 ? "Third man" : "Fine leg";
   return REGIONS.find(([lo, hi]) => a >= lo && a < hi)?.[2] ?? "Straight";
 }
 
 export function shotDirection(launch, hand = "right") {
-  const angleDeg = (Math.atan2(relativeX(launch.vx, hand), launch.vz) * 180) / Math.PI;
+  const vx = relativeX(launch.vx, hand);
+  const vz = launch.vz;
+  // A straight drive travels down the pitch: depth must dominate lateral
+  // movement. When it does, force the angle to 0° (or 180° if the ball is
+  // coming back at the batter) so an off-line camera or tracking jitter
+  // cannot read a straight hit as a square cut/cover.
+  let angleDeg;
+  if (Math.abs(vz) > 1e-6 && Math.abs(vx) / Math.abs(vz) < 0.15) {
+    angleDeg = vz >= 0 ? 0 : 180;
+  } else {
+    angleDeg = (Math.atan2(vx, vz) * 180) / Math.PI;
+  }
   return {
     angleDeg,
     region: regionForAngle(angleDeg),
@@ -315,7 +370,28 @@ export function shotReport(points, { hand = "right", ropeM = 65 } = {}) {
   const result = shotResult(points, { ropeM });
   if (!result) return null;
   const launch = fitLaunch(points);
-  return { ...result, launch, direction: shotDirection(launch, hand) };
+  const direction = shotDirection(launch, hand);
+  return { ...result, launch, direction, directionQuality: directionQuality(points, launch, direction) };
+}
+
+/**
+ * How far the shot direction can be trusted.
+ * Lateral (off vs leg) comes from sideways image motion and is robust. Front vs
+ * behind square comes from the ball changing size, which needs a clear trend.
+ */
+export function directionQuality(points, launch, direction) {
+  const pts = (points || []).filter((p) => Number.isFinite(p?.x) && Number.isFinite(p?.z));
+  const vh = Math.hypot(launch?.vx || 0, launch?.vz || 0);
+  const span = pts.length >= 2 ? pts[pts.length - 1].t - pts[0].t : 0;
+  const lateralM = Math.abs((launch?.vx || 0) * span);
+  const trend = sizeTrend(pts);
+  const lateral = lateralM >= 0.4 || Math.abs(direction?.angleDeg ?? 0) < 12 ? "clear" : "weak";
+  // A real shot changes the ball's size clearly; if it does not, front vs behind
+  // square is a guess. Shots close to square need it least.
+  const depth = !trend ? "weak" : Math.abs(trend.t) >= 3 ? "clear" : "weak";
+  const nearSquare = Math.abs(Math.abs(direction?.angleDeg ?? 0) - 90) < 20;
+  const ok = pts.length >= 5 && vh > 3 && lateral === "clear" && (depth === "clear" || nearSquare);
+  return { ok, lateral, depth, frames: pts.length, sizeT: trend ? Math.round(trend.t * 10) / 10 : null };
 }
 
 /* ───────────── batting power rating ───────────── */

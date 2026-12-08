@@ -33,7 +33,9 @@ export function motionCandidates(prev, cur, next, w, h, { thr = 22 } = {}) {
     const aspect = Math.max(bw, bh) / Math.min(bw, bh);
     const fill = area / (bw * bh);
     if (aspect > 5 || fill < 0.25) continue;               // people and edges are large/elongated
-    out.push({ u: sx / area, v: sy / area, area, d: Math.sqrt((4 * area) / Math.PI) });
+    // Motion blur stretches the blob along its path; the short side of the box
+    // is the closer estimate of the true ball diameter (depth comes from it).
+    out.push({ u: sx / area, v: sy / area, area, d: Math.min(Math.sqrt((4 * area) / Math.PI), Math.min(bw, bh)) });
   }
   return out;
 }

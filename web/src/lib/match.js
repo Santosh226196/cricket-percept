@@ -15,11 +15,13 @@ export const FIELDERS = [
   { n: "Third man", x: 4, z: -7 },
 ];
 
-/** The eight wagon-wheel sectors, in hand-relative degrees (0 = straight, + = off). */
-export const WAGON = ["Fine leg", "Square leg", "Mid-wicket", "Straight", "Mid-off", "Cover", "Point", "Third man"];
+/** The nine wagon-wheel sectors, in hand-relative degrees (0 = straight, + = off). */
+export const WAGON = ["Fine leg", "Square leg", "Mid-wicket", "Mid-on", "Straight", "Mid-off", "Cover", "Point", "Third man"];
+// Mirror images across the pitch: mid-on ↔ mid-off, mid-wicket ↔ cover,
+// square leg ↔ point, fine leg ↔ third man (as the fielding positions in field.js).
 export const WAGON_ZONES = [
-  { key: "Fine leg", lo: -150, hi: -60 }, { key: "Square leg", lo: -60, hi: -30 },
-  { key: "Mid-wicket", lo: -30, hi: -12 }, { key: "Straight", lo: -12, hi: 12 },
+  { key: "Fine leg", lo: -150, hi: -90 }, { key: "Square leg", lo: -90, hi: -60 },
+  { key: "Mid-wicket", lo: -60, hi: -30 }, { key: "Mid-on", lo: -30, hi: -12 }, { key: "Straight", lo: -12, hi: 12 },
   { key: "Mid-off", lo: 12, hi: 30 }, { key: "Cover", lo: 30, hi: 60 },
   { key: "Point", lo: 60, hi: 90 }, { key: "Third man", lo: 90, hi: 150 },
 ];
@@ -73,10 +75,14 @@ export function estimateRuns(shot, { ropeM = 65 } = {}) {
   const angle = finite(shot.direction?.angleDeg) ?? 0;
   const rad = (angle * Math.PI) / 180;
   const land = shot.path?.[shot.path.length - 1];
-  const x = finite(land?.x) ?? Math.sin(rad) * carry;
-  const z = finite(land?.z) ?? Math.cos(rad) * carry;
+  // Landing point in hand-relative terms (+x = off side), from the shot angle,
+  // which already follows the batter's hand. Raw world x would mirror the gap
+  // for a left-hander.
+  const reach = (finite(land?.x) != null && finite(land?.z) != null) ? Math.hypot(land.x, land.z) : carry;
+  const x = Math.sin(rad) * reach;
+  const z = Math.cos(rad) * reach;
   const nearest = FIELDERS.reduce((best, f) => {
-    const d = Math.hypot(Math.abs(x) - Math.abs(f.x), z - f.z);
+    const d = Math.hypot(x - f.x, z - f.z);
     return d < best.d ? { d, n: f.n } : best;
   }, { d: Infinity, n: "–" });
 
@@ -115,18 +121,29 @@ export const isDot = (runs) => runs === 0;
 export function broadcastCall(b = {}) {
   if (!b.id && !b.n) return "Awaiting delivery…";
   const bits = [];
-  if (b.side === "bowling") {
+  // Camera moved or the flight was not seen: no measured numbers on air.
+  const held = b.measurementsHeld || (b.fallbacks || []).some((f) => f.id === "server-camera-moving");
+  if (held) {
+    // nothing measured to say
+  } else if (b.side === "bowling") {
     if (b.speed) bits.push(`${b.speed} km/h`);
     if (b.lengthZone && b.lengthZone !== "–") bits.push(b.lengthZone.toLowerCase());
     if (b.line && b.line !== "–") bits.push(b.line.toLowerCase());
     if (b.movement && b.movement !== "–") bits.push(b.movement.toLowerCase());
   } else {
     if (b.speed) bits.push(`${b.speed} km/h off the bat`);
-    if (b.shot && b.shot !== "NO CONTACT") bits.push(`to ${b.shot.toLowerCase()}`);
+    if (b.shot && b.shot !== "NO CONTACT" && b.shot !== "DOT BALL") {
+      // Never say a region on air that the tracking cannot back up.
+      const q = b.directionQuality;
+      if (q && q.ok === false) {
+        if (q.lateral === "clear" && Number.isFinite(b.angleDeg)) bits.push(b.angleDeg >= 0 ? "into the off side" : "into the leg side");
+      } else bits.push(`to ${b.shot.toLowerCase()}`);
+    }
     if (b.carry) bits.push(`${b.carry} m carry`);
   }
-  if (b.power != null) bits.push(`power ${b.power}/100`);
-  bits.push(b.runs === -1 ? "wicket" : b.runs === 0 ? "no run" : `${b.runs} run${b.runs === 1 ? "" : "s"}`);
+  if (b.power != null && !held) bits.push(`power ${b.power}/100`);
+  const kind = b.wicket?.kind ? `${b.wicket.kind}` : "";
+  bits.push(b.runs === -1 ? (kind ? `OUT, ${kind}${b.wicket.confirmed ? "" : " (to confirm)"}` : "wicket") : b.runs === 0 ? "no run" : `${b.runs} run${b.runs === 1 ? "" : "s"}`);
   return bits.join(" · ");
 }
 

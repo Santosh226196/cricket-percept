@@ -81,7 +81,10 @@ test("bounce is the first valley, not a lower shot landing later", () => {
 test("shot direction is handedness-relative", () => {
   assert.equal(regionForAngle(0), "Straight");
   assert.equal(regionForAngle(45), "Cover / extra cover");
-  assert.equal(regionForAngle(-45), "Square leg");
+  assert.equal(regionForAngle(-45), "Mid-wicket");
+  assert.equal(regionForAngle(-75), "Square leg");
+  assert.equal(regionForAngle(-20), "Mid-on");
+  assert.equal(regionForAngle(-120), "Fine leg");
   assert.equal(shotDirection({ vx: 20, vz: 20 }, "right").side, "off");
   assert.equal(shotDirection({ vx: -20, vz: 20 }, "left").side, "off");
   assert.equal(shotDirection({ vx: 20, vz: 20 }, "left").side, "leg");

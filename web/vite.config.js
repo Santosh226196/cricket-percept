@@ -12,6 +12,7 @@ export default defineConfig({
       "/remote-ws": { target: "http://localhost:8000", ws: true, changeOrigin: true },
       "/health": { target: "http://localhost:8000", changeOrigin: true },
       "/local-ip": { target: "http://localhost:8000", changeOrigin: true },
+      "/analyse-clip": { target: "http://localhost:8000", changeOrigin: true },
     },
   },
   preview: {
@@ -23,6 +24,7 @@ export default defineConfig({
       "/remote-ws": { target: "http://localhost:8000", ws: true, changeOrigin: true },
       "/health": { target: "http://localhost:8000", changeOrigin: true },
       "/local-ip": { target: "http://localhost:8000", changeOrigin: true },
+      "/analyse-clip": { target: "http://localhost:8000", changeOrigin: true },
     },
   },
 });

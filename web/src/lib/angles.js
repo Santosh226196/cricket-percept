@@ -5,6 +5,7 @@
 // either batting hand, so every angle reads the same for right/left-handers.
 import { BALL_R, G, STUMP_W } from "./cricketMath.js";
 import { relativeX } from "./pitch.js";
+import { heightBand } from "./batterMotion.js";
 
 export const STUMP_H = 0.711;                    // 28 in
 const DEG = 180 / Math.PI;
@@ -176,6 +177,11 @@ export function battingAngles(shot, post, hand = "right") {
   const launchDeg = shot.launchAngle;
   const shotDeg = shot.direction.angleDeg;
   const contactZ = first?.z;
+  // Ball height at the hit: the first tracked point after contact and the
+  // fitted launch height agree when tracking is clean; use their mean, and the
+  // one in a playable range when only one is.
+  const hs = [first?.y, shot.launch?.y].filter((y) => Number.isFinite(y) && y > -0.2 && y < 3);
+  const contactH = hs.length ? Math.max(0.04, hs.reduce((a, b) => a + b, 0) / hs.length) : null;
   const foot = !Number.isFinite(contactZ) ? null
     : contactZ > 2.8 ? "Down the track" : contactZ >= 1.7 ? "Front foot" : "Back foot";
   const rms = shot.rms ?? shot.launch?.rms;
@@ -187,7 +193,8 @@ export function battingAngles(shot, post, hand = "right") {
     region: shot.direction.region,
     launchDeg: r1(launchDeg),
     plane: Number.isFinite(launchDeg) ? shotPlane(launchDeg) : null,
-    contactHeightM: first ? r2(first.y) : null,
+    contactHeightM: r2(contactH),
+    contactBand: heightBand(contactH),
     contactXr: first ? r2(relativeX(first.x, hand)) : null,
     contactFromStumpsM: Number.isFinite(contactZ) ? r2(contactZ) : null,
     foot,

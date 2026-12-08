@@ -153,6 +153,106 @@ already-installed OpenCV DNN runtime. If weights are missing or inference fails,
 the service automatically falls back to motion and reports why in `/health`.
 `/health` now shows `detector`, `model` and `modelError`.
 
+## Python clip engine (more accurate shot direction and beehive)
+When `bash run-service.sh` is running, the app sends each recorded or chosen clip
+to `POST /analyse-clip` and the Python engine tracks every frame (the browser
+only samples). It uses `BALL_MODEL` when set, else the motion detector. If the
+service is not running, the app analyses in the browser as before. Choose under
+**Camera & ground settings → Engine** ("Python if running" or "Browser only").
+
+**Player and bat contact.** The engine first finds the people in the frames,
+picks the batter (the person the ball travels to) and only then accepts bat
+contact: the ball must be inside the batter's area *and* turn sharply or speed
+up. For the best person and bat detection add a YOLO model:
+
+    service/.venv/bin/pip install ultralytics
+    mkdir -p service/models
+    curl -L -o service/models/yolo11n.pt https://github.com/ultralytics/assets/releases/download/v8.3.0/yolo11n.pt
+
+The engine uses `service/models/yolo11n.pt` automatically when it is there
+(`PERSON_MODEL=<path>` picks other weights, `PERSON_MODEL=off` turns it off).
+The bat is looked for in a close-up around the batter (COCO "baseball bat" is
+the nearest class to a cricket bat); the batter's own height then scales the
+swing, so heights do not depend on the camera settings. Bat speed still comes
+from the ball's exit speed: one video image cannot see the part of the swing
+toward or away from the camera.
+
+Two more models make the ball and bat more accurate (both used automatically
+when present in `service/models/`):
+
+    curl -L -o service/models/yolo11s.pt https://github.com/ultralytics/assets/releases/download/v8.3.0/yolo11s.pt
+    curl -L -o service/models/yolo11s-pose.pt https://github.com/ultralytics/assets/releases/download/v8.3.0/yolo11s-pose.pt
+
+- `yolo11s.pt` (ball assist): after a first colour/motion pass, its "sports
+  ball" class looks for the ball around that movement (from 1.3 s before it, so
+  the delivery is covered). Its boxes join the blobs, fill gaps, and give a
+  steady ball size, which is what depth, distance and pace come from.
+  `BALL_ASSIST=off` turns it off; `BALL_ASSIST_IMGSZ=960` is faster, 1280 sees
+  a smaller ball. Costs about 0.3 s a frame on a Mac CPU.
+- `yolo11s-pose.pt` (wrists): the bat is followed from the batter's hands,
+  half a bat length along the detected bat (or the forearms). `POSE_MODEL=off`
+  turns it off.
+
+A delivery and a shot seen apart (the bowler or the bat hid the ball, or it was
+only caught coming back off a net) are joined when the batter's swing falls
+between them, so line, length and pace stay on the shot's record.
+
+Without the model the engine uses OpenCV's HOG people model, or, on OpenCV 5
+(which has no HOG), shapes that moved once the camera's own pan and shake are
+removed. That fallback is a heuristic.
+
+**Which end was the camera?** Shot direction depends on this, so it is read from
+the clip (the ball shrinks when filmed from behind the bowler, grows from behind
+the batter). The **Camera** setting is used when the clip is unclear; a clear
+reading overrides it and the checks say so.
+
+**Right- and left-handers.** Every ball stores its batter hand. Off/leg side,
+line, shot region, wagon wheel and commentary follow that hand. If a ball was
+logged with the wrong hand, open *Wrong call?* and tap RH or LH for that ball:
+it is re-analysed from the stored track. Manual run corrections are kept.
+
+**Shot direction when the ball is lost at contact.** The bat and body often hide
+the ball, so the delivery and the shot become two tracks. Three rules keep the
+direction right in that case:
+- the camera end is read only from ball positions *before* bat contact, because
+  a drive coming back at the camera also grows;
+- a "shot" that is really the delivery carrying on after an unseen bounce is
+  rejected, and a shot needs at least 5 tracked positions;
+- a track that starts with the shot is used from its first frame.
+
+`web/tests/realcamera.test.js` checks this with an independent phone-camera
+model. It places the camera behind either end, near or far, zoomed, or off the
+pitch line, and the app is not told where it is.
+
+**Broadcast checks.** Each ball shows *Ready for air*, *Check before air* or
+*Hold — do not show*. It checks the frame rate, the number of tracked frames,
+pace, release height, the bounce, exit speed, carry, launch angle, whether the
+shot direction is certain, batter and bat contact, and duplicate clips. When the
+direction is uncertain, commentary names only the off or leg side. When a ball is
+on hold, only the runs are spoken.
+
+**No silent fallbacks.** Whenever the app has to fall back or assume
+something, the ball's checks say so:
+- the Python engine failed and the browser was used (with the reason);
+- the server assumed 30 fps, rebuilt timestamps, analysed only 20 s, could not
+  use the ball model, or player detection failed;
+- the camera end was assumed or corrected;
+- the browser scan stopped early;
+- ball positions were dropped as noise;
+- the ball was lost for a while;
+- two tracks were joined, or refused because they cannot be the same ball.
+
+Each delivery is also checked physically:
+- it must travel toward the batter. If it runs the other way, the other camera
+  end is tried; if neither works, the ball is held, so a mirrored shot never
+  goes on air;
+- the release must be seen;
+- the ball must stay near the pitch line and between 0 and 4 m high.
+
+The app refuses to analyse a clip when the video size is unknown, when the track
+is mostly noise, or when no batter hand is set. The whole path from a clip's
+pixel track to a ball is one tested function: `web/src/lib/clipAnalysis.js`.
+
 ## Check the service
     curl http://localhost:8000/health
 
@@ -163,3 +263,22 @@ the service automatically falls back to motion and reports why in `/health`.
 ## Layout
     service/   Python: main.py (API), detect.py, track.py, yolo.py, metrics.py, call.py, source.py, machines/
     web/       React: src/components/{LiveTablet,CricketTracker,PitchMap,Field3D,MatchCentre,WagonField}.jsx, src/lib/{cricketMath,pitch,match,analytics,delivery,autoDetect,scanVideo}.js, tests/{pitch,match,speed,analytics,delivery}.test.js; service/test_metrics.py, service/test_yolo.py
+
+## TV and edited clips (cuts, moving camera, wickets)
+
+The ball maths needs one fixed camera filming one delivery. The clip engine
+(`service/broadcast_video.py`) now checks for clips that break this:
+
+- **Camera cuts.** The clip is split at every hard cut, and a ball track never
+  crosses one. If there is more than one shot, the checks say "Edited clip: N
+  camera shots" and name the shot the ball was tracked in.
+- **Moving camera.** If the camera zooms more than 10 % or pans more than 25 % of
+  the frame during the delivery, there is an error check "TV camera zoomed or
+  panned". Speed, length, line and direction are then held: they are not shown
+  on air or in the commentary. Frames where the whole picture moves (more than
+  150 motion blobs) are not used for ball tracking.
+- **Bowled (LED stumps).** In a view down the pitch (a beige strip on green
+  grass), the engine watches the batter's stumps. If lit pixels appear there and
+  stay lit, the ball is logged as **W — bowled (to confirm)**. This works even
+  when the flight could not be measured. Tap W to confirm, or set the runs to
+  overrule it. Wooden stumps, catches, LBW and run-outs are not detected: use W.

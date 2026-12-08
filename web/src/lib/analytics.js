@@ -66,6 +66,7 @@ const ZONE_PLAN = {
   "Cover": "back of a length outside off, protect cover and point",
   "Point": "wide outside off, cutters into the pitch, keep point in the ring",
   "Mid-off": "full and straight/outside off, with mid-off up",
+  "Mid-on": "full and straight at the stumps, with mid-on up",
   "Mid-wicket": "middle-and-leg, back of a length, protect deep mid-wicket",
   "Square leg": "into the body, short of a length, square leg back",
   "Fine leg": "down leg with a fine-leg sweeper, vary the pace",

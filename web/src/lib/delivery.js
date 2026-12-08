@@ -5,19 +5,81 @@ import { PITCH_M, bowlSpeed } from "./cricketMath.js";
 import { batterPower, bowlReport, findContact, shotReport, validateBowl, validateShot } from "./pitch.js";
 import { estimateRuns, isDot, runsFromShot } from "./match.js";
 import { battingAngles, bowlingAngles } from "./angles.js";
+import { flightCheck, mergeCheck } from "./trackGuard.js";
 
-const base = ({ id, n, ms, side }) => ({
+/** Least-squares speed along the pitch (m/s, + = toward the bowler). */
+function headingZ(pts) {
+  const p = (pts || []).filter((q) => Number.isFinite(q?.t) && Number.isFinite(q?.z));
+  if (p.length < 2) return 0;
+  const mt = p.reduce((a, q) => a + q.t, 0) / p.length, mz = p.reduce((a, q) => a + q.z, 0) / p.length;
+  let num = 0, den = 0;
+  for (const q of p) { num += (q.t - mt) * (q.z - mz); den += (q.t - mt) ** 2; }
+  return den > 1e-12 ? num / den : 0;
+}
+
+/**
+ * Post-"contact" path that is really the delivery still coming down the pitch:
+ * it starts away from the batter (> 3.5 m), keeps getting closer to the stumps,
+ * and has almost no sideways speed. Whole-path test: velocities right at the
+ * contact frame are blurred by depth smoothing and must not decide this.
+ */
+function deliveryContinuation(post) {
+  const p = (post || []).filter((q) => Number.isFinite(q?.t) && Number.isFinite(q?.x) && Number.isFinite(q?.z));
+  if (p.length < 2) return false;
+  const a = p[0], b = p[p.length - 1], dt = b.t - a.t;
+  if (!(dt > 0.03)) return false;
+  // Relative motion only: absolute depth is offset whenever the camera is not
+  // exactly where the model assumes.
+  const lateral = Math.abs(b.x - a.x) / dt, towardStumps = (a.z - b.z) / dt;
+  return towardStumps > 8 && lateral < 3;
+}
+
+const MIN_SHOT_POINTS = 5;
+
+/** Sideways speed (m/s) over a stretch of points, from its end points. */
+function lateralSpeed(pts) {
+  const p = (pts || []).filter((q) => Number.isFinite(q?.t) && Number.isFinite(q?.x));
+  if (p.length < 2) return 0;
+  const dt = p[p.length - 1].t - p[0].t;
+  return dt > 0 ? Math.abs(p[p.length - 1].x - p[0].x) / dt : 0;
+}
+
+/**
+ * The ball came straight in, then left sharply sideways: a bat hit, even when
+ * the depth of a slow throw is too poorly read to show it coming down the pitch.
+ */
+function sharpDeflection(world, contact) {
+  if (contact == null || contact < 6) return false;
+  const pre = world.slice(Math.max(0, contact - 8), contact + 1);
+  const post = world.slice(contact, contact + 5);
+  if (post.length < 4) return false;
+  const vin = lateralSpeed(pre), vout = lateralSpeed(post);
+  return vin < 1.5 && vout > 4 && vout > 4 * vin;
+}
+
+/** Release-high, down to the pitch, back up: the height profile of a delivery. */
+function bounceShape(pts) {
+  const ys = (pts || []).map((p) => p?.y).filter(Number.isFinite);
+  if (ys.length < 4) return false;
+  const lo = Math.min(...ys), iLo = ys.indexOf(lo);
+  return ys[0] > 1.2 && lo < 0.35 && iLo > 0 && Math.max(...ys.slice(iLo)) > lo + 0.15;
+}
+
+const base = ({ id, n, ms, side, hand = "right" }) => ({
   id: id ?? `${Date.now()}-${Math.random()}`,
   n,
   side,
+  hand,
   ms,
   legalBall: true,
   extras: 0,
 });
 
-function bowlingFields(bowl, world, { hand = "right", contactT = null } = {}) {
+function bowlingFields(bowl, world, { hand = "right", contactT = null, pitchLen = PITCH_M } = {}) {
   if (!bowl) return {};
   return {
+    // Physical sanity of the delivery itself (heading, release, height, jitter).
+    flight: flightCheck(world, { pitchLen, contactT }),
     angles: { bowl: bowlingAngles(bowl, world, { hand, contactT }), bat: null },
     lengthM: bowl.lengthM,
     lengthZone: bowl.length.label,
@@ -31,17 +93,21 @@ function bowlingFields(bowl, world, { hand = "right", contactT = null } = {}) {
 }
 
 /** Batting record for a genuine shot. */
-function shotBall(world, shot, { side = "batting", contact = null, bowlAngles = null, bowlData = null, hand = "right", ...rest }) {
+function shotBall(world, shot, { side = "batting", contact = null, bowlAngles = null, bowlData = null, hand = "right", pitchLen = PITCH_M, ...rest }) {
   const power = batterPower(shot);
   const runs = runsFromShot(shot);
   const post = contact == null ? world : world.slice(contact);
   const landing = shot?.path?.[shot.path.length - 1] ?? null;
   return {
-    ...base({ ...rest, side }),
+    ...base({ ...rest, side, hand }),
     // The delivery that was hit: length, line, swing and pace stay on the record.
     ...(bowlData || {}),
+    // Even without a usable delivery, the part before contact must head to the
+    // batter. If it runs the other way the camera end is wrong and the shot is mirrored.
+    flight: bowlData?.flight ?? (contact != null && contact >= 5 ? flightCheck(world.slice(0, contact), { pitchLen }) : null),
     speed: Math.round(shot.exitKmh),
     shot: shot.direction.region,
+    directionQuality: shot.directionQuality ?? null,
     angleDeg: shot.direction.angleDeg,
     power: power?.score ?? null,
     powerInfo: power,
@@ -78,13 +144,29 @@ export function analyseDelivery(world, {
     : { ok: false, reason: "No bounce found — record the ball from release to the batter." };
 
   const bounceT = bowl?.bounce?.t;
-  const contact = findContact(world, { bounceT });
-  // findContact already excludes the bounce; keep a small guard for projected
-  // bounces that land a frame or two from the fitted time.
+  let contact = findContact(world, { bounceT });
+  // Shot-only track: the ball was lost behind the batter and picked up again in
+  // flight, so the track starts with the shot. Its "contact" (if any) is depth
+  // noise mid-flight. Recognised by: not coming down the pitch on either side of
+  // that point, and no delivery height profile (high at release, down to the
+  // pitch, bounce). The height test also stops a wrong camera end, where the
+  // delivery seems to run away from the batter, from passing as a shot.
+  if (contact != null && contact >= 2 && headingZ(world.slice(0, contact + 1)) > -8 &&
+    headingZ(world.slice(contact, contact + 7)) > -8 &&
+    !bounceShape(world.slice(0, contact + 1)) && !sharpDeflection(world, contact)) contact = 0;
+  if (contact == null && !bowlCheck.ok && headingZ(world.slice(0, 8)) > -8 && !bounceShape(world)) contact = 0;
+  // Only the bounce of a valid delivery gates the contact (a frame or two of
+  // slack for projected bounces); a low point inside a shot is not a bounce.
+  const gateT = bowlCheck.ok ? bounceT : null;
   const batContact = contact != null &&
-    (bounceT == null || world[contact].t > bounceT + 0.03);
+    (gateT == null || world[contact].t > gateT + 0.03) &&
+    // The ball carrying on down the pitch after an unseen bounce is not a shot:
+    // logging it as one reads a mid-off drive as "behind square leg".
+    !deliveryContinuation(world.slice(contact, contact + 14));
   const post = batContact ? world.slice(contact) : [];
-  const candidate = post.length >= 3 ? shotReport(post, { hand, ropeM }) : null;
+  // A direction needs a few frames of flight: 2–4 points after "contact" are a
+  // bounce tail or noise and would out-vote the real shot on another track.
+  const candidate = post.length >= MIN_SHOT_POINTS ? shotReport(post, { hand, ropeM }) : null;
   const candidateCheck = validateShot(candidate);
   const shot = batContact && candidateCheck.ok ? candidate : null;
   const contactUsed = batContact ? contact : null;
@@ -96,8 +178,8 @@ export function analyseDelivery(world, {
   if (side === "batting") {
     if (shot) {
       return { ok: true, ball: shotBall(world, shot, {
-        side, contact: contactUsed, bowlAngles, id, n, ms, hand,
-        bowlData: bowlCheck.ok ? { ...bowlingFields(bowl, world, { hand, contactT }), pace: bowlSpeed(deliveryOnly, { pitchLen }), bowlReport: bowl } : null,
+        side, hand, contact: contactUsed, bowlAngles, id, n, ms, pitchLen,
+        bowlData: bowlCheck.ok ? { ...bowlingFields(bowl, world, { hand, contactT, pitchLen }), pace: bowlSpeed(deliveryOnly, { pitchLen }), bowlReport: bowl } : null,
       }) };
     }
     // A real delivery with no bat contact is a dot ball, never an error. A
@@ -107,8 +189,8 @@ export function analyseDelivery(world, {
       return {
         ok: true,
         ball: {
-          ...base({ id, n, ms, side }),
-          ...bowlingFields(bowl, world, { hand, contactT }),
+          ...base({ id, n, ms, side, hand }),
+          ...bowlingFields(bowl, world, { hand, contactT, pitchLen }),
           speed: null,
           shot: "NO CONTACT",
           angleDeg: null,
@@ -144,10 +226,11 @@ export function analyseDelivery(world, {
   const power = shot ? batterPower(shot) : null;
   const runs = runsFromShot(shot);
   const ball = {
-    ...base({ id, n, ms, side: "bowling" }),
-    ...bowlingFields(bowl, world, { hand, contactT }),
+    ...base({ id, n, ms, side: "bowling", hand }),
+    ...bowlingFields(bowl, world, { hand, contactT, pitchLen }),
     speed: measured ? Math.round(measured.kmh) : null,
     shot: shot ? shot.direction.region : "DOT BALL",
+    directionQuality: shot?.directionQuality ?? null,
     angleDeg: shot?.direction.angleDeg ?? null,
     power: power?.score ?? null,
     powerInfo: power,
@@ -179,6 +262,7 @@ function mergeTracks(delivery, shot, side) {
     ...delivery,
     shot: shot.shot,
     angleDeg: shot.angleDeg,
+    directionQuality: shot.directionQuality ?? null,
     power: shot.power,
     powerInfo: shot.powerInfo,
     quality: shot.quality,
@@ -214,7 +298,7 @@ export function analyseTracks(worlds, opts = {}) {
   const list = (Array.isArray(worlds) ? worlds : [])
     .filter((w) => Array.isArray(w) && w.length >= 4);
   const results = list
-    .map((world) => analyseDelivery(world, opts))
+    .map((world) => ({ ...analyseDelivery(world, opts), world }))
     .filter((r) => r.ok);
 
   // A track that only contains the shot is rejected by the bowling gate but is
@@ -223,23 +307,45 @@ export function analyseTracks(worlds, opts = {}) {
   if (side !== "batting") {
     for (const world of list) {
       const r = analyseDelivery(world, { ...opts, side: "batting" });
-      if (r.ok && r.ball.contact) results.push(r);
+      if (r.ok && r.ball.contact) results.push({ ...r, world });
     }
   }
   if (!results.length) {
     return { ok: false, reason: "No delivery found — record the ball from release through the shot." };
   }
 
-  const both = results.find((r) => hasBowlData(r.ball) && hasShotData(r.ball));
-  if (both) return both;
-
   const shots = results.filter((r) => hasShotData(r.ball));
+  const shotPts = (r) => (Array.isArray(r.ball.path) ? r.ball.path.length : 0);
+  const both = results.filter((r) => hasBowlData(r.ball) && hasShotData(r.ball)).sort((a, b) => shotPts(b) - shotPts(a))[0];
+  if (both) {
+    // A separate track that saw much more of the shot wins over a short shot
+    // tail on the delivery track, as long as both can be the same ball.
+    const longer = shots.filter((r) => r !== both && shotPts(r) >= 2 * shotPts(both))
+      .sort((a, b) => shotPts(b) - shotPts(a))
+      .find((r) => mergeCheck(both.ball, r.ball).ok);
+    if (!longer) return both;
+    const mc = mergeCheck(both.ball, longer.ball);
+    return { ok: true, ball: { ...mergeTracks(both.ball, longer.ball, side), merge: { gapS: mc.gapS } } };
+  }
+
   const bowls = results.filter((r) => hasBowlData(r.ball));
-  const bestShot = shots.sort((a, b) => (b.ball.carry || 0) - (a.ball.carry || 0))[0] || null;
+  // A shot whose own track also holds the ball coming in (contact seen) beats a
+  // shot-only fragment, which is often the ball coming back off a wall or net.
+  const contactSeen = (r) => {
+    const ct = r.ball.shotResult?.contactT ?? r.ball.contactT;
+    const w = r.world || [];
+    if (Number.isFinite(ct)) return w.filter((p) => p.t < ct).length >= 6;
+    return w.length >= (r.ball.path?.length || 0) + 6;
+  };
+  const bestShot = shots.sort((a, b) => (contactSeen(b) - contactSeen(a)) || ((b.ball.carry || 0) - (a.ball.carry || 0)))[0] || null;
   const bestBowl = bowls.sort((a, b) => (b.ball.path?.length || 0) - (a.ball.path?.length || 0))[0] || null;
 
   if (bestShot && bestBowl) {
-    return { ok: true, ball: mergeTracks(bestBowl.ball, bestShot.ball, side) };
+    // Only glue two tracks together when they can be the same ball.
+    const mc = mergeCheck(bestBowl.ball, bestShot.ball);
+    if (mc.ok) return { ok: true, ball: { ...mergeTracks(bestBowl.ball, bestShot.ball, side), merge: { gapS: mc.gapS } } };
+    const keep = side === "batting" ? bestShot : bestBowl;
+    return { ok: true, ball: { ...keep.ball, mergeRejected: mc.reason } };
   }
   if (side === "batting") return bestShot || bestBowl || results[0];
   return bestBowl || bestShot || results[0];

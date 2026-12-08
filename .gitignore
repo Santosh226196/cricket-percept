@@ -2,6 +2,7 @@
 service/.venv/
 service/__pycache__/
 service/machines/
+service/models/*.pt
 *.pyc
 *.pyo
 __pycache__/

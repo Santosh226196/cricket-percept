@@ -54,3 +54,36 @@ test("per-ball labels follow overs, extras do not use a ball", () => {
   assert.equal(overs[1].balls[0].label, "1.1");
   assert.equal(ballChipText({ runs: 2, extraType: "Leg-bye" }), "2lb");
 });
+
+test("a shot stored with the camera end reversed is turned to start at the striker", async () => {
+  const { fixReversedShot, shotReversed } = await import("../src/lib/track3d.js");
+  // Logged from the wrong end: contact at z≈18 (bowler's end), angle −102°.
+  const path = [{ t: 0, x: 0.2, y: 1, z: 18 }, { t: 0.5, x: -3.5, y: 3, z: 17.2 }, { t: 1, x: -7.3, y: 0.04, z: 16.4 }];
+  const ball = { side: "batting", contact: true, angleDeg: -102, shot: "Behind square leg", carry: 18,
+    track: { shot: { flight: [], path, angleDeg: -102, region: "Behind square leg", distance: 18 } } };
+  assert.equal(shotReversed(path), true);
+  const fixed = fixReversedShot(ball);
+  assert.equal(fixed.angleDeg, 78);
+  assert.equal(fixed.shot, "Point");
+  assert.ok(fixed.track.shot.path[0].z < 3);
+  assert.ok(Math.abs(fixed.carry - 8) <= 1, `carry ${fixed.carry}`);
+  const v = view3D(fixed, { want: "batter" });
+  assert.ok(v.report.path[0].z < 3);
+  // A shot that already starts at the striker is untouched.
+  assert.equal(fixReversedShot(fixed), fixed);
+  // view3D repairs an unrepaired record on the fly too.
+  assert.ok(view3D(ball, { want: "batter" }).report.path[0].z < 3);
+});
+
+test("shot path lands on the same bearing as the shot angle", async () => {
+  const { alignShotToAngle } = await import("../src/lib/track3d.js");
+  // Landing drifted to 0° (straight) while the shot was read at 40° off side.
+  const path = [{ t: 0, x: 0, y: 1, z: 1 }, { t: 1, x: 0, y: 0.04, z: 21 }];
+  for (const hand of ["right", "left"]) {
+    const out = alignShotToAngle({ path, angleDeg: 40 }, hand);
+    const l = out.path[1];
+    const rel = (Math.atan2((hand === "left" ? -1 : 1) * l.x, l.z - 1) * 180) / Math.PI;
+    assert.ok(Math.abs(rel - 40) < 0.5, `${hand}: ${rel}`);
+    assert.ok(Math.abs(Math.hypot(l.x, l.z - 1) - 20) < 0.05);
+  }
+});

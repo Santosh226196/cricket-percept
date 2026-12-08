@@ -76,7 +76,7 @@ test("last-over analysis summarises swing, speed and wagon wheel", () => {
   assert.equal(o.dots, 2);
   assert.equal(o.avgSpeed, 131);
   assert.equal(o.avgSwingCm, 9);
-  assert.equal(o.wheel.length, 8);
+  assert.equal(o.wheel.length, 9);
 });
 
 test("run classification uses carry, exit speed and fielding gaps — not always 1", () => {
@@ -100,7 +100,7 @@ test("wagon wheel uses measured angles when present", () => {
   ]);
   assert.equal(wheel.find((w) => w.region === "Straight").runs, 4);
   assert.equal(wheel.find((w) => w.region === "Cover").runs, 6);
-  assert.equal(wheel.find((w) => w.region === "Fine leg").balls, 1);
+  assert.equal(wheel.find((w) => w.region === "Square leg").balls, 1);
   assert.ok(wheel.find((w) => w.region === "Straight").shots[0].angleDeg === 0);
 });
 
@@ -115,7 +115,9 @@ test("broadcast commentary reads like a scorecard feed", () => {
 
 test("fielder direction is stable for production zones", () => {
   assert.equal(fielderForAngle(45), "Cover");
-  assert.equal(fielderForAngle(-45), "Square leg");
+  assert.equal(fielderForAngle(-45), "Mid-wicket");
+  assert.equal(fielderForAngle(-80), "Square leg");
+  assert.equal(fielderForAngle(-20), "Mid-on");
   assert.equal(fielderForAngle(0), "Straight");
   assert.equal(fielderForAngle(80), "Point");
 });

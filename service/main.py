@@ -1,19 +1,25 @@
 """Percept-style live service: FastAPI + WebSocket.  Commands: bowl | auto | stop | discard."""
 import asyncio
+import hashlib
 import os
 import socket
 import time
 
-from fastapi import FastAPI, WebSocket, WebSocketDisconnect
+import tempfile
+from collections import OrderedDict
+
+from fastapi import FastAPI, Request, WebSocket, WebSocketDisconnect
+from fastapi.responses import JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
 
 from call import build_call
+from clip import analyse_clip
 from machines import make_machine
 from metrics import pace, shot_from_track
 from remote import RemoteHub, normalize_code, normalize_role
 from source import make_source
 from track import analyze
-from yolo import make_detector
+from yolo import make_assist, make_detector
 
 SOURCE = os.getenv('SOURCE', 'sample.mp4')
 AUTO_GAP = float(os.getenv('AUTO_GAP', '8'))
@@ -24,6 +30,7 @@ app.add_middleware(CORSMiddleware, allow_origins=['*'], allow_methods=['*'], all
 source = make_source(SOURCE)
 machine = make_machine()
 detector = make_detector()
+assist = make_assist()
 clients = set()
 lock = asyncio.Lock()
 state = {'count': 0, 'auto': None, 'last': None}
@@ -115,8 +122,72 @@ def health():
         'detector': detector.kind,
         'model': detector.path or None,
         'modelError': detector.error or None,
+        'ballAssist': getattr(assist, 'path', None),
         'localIp': lan_ip(),
+        'clipEngine': True,
     }
+
+
+MAX_CLIP_BYTES = 250 * 1024 * 1024
+CLIP_EXT = {'video/mp4': '.mp4', 'video/quicktime': '.mov', 'video/webm': '.webm', 'video/x-matroska': '.mkv',
+            'video/3gpp': '.3gp'}
+
+# Same bytes in → same track out. The track is a few KB, so caching it is cheap
+# and makes re-uploading a clip instant *and* byte-for-byte identical. The key
+# includes the detector setup; bump CACHE_VERSION when the engine maths changes.
+CACHE_VERSION = 'clip-v3'
+CLIP_CACHE = OrderedDict()
+CLIP_CACHE_MAX = 16
+
+
+def clip_cache_key(body):
+    digest = hashlib.sha256(body).hexdigest()
+    setup = '|'.join([
+        CACHE_VERSION,
+        str(getattr(detector, 'kind', '')),
+        str(getattr(detector, 'path', '') or ''),
+        os.getenv('BALL_MODEL', ''),
+        os.getenv('PERSON_MODEL', ''),
+        str(getattr(assist, 'path', '') or ''),
+    ])
+    return digest + ':' + hashlib.sha256(setup.encode()).hexdigest()[:16]
+
+
+@app.post('/analyse-clip')
+async def analyse_clip_endpoint(request: Request):
+    """Raw video bytes in, ball pixel track out (same shape as the browser scan)."""
+    body = await request.body()
+    if not body:
+        return JSONResponse({'ok': False, 'reason': 'Empty upload.'}, status_code=400)
+    if len(body) > MAX_CLIP_BYTES:
+        return JSONResponse({'ok': False, 'reason': 'Clip is larger than 250 MB.'}, status_code=413)
+    ctype = (request.headers.get('content-type') or '').split(';')[0].strip().lower()
+    if ctype and not (ctype.startswith('video/') or ctype == 'application/octet-stream'):
+        return JSONResponse({'ok': False, 'reason': 'Not a video upload.'}, status_code=415)
+    key = clip_cache_key(body)
+    cached = CLIP_CACHE.get(key)
+    if cached is not None:
+        CLIP_CACHE.move_to_end(key)
+        # Mark the hit so the app can say the report was reused, not recomputed.
+        return JSONResponse({**cached, 'cached': True})
+    tmp = tempfile.NamedTemporaryFile(suffix=CLIP_EXT.get(ctype, '.mp4'), delete=False)
+    try:
+        tmp.write(body)
+        tmp.close()
+        result = await asyncio.to_thread(analyse_clip, tmp.name, detector, assist)
+    except Exception as exc:  # noqa: BLE001 - always answer with JSON the app understands
+        return JSONResponse({'ok': False, 'reason': f'Engine error: {exc}'}, status_code=500)
+    finally:
+        try:
+            os.unlink(tmp.name)
+        except OSError:
+            pass
+    if isinstance(result, dict) and result.get('ok'):
+        CLIP_CACHE[key] = result
+        CLIP_CACHE.move_to_end(key)
+        while len(CLIP_CACHE) > CLIP_CACHE_MAX:
+            CLIP_CACHE.popitem(last=False)
+    return result
 
 
 @app.get('/local-ip')

@@ -6,6 +6,12 @@
       "runtimeExecutable": "npm",
       "runtimeArgs": ["--prefix", "web", "run", "dev", "--", "--port", "5173"],
       "port": 5173
+    },
+    {
+      "name": "service",
+      "runtimeExecutable": "bash",
+      "runtimeArgs": ["-c", "cd service && .venv/bin/uvicorn main:app --host 127.0.0.1 --port 8000"],
+      "port": 8000
     }
   ]
 }

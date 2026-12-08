@@ -168,13 +168,17 @@ export default function DeliveryInsight({ ball, hand = "right" }) {
         <section className="di-pane">
           <BattingDiagram b={bat} hand={hand} />
           <dl className="di-grid">
-            <Metric label="Shot angle" value={deg(bat.shotDeg)} hint={`${bat.region} · 0° = straight`} />
+            <Metric label="Shot angle" value={deg(bat.shotDeg)} hint={`${bat.region} · 0° = straight${ball.shotFrom === "net rebound" ? " · read from the rebound off the side net" : ""}`} />
             <Metric label="Launch angle" value={deg(bat.launchDeg)} hint={bat.plane} />
             <Metric label="Exit speed" value={kmh(exit)} />
             <Metric label="Carry" value={Number.isFinite(ball.carry) ? `${ball.carry} m` : "–"} />
             <Metric label="Max height" value={m(bat.maxHeightM, 1)} />
             <Metric label="Hang time" value={Number.isFinite(bat.hangS) ? `${bat.hangS.toFixed(2)} s` : "–"} />
-            <Metric label="Contact height" value={m(bat.contactHeightM)} />
+            <Metric label="Ball height at hit" value={m(bat.contactHeightM)} hint={bat.contactBand || null} />
+            <Metric label="Footwork" value={ball.batterMove?.footwork || "–"}
+              hint={Number.isFinite(ball.batterMove?.forwardM) ? `${ball.batterMove.forwardM >= 0 ? "+" : ""}${ball.batterMove.forwardM.toFixed(1)} m toward bowler${Number.isFinite(ball.batterMove.acrossM) && Math.abs(ball.batterMove.acrossM) >= 0.1 ? `, ${Math.abs(ball.batterMove.acrossM).toFixed(1)} m ${ball.batterMove.acrossM > 0 ? "to off" : "to leg"}` : ""}` : "needs the Python engine"} />
+            <Metric label="Bat swing" value={ball.batterMove?.batKmh ? `~${ball.batterMove.batKmh} km/h` : "–"}
+              hint={[ball.batterMove?.swingDir, Number.isFinite(ball.batterMove?.backliftM) && ball.batterMove.backliftM > 0.1 ? `backlift ${ball.batterMove.backliftM.toFixed(1)} m` : null].filter(Boolean).join(" · ") || null} />
             <Metric label="Contact point" value={bat.foot || "–"} hint={Number.isFinite(bat.contactFromStumpsM) ? `${bat.contactFromStumpsM.toFixed(1)} m from stumps` : null} />
             <Metric label="Power" value={ball.power != null ? `${ball.power}/100` : "–"} hint={ball.powerInfo?.label} tone="hot" />
             <Metric label="Timing" value={ball.quality || "–"} />

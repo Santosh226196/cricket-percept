@@ -2,6 +2,7 @@
 // replay any logged ball (after a reload too), and rebuild a plausible flight
 // from the stored angles for balls that only have summary data.
 import { BALL_R, PITCH_M } from "./cricketMath.js";
+import { regionForAngle } from "./pitch.js";
 
 const r = (n, d = 2) => (Number.isFinite(n) ? Math.round(n * 10 ** d) / 10 ** d : null);
 const ok = (p) => p && Number.isFinite(p.x) && Number.isFinite(p.y) && Number.isFinite(p.z);
@@ -71,6 +72,81 @@ function synthShot(ball, hand) {
   return { flight: path.slice(0, 2), path, angleDeg: angle, region: ball.shot, distance: d };
 }
 
+/* ── bat contact is always at the striker ──
+   A shot whose contact point lies on the bowler's half was rebuilt with the
+   wrong camera end. Switching ends maps (x, z) → (−x, L − z) exactly, so the
+   correction is a half-turn about mid-pitch, and the shot angle turns by 180°. */
+const turnPt = (p, L) => (ok(p) ? { ...p, x: -p.x, z: L - p.z } : p);
+export const turnAngle = (a) => (Number.isFinite(a) ? (a > 0 ? a - 180 : a + 180) : a);
+
+/** True when a shot path starts on the bowler's half (impossible for bat contact). */
+export function shotReversed(path, pitchLen = PITCH_M) {
+  const s = (path || []).find(ok);
+  return Boolean(s && s.z > pitchLen / 2);
+}
+
+function fixShot(shot, pitchLen = PITCH_M) {
+  if (!shot?.path?.length || !shotReversed(shot.path, pitchLen)) return shot;
+  const path = shot.path.map((p) => turnPt(p, pitchLen));
+  const land = path[path.length - 1];
+  const angleDeg = turnAngle(shot.angleDeg);
+  return {
+    ...shot,
+    path,
+    flight: (shot.flight || []).map((p) => turnPt(p, pitchLen)),
+    angleDeg,
+    region: Number.isFinite(angleDeg) ? regionForAngle(angleDeg) : shot.region,
+    distance: ok(land) ? r(Math.hypot(land.x, land.z), 1) : shot.distance,
+    reversedFixed: true,
+  };
+}
+
+/**
+ * Repair a stored ball whose shot was logged with the camera end reversed
+ * (contact on the bowler's half). Returns the same object when nothing is wrong.
+ */
+export function fixReversedShot(ball, pitchLen = PITCH_M) {
+  const shot = ball?.track?.shot;
+  if (!shot || !shotReversed(shot.path, pitchLen)) return ball;
+  const fixed = fixShot(shot, pitchLen);
+  const land = fixed.path[fixed.path.length - 1];
+  return {
+    ...ball,
+    track: { ...ball.track, shot: fixed },
+    angleDeg: Number.isFinite(ball.angleDeg) ? turnAngle(ball.angleDeg) : ball.angleDeg,
+    shot: ball.contact ? fixed.region : ball.shot,
+    carry: Number.isFinite(fixed.distance) ? Math.round(fixed.distance) : ball.carry,
+    landing: ok(land) ? { x: land.x, z: land.z } : ball.landing,
+  };
+}
+
+/**
+ * One direction everywhere: the shot angle (which also names the region and
+ * draws the wagon line) decides where the ball went. If the simulated landing
+ * drifted off that bearing (straight-drive snapping, depth noise, drag), turn
+ * the path about the contact point so it lands on the same line.
+ */
+export function alignShotToAngle(shot, hand = "right") {
+  const pts = shot?.path;
+  if (!pts?.length || !Number.isFinite(shot.angleDeg)) return shot;
+  const c = pts.find(ok), land = pts[pts.length - 1];
+  if (!c || !ok(land)) return shot;
+  const dx = land.x - c.x, dz = land.z - c.z;
+  if (Math.hypot(dx, dz) < 0.5) return shot;
+  const want = (handSign(hand) * shot.angleDeg * Math.PI) / 180;   // world bearing
+  const have = Math.atan2(dx, dz);
+  let d = want - have;
+  d = Math.atan2(Math.sin(d), Math.cos(d));
+  if (Math.abs(d) < (0.5 * Math.PI) / 180) return shot;
+  const cs = Math.cos(d), sn = Math.sin(d);
+  const turn = (p) => {
+    if (!ok(p)) return p;
+    const px = p.x - c.x, pz = p.z - c.z;
+    return { ...p, x: r(c.x + px * cs + pz * sn), z: r(c.z + pz * cs - px * sn) };
+  };
+  return { ...shot, path: pts.map(turn), aligned: true };
+}
+
 /**
  * Props for <Field3D> for any ball: the full live analysis when present,
  * otherwise the stored compact track, otherwise a flight rebuilt from angles.
@@ -80,7 +156,7 @@ export function view3D(ball, { hand = "right", want = "auto" } = {}) {
   if (!ball) return null;
   const track = ball.track || compactTrack(ball) || {};
   const bowl = track.bowl || synthBowl(ball, hand);
-  const shot = track.shot || synthShot(ball, hand);
+  const shot = alignShotToAngle(fixShot(track.shot || synthShot(ball, hand)), hand);
   const preferBat = want === "batter" || (want === "auto" && ball.side === "batting");
   const synthetic = !ball.track && !(ball.report && ball.path);
   if (shot && (preferBat || !bowl)) {
