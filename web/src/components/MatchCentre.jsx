@@ -3,14 +3,16 @@ import { PITCH_M, focalFromFov } from "../lib/cricketMath";
 import { scanVideo } from "../lib/scanVideo";
 import { tacticalAnalysis } from "../lib/analytics";
 import { broadcastCall, isDot, lastOverAnalysis, matchStats, oversWithBalls } from "../lib/match";
+import { applyPlausibilityGate } from "../lib/plausibility";
 import { compactTrack, fixReversedShot, view3D } from "../lib/track3d";
 import { heightBand } from "../lib/batterMotion";
 import { broadcastChecks, clipKey, switchBallHand, thinWorld } from "../lib/broadcast";
-import { analyseOnServer, serverEngineInfo } from "../lib/serverEngine";
+import { analyseClipWithFallback } from "../lib/serverEngine";
 import { hashBlob, clipCacheGet, clipCacheSet } from "../lib/analysisCache";
 import { issue } from "../lib/trackGuard";
 import { analyseClipTracks } from "../lib/clipAnalysis";
 import { applyWicket, resolveWicket, wicketOnlyBall } from "../lib/clipEvents";
+import { clipSegmentsFromTracks } from "../lib/clipSegments";
 import BroadcastChecks from "./BroadcastChecks";
 import CameraGuide from "./CameraGuide";
 import { ballsFromDeliveries, toDelivery } from "../lib/liveBall";
@@ -20,7 +22,6 @@ import RemoteDock from "./RemoteDock";
 import DeliveryInsight from "./DeliveryInsight";
 import BallTracking from "./BallTracking";
 import BattingCharts from "./BattingCharts";
-import "./MatchCentre.css";
 
 const Field3D = lazy(() => import("./Field3D"));
 const fmt = (n, d = 1) => (Number.isFinite(n) ? n.toFixed(d) : "–");
@@ -71,13 +72,19 @@ function useCompact() {
 }
 
 const VIDEO_EXT = /\.(mp4|m4v|mov|webm|3gp|3gpp|mkv|avi)$/i;
+const ANALYSIS_WINDOW_SECONDS = 20;
 const isVideoFile = (f) => !!f && ((f.type || "").startsWith("video/") || VIDEO_EXT.test(f.name || ""));
+const fmtClipTime = (seconds) => {
+  const minutes = Math.floor(seconds / 60);
+  return `${String(minutes).padStart(2, "0")}:${(seconds % 60).toFixed(1).padStart(4, "0")}`;
+};
 /** Live in-page camera only works on https / localhost; native capture works everywhere. */
 const liveCameraAvailable = () => typeof window !== "undefined" && window.isSecureContext && !!navigator.mediaDevices?.getUserMedia;
 
 /** Live-match style ball-by-ball analysis, including dot balls. */
 export default function MatchCentre() {
   const videoRef = useRef(null);
+  const reviewEndRef = useRef(null);
   const camVideoRef = useRef(null);
   const streamRef = useRef(null);
   const recorderRef = useRef(null);
@@ -86,6 +93,14 @@ export default function MatchCentre() {
   const compact = useCompact();
   const [src, setSrc] = useState(null);
   const [ready, setReady] = useState(false);
+  const [analysisAttempt, setAnalysisAttempt] = useState(0);
+  const [clipDuration, setClipDuration] = useState(0);
+  const [analysisStart, setAnalysisStart] = useState(0);
+  const [analysisEnd, setAnalysisEnd] = useState(0);
+  const [timestampText, setTimestampText] = useState("");
+  const [clipSegments, setClipSegments] = useState([]);
+  const analysisStartRef = useRef(0);
+  const analysisEndRef = useRef(0);
   // Phones usually record 60 fps; the value only caps the sampling rate.
   const [fps, setFps] = useState(() => (isCompactNow() ? 60 : 30));
   const [tab, setTab] = useState("field");               // compact layout: field | balls | insights | lab
@@ -94,9 +109,11 @@ export default function MatchCentre() {
   const [selId, setSelId] = useState(null);              // ball opened from the per-ball list
   const [view3dMode, setView3dMode] = useState("auto");  // auto | bowler | batter
   const [hand, setHand] = useState("right");
-  const [side, setSide] = useState("bowling");           // bowling | batting
+  const handRef = useRef(hand);
+  handRef.current = hand;
+  const [side, setSide] = useState("batting");           // batting | bowling
   const [cam, setCam] = useState({ f: 1068, height: 1.6, tiltDeg: 5, z0: PITCH_M + 4, facing: -1 });
-  const [cameraEnd, setCameraEnd] = useState("auto");    // auto | bowler | batter
+  const [cameraEnd, setCameraEnd] = useState("bowler");   // bowler | batter (front/back camera angle)
   const [engine, setEngine] = useState("auto");          // auto (Python when running) | browser
   const [engineUsed, setEngineUsed] = useState("");
   const srcBlobRef = useRef(null);
@@ -111,6 +128,12 @@ export default function MatchCentre() {
   const [pct, setPct] = useState(0);
   const [status, setStatus] = useState("idle");
   const [validation, setValidation] = useState("");
+  const [analysisWarnings, setAnalysisWarnings] = useState([]);
+  const [analysisRequested, setAnalysisRequested] = useState(false);
+  const [analysisMeta, setAnalysisMeta] = useState(null);
+  const [dragOver, setDragOver] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const settingsRef = useRef(null);
   const [current, setCurrent] = useState(null);        // full current delivery + path
   const [deliveries, setDeliveries] = useState(loadLog);
   const [view, setView] = useState("field");            // field | 3d | bounce
@@ -192,6 +215,11 @@ export default function MatchCentre() {
       const blob = new Blob(chunksRef.current, { type: rec.mimeType || "video/webm" });
       stopCamera();
       setReady(false);
+      setClipDuration(0);
+      setClipSegments([]);
+      reviewEndRef.current = null;
+      setAnalysisStart(0); analysisStartRef.current = 0;
+      setAnalysisEnd(0); analysisEndRef.current = 0;
       srcBlobRef.current = blob;
       setSrc(URL.createObjectURL(blob));
     };
@@ -207,19 +235,36 @@ export default function MatchCentre() {
     }, 100);
   };
 
-  const onFile = (e) => {
-    const f = e.target.files?.[0];
-    e.target.value = "";                                  // allow picking / recording again
+  const loadVideoFile = (f) => {
+    if (!f) return;
     if (!isVideoFile(f)) {
-      if (f) { setStatus("invalid"); setValidation("That file is not a video. Record or choose a video clip."); }
+      setStatus("invalid"); setValidation("That file is not a video. Record or choose a video clip.");
       return;
     }
     if (cameraState !== "off") stopCamera();
     setReady(false);
     setCurrent(null);
     setStatus("idle");
+    setAnalysisAttempt(0);
+    setAnalysisRequested(false);
+    setAnalysisMeta(null);
+    setAnalysisWarnings([]);
+    setValidation("");
+    setBusy(false);
+    setEngineUsed("");
+    setClipDuration(0);
+    setClipSegments([]);
+    reviewEndRef.current = null;
+    setAnalysisStart(0); analysisStartRef.current = 0;
+    setAnalysisEnd(0); analysisEndRef.current = 0;
     srcBlobRef.current = f;
     setSrc(URL.createObjectURL(f));
+  };
+
+  const onFile = (e) => {
+    const f = e.target.files?.[0];
+    e.target.value = "";                                  // allow picking / recording again
+    loadVideoFile(f);
   };
 
   /** A clip sent by the paired phone enters the exact same analysis pipeline. */
@@ -230,6 +275,10 @@ export default function MatchCentre() {
     if (meta.side === "batting" || meta.side === "bowling") setSide(meta.side);
     setReady(false);
     setCurrent(null);
+    setClipDuration(0);
+    setClipSegments([]);
+    reviewEndRef.current = null;
+    setAnalysisStart(0); analysisStartRef.current = 0;
     setSrc(URL.createObjectURL(blob));
     setRemoteState("analysing");
     srcBlobRef.current = blob;
@@ -262,12 +311,22 @@ export default function MatchCentre() {
     setRemoteState("idle");
   };
 
-  /* ───────── automatic delivery analysis ───────── */
+  /* ───────── delivery analysis (runs when user clicks Analyze) ───────── */
   useEffect(() => {
-    if (!src || !ready) return;
+    if (!src || !analysisRequested) return;
+    const v = videoRef.current;
+    const videoReady = !!(v && (v.readyState >= 1 || (Number.isFinite(v.duration) && v.duration > 0) || ready));
+    if (!videoReady) {
+      setStatus('idle');
+      setValidation('Loading video metadata… click Analyze again in a moment if this does not start.');
+      setBusy(false);
+      setAnalysisRequested(false);
+      return;
+    }
+    // Don't setReady here: changing deps would cleanup/abort the in-flight fetch.
     const ctl = new AbortController();
     let cancelled = false;
-    setBusy(true); setPct(0); setStatus("scanning"); setValidation(""); setCurrent(null);
+    setBusy(true); setPct(0); setStatus("scanning"); setValidation(""); setAnalysisWarnings([]); setCurrent(null);
     const started = performance.now();
 
     const dur = videoRef.current?.duration;
@@ -275,63 +334,166 @@ export default function MatchCentre() {
     // decode slower, so play at 2x there to keep every frame of the flight.
     const rate = compact ? 2 : 4;
     // Recorded blobs often report no duration: scan the whole live clip, never a guessed 8 s.
-    const maxSeconds = Number.isFinite(dur) && dur > 0 ? Math.min(dur, 20) : Math.min(20, Math.max(8, recordSecs + 2));
+    const startSeconds = Number.isFinite(dur) && dur > 0
+      ? Math.max(0, Math.min(analysisStartRef.current, Math.max(0, dur)))
+      : 0;
+    const selectedEnd = Number.isFinite(dur) && dur > 0
+      ? Math.max(startSeconds + 0.5, Math.min(analysisEndRef.current || (startSeconds + ANALYSIS_WINDOW_SECONDS), dur))
+      : (startSeconds + Math.min(ANALYSIS_WINDOW_SECONDS, Math.max(8, recordSecs + 2)));
+    const maxSeconds = Math.max(0.5, selectedEnd - startSeconds);
+    const rangeTooLong = maxSeconds > 4.2;
     const fallbacks = [];
-    if (Number.isFinite(dur) && dur > 20) fallbacks.push(issue("truncated", "warn", "Only the first 20 s analysed", "Trim the clip to one delivery."));
+    if (rangeTooLong) {
+      // Warn clearly, but still scan so candidate windows can be shown.
+      // Do NOT log/accept a single merged delivery result for the long range.
+      fallbacks.push(issue("range-too-long", "warn", "Range too long: select one delivery", `Selected range is ${maxSeconds.toFixed(1)}s. Select one delivery (about 2-4s). Candidate windows will be listed; no single merged delivery will be logged.`));
+      setValidation(`Range too long (${maxSeconds.toFixed(1)}s): scanning for candidate windows only. Select one 2-4s delivery, then analyze that window.`);
+    }
+    setAnalysisMeta({ start: startSeconds, end: startSeconds + maxSeconds, requestedAt: new Date().toISOString() });
+    if (Number.isFinite(dur) && dur > 0 && (startSeconds > 0.05 || selectedEnd < dur - 0.05)) {
+      const detail = `Only the selected section ${startSeconds.toFixed(1)}–${selectedEnd.toFixed(1)} s was analysed. Set start/end to include one full delivery.`;
+      fallbacks.push(issue("client-window", "info", "Selected section requested", detail));
+    }
     const browserScan = () => scanVideo(videoRef.current, {
-      fps, rate, maxSeconds,
+      fps, rate, maxSeconds, startSeconds,
       maxFrames: Math.ceil(maxSeconds * 75),
-      timeoutMs: Math.round((maxSeconds / rate) * 1000 * 2.5) + 6000,
+      timeoutMs: Math.round((maxSeconds / Math.max(1, rate)) * 1000 * 2.5) + 6000,
       signal: ctl.signal, onProgress: (p) => !cancelled && setPct(p),
     }).then((res) => {
       if (res?.stoppedEarly) fallbacks.push(issue("scan-stopped", "warn", "Scan stopped early", "The phone was too slow to read the whole clip; the end of the flight may be missing."));
       return res ? { ...res, engine: "browser" } : null;
     });
 
-    // Python engine first when it is running: every frame, YOLO when configured.
+    // Try the Python engine first in auto mode; let the API report if it is unavailable.
     const getTrack = async () => {
       // Reuse the exact pixel track from an earlier upload of the same bytes,
       // so the same clip always gives the same report (no re-scan, no drift).
       const clipHash = await hashBlob(srcBlobRef.current).catch(() => null);
-      const cachedTrack = clipCacheGet(clipHash);
-      if (cachedTrack && !cancelled) {
+      const cacheKey = clipHash ? `${clipHash}:${startSeconds.toFixed(3)}:${maxSeconds.toFixed(3)}` : null;
+      const cachedTrack = clipCacheGet(cacheKey);
+      if (engine === "browser" && cachedTrack && !cancelled && analysisAttempt === 0) {
         setPct(1);
         for (const w of cachedTrack.warnings || []) fallbacks.push(issue(w.id, w.level || "warn", w.label, w.detail || ""));
         return { ...cachedTrack, engine: cachedTrack.engine || "cached" };
       }
-      if (engine !== "browser") {
-        const info = await serverEngineInfo({ signal: ctl.signal });
-        if (info && !cancelled) {
-          setPct(0.15);
-          const res = await analyseOnServer(srcBlobRef.current, { signal: ctl.signal });
-          if (res && !res.error) {
-            for (const w of res.warnings || []) fallbacks.push(issue(w.id, w.level || "warn", w.label, w.detail || ""));
-            const out = { ...res, engine: `python-${res.detector}` };
-            clipCacheSet(clipHash, out);
-            return out;
-          }
-          // Never a silent switch: the checks say the Python engine was not used and why.
-          fallbacks.push(issue("engine", "warn", "Python engine failed, browser scan used", `${res?.error || "no result"}. Browser tracking samples fewer frames.`));
-        }
+      if (engine !== "browser") setPct(0.15);
+      const endSeconds = startSeconds + maxSeconds;
+      const res = await analyseClipWithFallback(srcBlobRef.current, browserScan, {
+        signal: ctl.signal,
+        useServer: engine !== "browser",
+        startSeconds,
+        endSeconds,
+        cameraEnd,
+        hand: handRef.current,
+        side,
+        shouldSupplement: (server) => {
+          if (server.wicketOnly) return false;
+          const video = videoRef.current;
+          const candidate = analyseClipTracks({
+            ...server,
+            width: server.width || video?.videoWidth,
+            height: server.height || video?.videoHeight,
+          }, { cam, cameraEnd, side, hand: handRef.current, pitchLen, ropeM: rope });
+          return !candidate.ok;
+        },
+      });
+      if (res?.serverError) {
+        fallbacks.push(issue("engine", "warn", "Python engine failed, browser scan used", `${res.serverError}. Browser tracking samples fewer frames.`));
       }
-      const r = await browserScan();
-      if (r) clipCacheSet(clipHash, r);
-      return r;
+      for (const w of res?.warnings || []) {
+        fallbacks.push(issue(w.id, w.level || "warn", w.label || "Analysis warning", w.detail || ""));
+      }
+      if (res && !res.error) {
+        clipCacheSet(cacheKey, res);
+      }
+      return res;
     };
 
     getTrack().then((res) => {
       if (cancelled) return;
       const ms = Math.round(performance.now() - started);
-      if (!res) { setStatus("none"); setBusy(false); return; }
+      const warningItems = [...fallbacks, ...(res?.warnings || []).map((w) => issue(w.id, w.level || "warn", w.label || "Analysis warning", w.detail || ""))];
+      const uniqueWarnings = [...new Map(warningItems.map((w) => [`${w.id || ""}|${w.label}|${w.detail}`, w])).values()]
+        .filter((w, _, arr) => !(w?.id === 'server-truncated' && arr.some((x) => x?.id === 'server-window')));
+      setAnalysisWarnings(uniqueWarnings);
+      setClipSegments(res && !res.error ? clipSegmentsFromTracks(res, { startSeconds, endSeconds: startSeconds + maxSeconds }) : []);
+      if (rangeTooLong) {
+        const warnings = uniqueIssues([...(res?.warnings || []), ...uniqueWarnings, issue("range-too-long", "warn", "Range too long: select one delivery", `Selected range is ${maxSeconds.toFixed(1)}s. Select a delivery window (about 2-4s) from the candidate list, then analyse that window.`)]);
+        const selMs = Math.round(startSeconds * 1000);
+        setAnalysisMeta({ start: startSeconds, end: startSeconds + maxSeconds, requestedAt: new Date().toISOString(), diagnostics: { ok: false, held: true, rangeTooLong: true, warnings, analysisWindow: res?.analysisWindow || { startSeconds, endSeconds: startSeconds + maxSeconds }, reason: 'Range too long: select one delivery' } });
+        setCurrent({ id: crypto.randomUUID(), n: deliveries.length + 1, t: fmtClock(selMs), ms: selMs, untrusted: true, trustReason: 'Range too long: select one delivery', rangeTooLong: true, shot: 'Select one delivery', contact: false, speed: null, carry: null, angleDeg: null, runs: 0, dot: false, broadcast: `Range too long (${maxSeconds.toFixed(1)}s) - select one delivery`, lengthZone: '–', lengthM: null, line: '–', shotDir: '–' });
+        setStatus('done');
+        setValidation(`Range too long (${maxSeconds.toFixed(1)}s): select one delivery (about 2-4s). Candidate windows are listed below; no single delivery was logged.`);
+        setBusy(false); setAnalysisRequested(false); setRemoteState('idle');
+        return;
+      }
+      if (!res) { setStatus("none"); setBusy(false); setAnalysisRequested(false); return; }
+      if (res.error) {
+        setEngineUsed(res.engine || res.detector || "browser");
+        const diagnostics = {
+          id: `diag-${Date.now()}`,
+          ok: false,
+          reason: res.error,
+          engine: res.engine || res.detector || "unknown",
+          detector: res.detector || null,
+          fps: res.fps ?? null,
+          sampleFps: res.sampleFps ?? null,
+          frames: res.frames ?? null,
+          width: res.width ?? null,
+          height: res.height ?? null,
+          tracksFound: res.tracksFound ?? null,
+          scene: res.scene || null,
+          scenes: res.scenes || null,
+          cameraMotion: res.cameraMotion || null,
+          wicket: res.wicket || null,
+          players: res.players || null,
+          analysisWindow: res.analysisWindow || { startSeconds, endSeconds: startSeconds + maxSeconds },
+          warnings: uniqueWarnings,
+          serverError: res.serverError || null,
+          ms,
+        };
+        setAnalysisMeta({ start: startSeconds, end: startSeconds + maxSeconds, requestedAt: new Date().toISOString(), diagnostics });
+        // Keep diagnostics visible; do not show as a valid delivery result.
+        setCurrent(null);
+        setSelId(null);
+        setStatus("invalid");
+        const timeoutLike = /longer than|timed out|timeout|not reachable/i.test(String(res.error || ''));
+        setValidation(timeoutLike
+          ? `Analysis cancelled/timed out — ${res.error}. Try a shorter 2-4s window (one delivery) and click Analyze again.`
+          : `No delivery found — ${res.error}`);
+        setBusy(false); setAnalysisRequested(false);
+        setRemoteState("idle");
+        return;
+      }
       setEngineUsed(res.engine);
       const v = videoRef.current;
+      // Swing-only: batter/swing evidence exists but ball was not reliably tracked.
+      if (res.partialSwingOnly) {
+        const swingT = Number.isFinite(res.swingT) ? res.swingT : (res.players?.swingT ?? null);
+        setAnalysisMeta((m) => ({ ...(m || { start: startSeconds, end: startSeconds + maxSeconds, requestedAt: new Date().toISOString() }), start: startSeconds, end: startSeconds + maxSeconds, diagnostics: { ok: false, held: true, partialSwingOnly: true, engine: res.engine, detector: res.detector, fps: res.fps, sampleFps: res.sampleFps, frames: res.frames, width: res.width ?? null, height: res.height ?? null, tracksFound: res.tracksFound ?? null, analysisWindow: res.analysisWindow || { startSeconds, endSeconds: startSeconds + maxSeconds }, scene: res.scene || null, cameraMotion: res.cameraMotion || null, wicket: res.wicket || null, players: res.players || null, warnings: uniqueWarnings, ms, reason: res.reason || 'Ball not tracked', trustReason: res.reason || 'Ball not tracked', candidate: { swingT, pathPoints: (res.points || []).length || 0 } } }));
+        setCurrent({
+          id: Date.now(), n: deliveries.length + 1, side, hand, ms, engine: res.engine,
+          partialSwingOnly: true, untrusted: true, trustReason: res.reason || 'Ball not tracked',
+          broadcast: `Swing detected${Number.isFinite(swingT) ? ` at ${swingT.toFixed(2)}s` : ''}. Ball not tracked — speed/direction held.`,
+          runDetail: { reason: res.reason || 'Ball not tracked' },
+          players: res.players || null, analysisWindow: res.analysisWindow || null,
+          shot: 'Swing detected', contact: false, speed: null, carry: null, angleDeg: null, runs: 0, dot: false, broadcast: 'Swing detected - not logged',
+          lengthZone: '–', lengthM: null, line: '–', shotDir: '–',
+        });
+        setSelId(null);
+        // Show result card (swing/footwork) but do NOT log delivery.
+        setStatus('done');
+        setValidation(`${res.reason || 'Ball not tracked'} Swing/footwork evidence is shown; ball speed and direction are held. Delivery not logged.`);
+        setBusy(false); setAnalysisRequested(false); setRemoteState('idle');
+        return;
+      }
       // One validated pipeline (lib/clipAnalysis.js): clean → camera end → world →
       // analyse → physical cross-checks. It refuses rather than guesses.
       const out = res.wicketOnly
         ? { ok: false, reason: "The ball could not be followed in this footage." }
         : analyseClipTracks(
           { ...res, width: res.width || v?.videoWidth, height: res.height || v?.videoHeight },
-          { cam, cameraEnd, side, hand, pitchLen, ropeM: rope, n: deliveries.length + 1, ms },
+          { cam, cameraEnd, side, hand: handRef.current, pitchLen, ropeM: rope, n: deliveries.length + 1, ms },
         );
       // What the engine saw besides the flight: camera shots, camera motion, the wicket.
       const events = { scenes: res.scenes || null, scene: res.scene || null, cameraMotion: res.cameraMotion || null };
@@ -340,15 +502,27 @@ export default function MatchCentre() {
         // No measurable flight. A wicket the engine saw is still the ball's result.
         ball = wicketOnlyBall(res.wicket, { n: deliveries.length + 1, ms, side, hand, fallbacks });
         if (!ball) {
-          setStatus("invalid"); setValidation(out.reason); setBusy(false);
+          const candidates = [res.pts, ...(res.alternatives || []).map((track) => Array.isArray(track) ? track : track?.pts)]
+            .filter((track) => Array.isArray(track) && track.length);
+          const evidence = candidates.map((track) => {
+            const times = track.map((point) => point.t).filter(Number.isFinite);
+            return { count: times.length, span: times.length ? Math.max(...times) - Math.min(...times) : 0 };
+          }).sort((a, b) => b.span - a.span || b.count - a.count)[0];
+          const trackDetail = evidence
+            ? ` Best candidate: ${evidence.count} positions over ${evidence.span.toFixed(2)} s; no complete delivery was validated.`
+            : "";
+          const browserDetail = res.warnings?.find((warning) => warning.id === "browser-supplement");
+          const browserMessage = browserDetail ? ` ${browserDetail.label}: ${browserDetail.detail}` : "";
+          const serverDetail = res.serverError ? ` The analysis API was attempted but could not provide a track: ${res.serverError}.` : "";
+          setStatus("invalid"); setValidation(`${out.reason}${trackDetail}${browserMessage}${serverDetail}`); setBusy(false); setAnalysisRequested(false);
           return;
         }
-        ball = { ...ball, engine: res.engine, clipKey: clipKey(srcBlobRef.current, dur), players: res.players || null, ...events };
+        ball = { ...ball, engine: res.engine, clipKey: clipKey(srcBlobRef.current, dur, startSeconds, startSeconds + maxSeconds), players: res.players || null, ...events };
       } else {
         ball = applyWicket({
           ...out.ball,
           engine: res.engine,
-          clipKey: clipKey(srcBlobRef.current, dur),
+          clipKey: clipKey(srcBlobRef.current, dur, startSeconds, startSeconds + maxSeconds),
           // Python engine: batter found in frame + where the ball met the bat.
           players: res.players || null,
           fallbacks: [...fallbacks, ...out.ball.fallbacks],
@@ -357,31 +531,63 @@ export default function MatchCentre() {
           ...events,
         }, res.wicket);
       }
-      const checks = broadcastChecks(ball, { pitchLen, ropeM: rope, duplicate: deliveries.some((d) => d.clipKey && d.clipKey === ball.clipKey) });
-      ball.broadcast = broadcastCall(ball);
+      const aw = res.analysisWindow;
+      const mismatch = !aw || Math.abs(Number(aw.startSeconds) - startSeconds) > 0.35 || Math.abs(Number(aw.endSeconds) - (startSeconds + maxSeconds)) > 0.35;
+      if (mismatch) {
+        const w = issue("window-mismatch", "error", "Analysis window mismatch", `Requested ${startSeconds.toFixed(2)}–${(startSeconds + maxSeconds).toFixed(2)} s but engine reported ${aw ? `${Number(aw.startSeconds).toFixed(2)}–${Number(aw.endSeconds).toFixed(2)} s` : "no analysis window"}. Restart Python service and reload web app, then analyze again.`);
+        fallbacks.unshift(w);
+        ball.fallbacks = [w, ...(ball.fallbacks || [])];
+      }
+      let checks = broadcastChecks(ball, { pitchLen, ropeM: rope, duplicate: deliveries.some((d) => d.clipKey && d.clipKey === ball.clipKey) });
+      const fatalIds = new Set(["server-camera-moving", "track", "fps", "height", "span", "pace", "flight", "heading"]);
+      const fatal = (checks.checks || []).filter((c) => c.level === "error" && fatalIds.has(c.id));
+      const weakTrack = (ball.path?.length || 0) < 10 || (ball.sampleFps || 0) < 20;
+      const cameraMoving = (ball.cameraMotion?.moving === true) || (ball.fallbacks || []).some((f) => f.id === "server-camera-moving");
+      const untrusted = checks.status === "hold" || cameraMoving || weakTrack || fatal.length > 0;
+      if (untrusted) {
+        ball.untrusted = true;
+        ball.trustReason = fatal.map((c) => c.label).join("; ") || (cameraMoving ? "Camera moved/panned" : "Weak tracking");
+        ball.broadcast = `Result held: ${ball.trustReason}`;
+        ball.directionQuality = { ...(ball.directionQuality || {}), ok: false, reason: ball.trustReason };
+        ball.runDetail = { ...(ball.runDetail || {}), reason: `Unreliable result: ${ball.trustReason}. Use fixed camera and exact shot start/end.` };
+      } else {
+        ball.broadcast = broadcastCall(ball);
+      }
+      // Central plausibility gate (same object used by all panels).
+      ball = applyPlausibilityGate(ball, { pitchLen, warnings: [...(ball.fallbacks || []), ...(checks.checks || []), ...uniqueWarnings] });
+      checks = broadcastChecks(ball, { pitchLen, ropeM: rope, duplicate: deliveries.some((d) => d.clipKey && d.clipKey === ball.clipKey) });
+      setAnalysisMeta((m) => ({ ...(m || { start: startSeconds, end: startSeconds + maxSeconds, requestedAt: new Date().toISOString() }), start: startSeconds, end: startSeconds + maxSeconds, diagnostics: { ok: !untrusted, held: untrusted, engine: ball.engine, detector: res.detector, fps: res.fps, sampleFps: res.sampleFps, frames: res.frames, width: res.width ?? null, height: res.height ?? null, tracksFound: res.tracksFound ?? null, analysisWindow: res.analysisWindow || { startSeconds, endSeconds: startSeconds + maxSeconds }, scene: res.scene || null, cameraMotion: res.cameraMotion || null, wicket: res.wicket || null, players: res.players || null, warnings: uniqueWarnings, ms, trustReason: ball.trustReason || null, candidate: { shot: ball.shot, speed: ball.speed, carry: ball.carry, angleDeg: ball.angleDeg, pathPoints: ball.path?.length || 0 } } }));
+      if (untrusted) {
+        setCurrent(null);
+        setSelId(null);
+        setStatus("invalid");
+        setValidation(`Analysis held (unreliable): ${ball.trustReason}. Camera must be fixed and ball clearly visible. Selected section was analyzed, but result is not trustworthy.`);
+        setBusy(false); setAnalysisRequested(false);
+        setRemoteState("idle");
+        return;
+      }
       setCurrent(ball);
       setSelId(null);
       setView3dMode("auto");
       // Keep a small copy of the flight so the 3D ground can replay this ball later.
       setDeliveries((log) => [...log, { ...ball, track: compactTrack(ball), path: undefined, report: undefined, shotResult: undefined, bowlReport: undefined }]);
-      setStatus("done"); setBusy(false);
+      setStatus("done"); setBusy(false); setAnalysisRequested(false);
       setRemoteState("done");
       const player = videoRef.current;
       if (player) {
-        player.currentTime = 0;
+        player.currentTime = startSeconds;
         player.play().catch(() => {});
       }
       // Numbers on hold are not read out on air; the runs still are.
       speak(checks.status === "hold" ? (ball.runs === -1 ? "Wicket" : `${ball.runs > 0 ? ball.runs : "No"} run${ball.runs === 1 ? "" : "s"}`) : ball.broadcast);
     }).catch((e) => {
       if (cancelled || e.name === "AbortError") return;
-      setStatus("none"); setBusy(false);
+      setStatus("none"); setBusy(false); setAnalysisRequested(false);
     });
     return () => { cancelled = true; ctl.abort(); };
-    // Analyse once per source. Changing the view controls (hand, scope, side)
-    // must not silently analyse the same clip again and log a duplicate ball.
+    // Run only when user clicks Analyze / Analyse again.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [src, ready]);
+  }, [src, ready, analysisAttempt, analysisRequested]);
 
   const latest = current || (deliveries.length ? deliveries[deliveries.length - 1] : null);
 
@@ -405,6 +611,39 @@ export default function MatchCentre() {
     next.broadcast = broadcastCall(next);
     setCurrent(next);
     setDeliveries((log) => log.map((d, i) => i === log.length - 1 ? { ...d, runs: 1, extras: 1, batterRuns: 0, extraType: type, legalBall: !illegal, dot: false } : d));
+  };
+
+  const setReview = (id, status) => {
+    const mark = (d) => (d && d.id === id ? { ...d, reviewStatus: status, reviewedAt: new Date().toISOString() } : d);
+    setCurrent((c) => mark(c));
+    setDeliveries((log) => log.map((d) => mark(d) || d));
+  };
+
+  const resetAnalysis = () => {
+    setBusy(false);
+    setPct(0);
+    setStatus("idle");
+    setValidation("");
+    setAnalysisWarnings([]);
+    setAnalysisRequested(false);
+    setAnalysisMeta(null);
+    setCurrent(null);
+    setSelId(null);
+    setClipSegments([]);
+    setEngineUsed("");
+    setRemoteState("idle");
+    setAnalysisStart(0);
+    setAnalysisEnd(clipDuration || 0);
+    analysisStartRef.current = 0;
+    analysisEndRef.current = clipDuration || 0;
+    reviewEndRef.current = null;
+    if (src) {
+      URL.revokeObjectURL(src);
+      setSrc(null);
+    }
+    srcBlobRef.current = null;
+    setReady(false);
+    setClipDuration(0);
   };
 
   /* ───────── scorecard maths (pure, tested) ───────── */
@@ -475,6 +714,13 @@ export default function MatchCentre() {
     setCameraState("live");
   };
   const replay = () => { const v = videoRef.current; if (v) { v.currentTime = 0; v.play().catch(() => {}); } };
+  const reviewClipSegment = (segment) => {
+    const player = videoRef.current;
+    if (!player) return;
+    reviewEndRef.current = segment.end;
+    player.currentTime = segment.start;
+    player.play().catch(() => { reviewEndRef.current = null; });
+  };
   const camOpen = cameraState === "live" || cameraState === "recording";
 
   const liveCamera = (
@@ -499,6 +745,15 @@ export default function MatchCentre() {
 
   const clipPlayer = src && (
     <video ref={videoRef} src={src} muted playsInline controls preload="auto" className="mc-video"
+      onTimeUpdate={(event) => {
+        const end = reviewEndRef.current;
+        if (Number.isFinite(end) && event.currentTarget.currentTime >= end) {
+          reviewEndRef.current = null;
+          event.currentTarget.pause();
+        }
+      }}
+      onPause={() => { reviewEndRef.current = null; }}
+      onEnded={() => { reviewEndRef.current = null; }}
       onError={() => {
         setBusy(false);
         setStatus("invalid");
@@ -507,15 +762,264 @@ export default function MatchCentre() {
       onLoadedMetadata={(e) => {
         setReady(true);
         setCam((c) => ({ ...c, f: focalFromFov(e.target.videoWidth, e.target.videoHeight) }));
-      }} />
+        const duration = Number.isFinite(e.target.duration) ? e.target.duration : 0;
+        const start = Math.min(analysisStartRef.current || 0, Math.max(0, duration));
+        const end = Math.min(duration || ANALYSIS_WINDOW_SECONDS, Math.max(start + 0.5, analysisEndRef.current || (start + Math.min(duration || ANALYSIS_WINDOW_SECONDS, ANALYSIS_WINDOW_SECONDS))));
+        setClipDuration(duration);
+        analysisStartRef.current = start;
+        analysisEndRef.current = end;
+        setAnalysisStart(start);
+        setAnalysisEnd(end);
+      }}
+      onLoadedData={() => {
+        const v = videoRef.current;
+        if (!v) return;
+        if (Number.isFinite(v.duration) && v.duration > 0) setClipDuration(v.duration);
+        setReady(true);
+      }}
+      onCanPlay={() => setReady(true)} />
   );
+
+  const analyzedWindow = analysisMeta?.diagnostics?.analysisWindow || analysisMeta?.analysisWindow || null;
+  const selectionChangedSinceAnalysis = !!(analyzedWindow && (Math.abs((analyzedWindow.startSeconds ?? 0) - analysisStart) > 0.15 || Math.abs((analyzedWindow.endSeconds ?? 0) - (analysisEnd || 0)) > 0.15));
+  const clipWindowControl = clipDuration > 0 && (
+    <section className="mc-window" aria-label="Choose the delivery section">
+      <div className="mc-window-grid">
+        <label htmlFor="mc-analysis-start">
+          <span>Start <b>{analysisStart.toFixed(1)} s</b></span>
+          <input id="mc-analysis-start" type="range" min="0" max={Math.max(0, clipDuration)}
+            step="0.1" value={analysisStart} disabled={busy}
+            onChange={(event) => {
+              const start = Math.min(Number(event.target.value), Math.max(0, (analysisEndRef.current || clipDuration) - 0.5));
+              analysisStartRef.current = start;
+              setAnalysisStart(start);
+            }} />
+        </label>
+        <label htmlFor="mc-analysis-end">
+          <span>End <b>{(analysisEnd || Math.min(clipDuration, analysisStart + ANALYSIS_WINDOW_SECONDS)).toFixed(1)} s</b></span>
+          <input id="mc-analysis-end" type="range" min="0" max={Math.max(0, clipDuration)}
+            step="0.1" value={analysisEnd || Math.min(clipDuration, analysisStart + ANALYSIS_WINDOW_SECONDS)} disabled={busy}
+            onChange={(event) => {
+              const end = Math.max(Number(event.target.value), Math.min(clipDuration || Number.MAX_SAFE_INTEGER, (analysisStartRef.current || 0) + 0.5));
+              analysisEndRef.current = end;
+              setAnalysisEnd(end);
+            }} />
+        </label>
+      </div>
+      <div className="mc-window-times">
+        <label>Start (s)<input type="number" min="0" max={Math.max(0, clipDuration)} step="0.1" value={analysisStart.toFixed(1)}
+          onChange={(e)=>{ const raw = Number(e.target.value); const maxStart = Math.max(0, (analysisEndRef.current || clipDuration || raw) - 0.5); const start=Math.max(0, Math.min(Number.isFinite(raw)?raw:0, maxStart)); analysisStartRef.current=start; setAnalysisStart(start); }} /></label>
+        <label>End (s)<input type="number" min="0" max={Math.max(0, clipDuration)} step="0.1" value={(analysisEnd || 0).toFixed(1)}
+          onChange={(e)=>{ const raw = Number(e.target.value); const minEnd=(analysisStartRef.current||0)+0.5; const maxEnd=clipDuration||Math.max(minEnd, raw||minEnd); const end=Math.max(minEnd, Math.min(Number.isFinite(raw)?raw:minEnd, maxEnd)); analysisEndRef.current=end; setAnalysisEnd(end); }} /></label>
+        <button type="button" disabled={busy} onClick={() => {
+          const start = analysisStartRef.current || 0;
+          const end = Math.min(clipDuration || (start + ANALYSIS_WINDOW_SECONDS), start + ANALYSIS_WINDOW_SECONDS);
+          analysisEndRef.current = end; setAnalysisEnd(end);
+        }}>Use 20s</button>
+        <button type="button" disabled={busy} onClick={() => {
+          const d = clipDuration || videoRef.current?.duration || 0;
+          analysisStartRef.current = 0; setAnalysisStart(0);
+          analysisEndRef.current = d; setAnalysisEnd(d);
+        }}>Full clip</button>
+      </div>
+      <div className="mc-window-times">
+        <label className="mc-timecode-input">Timestamp input
+          <input type="text" placeholder="e.g. 17.4-19.8 or 00:17.4-00:19.8" value={timestampText}
+            onChange={(e)=>setTimestampText(e.target.value)} disabled={busy} />
+        </label>
+        <button type="button" disabled={busy} onClick={() => {
+          const raw = (timestampText || "").trim();
+          const parts = raw.split(/[-–to,\s]+/).filter(Boolean);
+          const parseTs = (v) => {
+            if (!v) return NaN;
+            if (v.includes(":")) {
+              const p = v.split(":").map(Number);
+              if (p.some((n)=>!Number.isFinite(n))) return NaN;
+              if (p.length === 2) return p[0] * 60 + p[1];
+              if (p.length === 3) return p[0] * 3600 + p[1] * 60 + p[2];
+            }
+            return Number(v);
+          };
+          let s = parseTs(parts[0]);
+          let en = parseTs(parts[1]);
+          if (!Number.isFinite(s)) return;
+          if (!Number.isFinite(en)) en = Math.min(clipDuration || (s + ANALYSIS_WINDOW_SECONDS), s + ANALYSIS_WINDOW_SECONDS);
+          const maxDur = clipDuration || Math.max(en, s + 0.5);
+          s = Math.max(0, Math.min(s, Math.max(0, maxDur - 0.5)));
+          en = Math.max(s + 0.5, Math.min(en, maxDur));
+          analysisStartRef.current = s; setAnalysisStart(s);
+          analysisEndRef.current = en; setAnalysisEnd(en);
+          const player = videoRef.current;
+          if (player) player.currentTime = s;
+        }}>Apply timestamp</button>
+      </div>
+      <p>Set <b>start/end</b> around <b>one shot only</b> (release to after contact), or paste timestamps (e.g. <code>17.4-19.8</code>). Selected: <b>{analysisStart.toFixed(1)}–{(analysisEnd || Math.min(clipDuration, analysisStart + ANALYSIS_WINDOW_SECONDS)).toFixed(1)} s</b>. The Analyze request uses this exact range.</p>
+      {selectionChangedSinceAnalysis && <p className="mc-note mc-note-warn">Selection changed after last analysis. Click <b>Analyze selected section</b> to run <b>{analysisStart.toFixed(1)}–{(analysisEnd || 0).toFixed(1)} s</b> (last analyzed: {Number(analyzedWindow.startSeconds).toFixed(1)}–{Number(analyzedWindow.endSeconds).toFixed(1)} s).</p>}
+      <button type="button" disabled={busy || !src} onClick={() => {
+        setCurrent(null);
+        setValidation("");
+        setAnalysisWarnings([]);
+        setClipSegments([]);
+        setStatus("idle");
+        setAnalysisRequested(true);
+        setAnalysisAttempt((attempt) => attempt + 1);
+      }}>{busy ? "Analyzing..." : (!ready ? "Load video to analyze" : "Analyze selected section")}</button>
+      {!analysisRequested && !busy && !latest && <p className="mc-note">Upload a video, set start/end around the <b>one shot/delivery</b>, then click <b>Analyze selected section</b>.</p>}
+    </section>
+  );
+
+  const clipSegmentsPanel = clipSegments.length > 0 && (
+    <section className="mc-segments" aria-label="Detected delivery timing estimates">
+      <h3>{clipSegments.length === 1 ? "Tracked ball timing" : `${clipSegments.length} possible delivery windows`}</h3>
+      <p>Approximate ball-like motion windows (not confirmed). If wrong, adjust Start/End to only the real shot and click Analyze again.</p>
+      <ol>
+        {clipSegments.map((segment, index) => (
+          <li key={segment.id}>
+            <span><b>Candidate {index + 1}</b><small>{segment.pointCount} tracked positions</small></span>
+            <time>{fmtClipTime(segment.start)}–{fmtClipTime(segment.end)}</time>
+            <button type="button" onClick={() => reviewClipSegment(segment)} aria-label={`Play candidate ${index + 1} from ${fmtClipTime(segment.start)}`}>
+              ▶ Review
+            </button>
+            <button type="button" onClick={() => {
+              const padStart = Math.max(0, segment.start - 0.25);
+              const padEnd = Math.min(clipDuration || segment.end + 0.25, segment.end + 0.25);
+              analysisStartRef.current = padStart; analysisEndRef.current = padEnd;
+              setAnalysisStart(padStart); setAnalysisEnd(padEnd);
+              reviewClipSegment({ start: padStart, end: padEnd });
+            }}>Use this window</button>
+          </li>
+        ))}
+      </ol>
+    </section>
+  );
+
+  const rangeTooLongState = !!(current?.rangeTooLong || (analysisWarnings || []).some((w) => w?.id === 'range-too-long'));
+  const trackingFailed = (status === "none" || (status === "invalid" && /no delivery found|ball could not be followed/i.test(validation))) && !rangeTooLongState;
+  const showCameraSettings = () => {
+    setSettingsOpen(true);
+    window.requestAnimationFrame(() => settingsRef.current?.scrollIntoView({ behavior: "smooth", block: "center" }));
+  };
+  const analysisSummary = (() => {
+    const d = current || latest;
+    const meta = analysisMeta;
+    if (!busy && !d && !meta && !analysisRequested) return null;
+    const windowText = meta ? `${meta.start.toFixed(1)}–${meta.end.toFixed(1)} s` : (Number.isFinite(analysisStart) ? `${analysisStart.toFixed(1)}–${(analysisEnd || analysisStart).toFixed(1)} s` : "—");
+    const items = [];
+    if (busy) items.push("Analyzing selected video section...");
+    if (d) {
+      items.push(`Engine: ${d.engine || engineUsed || "—"}`);
+      if (d.side) items.push(`Mode: ${d.side === "batting" ? "Batting" : "Bowling"}`);
+      if (d.speed != null) items.push(`Speed: ${d.speed} km/h`);
+      if (d.lengthZone && d.lengthZone !== "–") items.push(`Length: ${d.lengthZone}`);
+      if (d.line && d.line !== "–") items.push(`Line: ${d.line}`);
+      if (d.movement && d.movement !== "–") items.push(`Movement: ${d.movement}`);
+      if (d.shot && d.shot !== "–") items.push(`Shot/result: ${d.shot}`);
+      if (d.contact != null) items.push(`Bat-ball contact: ${d.contact ? "Yes" : "No"}`);
+      if (d.bounce?.z != null) items.push(`Bounce: ${Number(d.bounce.z).toFixed(2)} m`);
+      if (d.carry != null) items.push(`Carry: ${d.carry} m`);
+      else if (d.carryUnavailableReason) items.push(`Carry: unavailable (${d.carryUnavailableReason})`);
+      if (d.runs != null) items.push(`Runs: ${d.runs === -1 ? "Wicket" : d.runs}`);
+      if (d.players?.batter) items.push("Batter detected in frame");
+      if (d.cameraMotion?.moving) items.push("Camera motion detected");
+      if (d.wicket?.kind) items.push(`Wicket signal: ${d.wicket.kind}`);
+      if (Array.isArray(d.path)) items.push(`Tracked points: ${d.path.length}`);
+    }
+    const diag = meta?.diagnostics || null;
+    return (
+      <section className="mt-2 rounded-xl border border-[#26384a] bg-[#101b24] px-3 py-2" aria-label="What was analyzed">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h3 className="m-0 text-[0.9rem] text-[#eaf2f7]">What was analyzed</h3>
+          <span className="text-[0.72rem] text-[#9fb2c4]">Config: {cameraEnd === "batter" ? "Back camera" : cameraEnd === "bowler" ? "Front camera" : "Auto"} · {side === "batting" ? "Batting" : "Bowling"} · {hand === "left" ? "Left hand" : "Right hand"}</span>
+        </div>
+        {d && checksFor(d).status === "hold" && <p className="mt-2 mb-0 rounded-md border border-[#7a2f2f] bg-[#3a1717] px-2.5 py-2 text-[0.78rem] font-semibold text-[#ffd0d0]">Result unreliable (HOLD): camera movement / weak tracking. Do not trust shot/speed/direction until Start/End and camera are fixed.</p>}
+        <p className="m-0 mt-1.5 text-[0.8rem] leading-5 text-[#9fb2c4]"><b className="text-[#eaf2f7]">Selected section:</b> {windowText}{d?.ms ? ` · ${d.ms} ms` : ""}{engineUsed ? ` · ${engineUsed}` : ""}</p>
+        {busy && <p className="mt-2 mb-0 text-[0.8rem] text-[#d7e6f2]">Analyzing selected section… confirm the player shows the correct shot window.</p>}
+        {!busy && !d && diag && (
+          <div className="mt-2 rounded-md border border-[#5a3a1a] bg-[#2a1a0d] px-2.5 py-2 text-[0.84rem] text-[#ffdcb8]">
+            <p className="m-0 font-semibold text-[#fff0d8]">Analysis attempted but no reliable ball track/result was produced.</p>
+            {diag.reason && <p className="m-1 mb-0"><b>Reason:</b> {diag.reason}</p>}
+            {diag.cameraMotion?.moving && <p className="m-1 mb-0"><b>Camera motion:</b> zoom {diag.cameraMotion.zoomPct ?? "?"}%, pan {diag.cameraMotion.panPct ?? "?"}% of frame. Use a fixed camera.</p>}
+            {diag.trustReason && <p className="m-1 mb-0"><b>Why held:</b> {diag.trustReason}</p>}
+            <p className="m-1 mb-0">This means the selected section was analyzed, but the system could not confidently detect the ball/shot. See debug JSON below.</p>
+          </div>
+        )}
+        {items.length > 0 ? (
+          <ul className="mt-2 mb-0 grid gap-1 pl-[18px] text-[0.78rem] leading-5 text-[#d7e6f2] sm:grid-cols-2 list-disc">
+            {items.map((it) => <li key={it}>{it}</li>)}
+          </ul>
+        ) : !busy && !diag && !rangeTooLongState ? (
+          <p className="mt-2 mb-0 text-[0.85rem] leading-6 text-[#8fa3b5]">No analysis result yet. Click <b className="text-[#eaf2f7]">Analyze selected section</b>.</p>
+        ) : null}
+        {diag && !busy && (
+          <details className="mt-2 rounded-md border border-[#2a3d50] bg-[#0d1720] px-2.5 py-2" open={!diag.ok || diag.held || !d}>
+            <summary className="cursor-pointer text-[0.8rem] font-semibold text-[#d7e6f2]">Analysis response (debug)</summary>
+            <div className="mt-2 grid gap-1 text-[0.78rem] text-[#b9cad8]">
+              <div><b>Status:</b> {diag.ok ? "ok" : diag.held ? "held (unreliable)" : "failed"}</div>
+              {diag.reason && <div><b>Reason:</b> {diag.reason}</div>}
+              {diag.trustReason && <div><b>Held reason:</b> {diag.trustReason}</div>}
+              {diag.engine && <div><b>Engine:</b> {diag.engine}</div>}
+              {diag.detector && <div><b>Detector:</b> {diag.detector}</div>}
+              {diag.frames != null && <div><b>Frames:</b> {diag.frames}{diag.fps ? ` @ ${Number(diag.fps).toFixed(2)} fps` : ""}{diag.sampleFps ? ` · sampled ${Number(diag.sampleFps).toFixed(2)} fps` : ""}</div>}
+              {(diag.width || diag.height) && <div><b>Frame size:</b> {diag.width || "?"}×{diag.height || "?"}</div>}
+              {diag.tracksFound != null && <div><b>Tracks found:</b> {diag.tracksFound}</div>}
+              {diag.scene && <div><b>Scene:</b> {Number(diag.scene.start ?? 0).toFixed(2)}–{Number(diag.scene.end ?? 0).toFixed(2)} s</div>}
+              {diag.analysisWindow && <div><b>Analysis window:</b> {Number(diag.analysisWindow.startSeconds ?? 0).toFixed(2)}–{Number(diag.analysisWindow.endSeconds ?? 0).toFixed(2)} s</div>}
+              {diag.cameraMotion && <div><b>Camera motion:</b> {diag.cameraMotion.moving ? `moving (zoom ${diag.cameraMotion.zoomPct ?? "?"}%, pan ${diag.cameraMotion.panPct ?? "?"}%)` : "stable"}</div>}
+              {diag.wicket?.kind && <div><b>Wicket signal:</b> {diag.wicket.kind}</div>}
+              {diag.candidate && <div><b>Candidate (not trusted):</b> {diag.candidate.shot || "—"} · {diag.candidate.speed ?? "—"} km/h · {diag.candidate.carry ?? "—"} m · {diag.candidate.pathPoints ?? 0} pts</div>}
+            </div>
+            <pre className="mt-2 max-h-56 overflow-auto whitespace-pre-wrap break-words rounded bg-[#081018] p-2 text-[0.72rem] text-[#cfe0ee]">{JSON.stringify(diag, null, 2)}</pre>
+          </details>
+        )}
+        {!busy && meta && <p className="mt-2 mb-0 text-[0.78rem] text-[#9fb2c4]">Tip: If result is wrong, adjust Start/End to the exact shot and analyze again.</p>}
+      </section>
+    );
+  })();
 
   const analysisState = (
     <>
       {busy && <div className="mc-progress"><i style={{ width: `${pct * 100}%` }} /></div>}
-      {status === "none" && !busy && <p className="mc-warn">No ball found. Film from behind the bowler with the phone held steady, then try again.</p>}
-      {status === "invalid" && !busy && <p className="mc-warn">{validation}</p>}
+      {trackingFailed && !busy && (
+        <section className="mc-feedback" role="alert">
+          <h3>We couldn’t follow the full delivery</h3>
+          <p>{status === "invalid" ? validation : "No continuous ball track was detected in this clip."}</p>
+          <p>Try one steady, uninterrupted video that shows the bowler’s release, the ball flight and the batter’s shot. If the camera was behind the batter, choose <b>Behind batter</b> under Camera &amp; ground settings.</p>
+          <div className="mc-feedback-actions">
+            {compact && <button onClick={showCameraSettings}>Camera &amp; ground settings</button>}
+            <button onClick={() => { setAnalysisRequested(true); setAnalysisAttempt((attempt) => attempt + 1); }}>Analyse again</button>
+          </div>
+        </section>
+      )}
+      {status === "invalid" && !busy && !trackingFailed && <p className="mc-warn">{validation}</p>}
+      {analysisWarnings.length > 0 && (
+        <ul className="mc-response-warnings" aria-label="Analysis warnings">
+          {analysisWarnings.map((warning, index) => {
+            const isError = warning.level === "error";
+            return (
+              <li key={`${warning.id || "warning"}-${index}`} className={isError ? "error" : "warn"} role={isError ? "alert" : "status"}>
+                <strong>{warning.label || "Analysis warning"}</strong>
+                {warning.detail && <span>{warning.detail}</span>}
+              </li>
+            );
+          })}
+        </ul>
+      )}
+      {analysisSummary}
     </>
+  );
+
+  const recordingGuide = (
+    <section className="mc-guide" aria-label="Recording checklist">
+      <div className="mc-guide-head">
+        <span>BEFORE YOU RECORD</span>
+        <h2>Get a clear delivery track</h2>
+      </div>
+      <ol>
+        <li><b>01</b><span><strong>Frame one ball</strong>Keep the release, ball flight and batter in view until the shot or wicket.</span></li>
+        <li><b>02</b><span><strong>Keep the camera steady</strong>Use landscape, good light and 60 FPS if available; avoid zooming or panning.</span></li>
+        <li><b>03</b><span><strong>Set the camera end</strong>Behind the bowler is easiest. If behind the batter, select it in Camera &amp; ground settings.</span></li>
+      </ol>
+    </section>
   );
 
   const scoreGrid = (
@@ -532,8 +1036,45 @@ export default function MatchCentre() {
 
   const sideSeg = (
     <div className="mc-seg" role="group" aria-label="What to analyse">
-      <button className={side === "bowling" ? "on" : ""} onClick={() => setSide("bowling")}>Bowling</button>
-      <button className={side === "batting" ? "on" : ""} onClick={() => setSide("batting")}>Batting</button>
+      <button type="button" className={side === "bowling" ? "on" : ""} aria-pressed={side === "bowling"} onClick={() => setSide("bowling")}>Bowling</button>
+      <button type="button" className={side === "batting" ? "on" : ""} aria-pressed={side === "batting"} onClick={() => setSide("batting")}>Batting</button>
+    </div>
+  );
+
+  const handPicker = (
+    <div className="mc-hand-choice">
+      <span>Batter handedness</span>
+      <div className="mc-seg" role="group" aria-label="Batter handedness">
+        {["right", "left"].map((h) => (
+          <button key={h} type="button" className={hand === h ? "on" : ""} aria-pressed={hand === h}
+            onClick={() => setHand(h)}>{h === "right" ? "Right-handed" : "Left-handed"}</button>
+        ))}
+      </div>
+      <small>Used to interpret off/leg side and shot direction. Choose the batter on strike before analysing.</small>
+    </div>
+  );
+
+  const setupFlow = (
+    <div className="mb-3 grid gap-3 rounded-xl border border-[#26384a] bg-[#101b24] p-3">
+      <div>
+        <div className="mb-1.5 text-[0.72rem] font-bold uppercase tracking-[0.08em] text-[#8fa3b5]">1. Camera angle</div>
+        <div className="mc-seg" role="group" aria-label="Camera angle">
+          <button type="button" className={cameraEnd === "bowler" ? "on" : ""} aria-pressed={cameraEnd === "bowler"} onClick={() => setCameraEnd("bowler")} title="Umpire side / non-striker side">Front (umpire / non-striker side)</button>
+          <button type="button" className={cameraEnd === "batter" ? "on" : ""} aria-pressed={cameraEnd === "batter"} onClick={() => setCameraEnd("batter")} title="Behind wicket keeper">Back (behind wicket keeper)</button>
+        </div>
+        <p className="mt-1.5 mb-0 text-[0.78rem] text-[#8fa3b5]">Front = umpire/non-striker side. Back = behind wicket keeper.</p>
+      </div>
+      <div>
+        <div className="mb-1.5 text-[0.72rem] font-bold uppercase tracking-[0.08em] text-[#8fa3b5]">2. Analysis mode</div>
+        {sideSeg}
+      </div>
+      <div>
+        <div className="mb-1.5 text-[0.72rem] font-bold uppercase tracking-[0.08em] text-[#8fa3b5]">3. Batter hand</div>
+        <div className="mc-seg" role="group" aria-label="Batter handedness">
+          <button type="button" className={hand === "right" ? "on" : ""} aria-pressed={hand === "right"} onClick={() => setHand("right")}>Right hand</button>
+          <button type="button" className={hand === "left" ? "on" : ""} aria-pressed={hand === "left"} onClick={() => setHand("left")}>Left hand</button>
+        </div>
+      </div>
     </div>
   );
 
@@ -551,6 +1092,21 @@ export default function MatchCentre() {
         ))}
       </div>
     </>
+  );
+
+  const reviewBlock = (d) => d && (
+    <div className="mc-review" aria-label="Training review">
+      <p className="mc-note"><b>Model training review:</b> check this analysis. Approve only when data is correct.</p>
+      <div className="mc-runs mc-review-actions">
+        <button type="button" className={`approve${d.reviewStatus === "approved" ? " on" : ""}`} onClick={() => setReview(d.id, "approved")}>Approve</button>
+        <button type="button" className={`reject${d.reviewStatus === "rejected" ? " on" : ""}`} onClick={() => setReview(d.id, "rejected")}>Reject</button>
+        {d.reviewStatus && <button type="button" onClick={() => setReview(d.id, null)}>Clear review</button>}
+        <button type="button" onClick={resetAnalysis}>Reset</button>
+      </div>
+      <p className="mc-note">
+        {d.reviewStatus === "approved" ? "✅ Approved for model training." : d.reviewStatus === "rejected" ? "❌ Rejected — do not use for training." : "Not reviewed yet."}
+      </p>
+    </div>
   );
 
   const oversBlock = (
@@ -597,6 +1153,7 @@ export default function MatchCentre() {
             <Suspense fallback={<p className="mc-note">Loading 3D ground…</p>}>
               <Field3D key={`${selected?.id}-${scene3d.mode}`} mode={scene3d.mode}
                 report={scene3d.report} points={scene3d.points} ropeM={rope} hand={selected?.hand || hand}
+                pathSource={scene3d.synthetic ? "Reconstructed estimate" : "Tracked from video · 3D estimate"}
                 power={selected?.powerInfo} score={stats} runs={selected?.runs > 0 ? selected.runs : 0}
                 deliveries={deliveries.filter((d) => (d.hand || hand) === (selected?.hand || hand))}
                 batterMove={selected?.batterMove || null}
@@ -714,16 +1271,11 @@ export default function MatchCentre() {
         )}
 
         <section className="mcx-card">
-          <div className="mcx-setup">
-            {sideSeg}
-            <div className="mc-seg" role="group" aria-label="Batter">
-              <button className={hand === "right" ? "on" : ""} onClick={() => setHand("right")}>RH bat</button>
-              <button className={hand === "left" ? "on" : ""} onClick={() => setHand("left")}>LH bat</button>
-            </div>
-          </div>
+          {setupFlow}
 
           {camOpen ? liveCamera : !src ? (
             <div className="mcx-capture">
+              {recordingGuide}
               {recordLabel(<><span className="mcx-cam-icon" aria-hidden="true">●</span>Record a ball</>, "mcx-record")}
               <div className="mcx-secondary">
                 <label className="mcx-ghost">
@@ -748,6 +1300,8 @@ export default function MatchCentre() {
           ) : (
             <div className="mcx-clip">
               {clipPlayer}
+              {clipWindowControl}
+              {clipSegmentsPanel}
               {analysisState}
               {!busy && (
                 <div className="mcx-next">
@@ -759,7 +1313,8 @@ export default function MatchCentre() {
             </div>
           )}
 
-          <details className="mcx-settings">
+          <details ref={settingsRef} className="mcx-settings" open={settingsOpen}
+            onToggle={(e) => setSettingsOpen(e.currentTarget.open)}>
             <summary>Camera &amp; ground settings</summary>
             <div className="mc-bar">
               <label>Video FPS <select value={fps} onChange={(e) => setFps(+e.target.value)}>
@@ -774,10 +1329,10 @@ export default function MatchCentre() {
               {liveOk && <label>Live clip <select value={recordSecs} onChange={(e) => setRecordSecs(+e.target.value)}>
                 {[3, 4, 6, 8, 10, 15].map((n) => <option key={n} value={n}>{n} s</option>)}
               </select></label>}
-              <label>Camera <select value={cameraEnd} onChange={(e) => setCameraEnd(e.target.value)}>
-                <option value="auto">Auto-detect end</option>
-                <option value="bowler">Behind bowler</option>
-                <option value="batter">Behind batter</option>
+              <label>Camera angle <select value={cameraEnd} onChange={(e) => setCameraEnd(e.target.value)}>
+                <option value="bowler">Front (umpire / non-striker side)</option>
+                <option value="batter">Back (behind wicket keeper)</option>
+                <option value="auto">Auto-detect</option>
               </select></label>
               <label>Engine <select value={engine} onChange={(e) => setEngine(e.target.value)}>
                 <option value="auto">Python if running</option>
@@ -791,7 +1346,7 @@ export default function MatchCentre() {
         {latest && (!src || status === "done") && (
           <section ref={resultRef} className="mcx-card mcx-result" aria-live="polite">
             <div className="mcx-result-top">
-              <div className="mc-big">{latest.runs === -1 ? "W" : latest.dot ? "DOT" : latest.runs}<small>{latest.runs === -1 ? (latest.wicket?.kind ? ` ${latest.wicket.kind}${latest.wicket.confirmed ? "" : "?"}` : " wicket") : latest.dot ? " ball" : " runs"}</small></div>
+              <div className="mc-big">{latest.partialSwingOnly ? "HOLD" : latest.runs === -1 ? "W" : latest.dot ? "DOT" : latest.runs}<small>{latest.partialSwingOnly ? " not logged" : latest.runs === -1 ? (latest.wicket?.kind ? ` ${latest.wicket.kind}${latest.wicket.confirmed ? "" : "?"}` : " wicket") : latest.dot ? " ball" : " runs"}</small></div>
               <span className="mc-side-tag mcx-tag">{latest.side === "batting" ? "BATTING" : "BOWLING"} · ball {labelOf.get(latest.id) || deliveries.length}</span>
             </div>
             <p className="mc-commentary">{latest.broadcast || broadcastCall(latest)}</p>
@@ -884,64 +1439,82 @@ export default function MatchCentre() {
         </div>
       </header>
 
-      {scoreGrid}
+      {deliveries.length > 0 && scoreGrid}
 
-      <div className={`mc-remote-toggle${showRemote ? " open" : ""}`}>
-        <button onClick={() => setShowRemote((v) => !v)} aria-expanded={showRemote}>
-          {showRemote ? "Hide phone camera remote" : "📱 Use a phone as the camera (optional)"}
-        </button>
-      </div>
-      {showRemote && (
-        <RemoteDock code={remoteCodeValue} onClip={onPhoneClip}
-          onRemoteStatus={(state) => setRemoteState(state)} onNewCode={newRemoteRoom} />
-      )}
-
-      {labBlock}
+      <details className="mc-config-panel">
+        <summary className="mc-config-summary">Configuration (camera angle, mode, batter hand)</summary>
+        <div className="mc-config-body">
+          {setupFlow}
+        </div>
+      </details>
 
       <div className="mc-grid">
         <section className="mc-left">
           {!src ? (
             <div className="mc-inputs">
-              {!camOpen && (
-                <label className="mc-drop">
-                  <input type="file" accept="video/*" onChange={onFile} hidden />
-                  Drop a video, or click to choose
-                </label>
-              )}
-              {!camOpen ? (
-                <div className="mc-cam">
-                  <button onClick={startCamera} disabled={cameraState === "starting"}>
-                    {cameraState === "starting" ? "Opening camera…" : "Open camera"}
-                  </button>
-                  <label>Seconds per ball
-                    <input type="number" min="1" max="15" value={recordSecs}
-                      onChange={(e) => setRecordSecs(Math.max(1, Math.min(15, +e.target.value || 4)))} />
+              {camOpen ? liveCamera : (
+                <section className="mc-start">
+                  <div className="mc-start-head">
+                    <span>START HERE · ANALYSIS FLOW</span>
+                    <h2>Analyze cricket video</h2>
+                    <p>Set configuration (camera angle, mode, batter hand), upload/set section, then click Analyze.</p>
+                  </div>
+
+                  <label className={`mc-drop${dragOver ? " dragging" : ""}`}
+                    onDragOver={(e) => { e.preventDefault(); setDragOver(true); }}
+                    onDragLeave={(e) => { if (!e.currentTarget.contains(e.relatedTarget)) setDragOver(false); }}
+                    onDrop={(e) => {
+                      e.preventDefault();
+                      setDragOver(false);
+                      loadVideoFile(e.dataTransfer.files?.[0]);
+                    }}>
+                    <input type="file" accept="video/*" aria-label="Choose a delivery video" onChange={onFile} />
+                    <span className="mc-upload-icon" aria-hidden="true">↑</span>
+                    <strong>Upload video</strong>
+                    <small>or drag and drop a clip here</small>
+                    <em>After upload: set start/end, then click Analyze selected section</em>
                   </label>
-                  {camError && <p className="mc-warn">{camError}</p>}
-                </div>
-              ) : liveCamera}
+
+                  <div className="mc-cam">
+                    <button className="mc-camera-button" onClick={startCamera} disabled={cameraState === "starting"}>
+                      {cameraState === "starting" ? "Opening camera…" : "Record with live camera"}
+                    </button>
+                    <label>Clip length
+                      <input type="number" min="1" max="15" value={recordSecs}
+                        onChange={(e) => setRecordSecs(Math.max(1, Math.min(15, +e.target.value || 4)))} />
+                      <span>seconds</span>
+                    </label>
+                    {camError && <p className="mc-warn">{camError}</p>}
+                  </div>
+                  {status === "invalid" && <p className="mc-warn" role="alert">{validation}</p>}
+                </section>
+              )}
+              {recordingGuide}
             </div>
           ) : (
             <>
               {clipPlayer}
+              {clipWindowControl}
+              {clipSegmentsPanel}
               <div className="mc-bar">
                 <button onClick={replay}>▶ Replay ball</button>
                 <button onClick={() => videoRef.current?.pause()}>❚❚ Pause</button>
+                <button onClick={resetAnalysis}>Reset</button>
                 <button onClick={() => { setSrc(null); setReady(false); }}>Change source</button>
                 <label>FPS <select value={fps} onChange={(e) => setFps(+e.target.value)}>
                   {[24, 30, 60, 120, 240].map((f) => <option key={f}>{f}</option>)}
                 </select></label>
-                <label>Camera <select value={cameraEnd} onChange={(e) => setCameraEnd(e.target.value)}>
-                  <option value="auto">Auto-detect end</option>
-                  <option value="bowler">Behind bowler</option>
-                  <option value="batter">Behind batter</option>
+                <label>Camera angle <select value={cameraEnd} onChange={(e) => setCameraEnd(e.target.value)}>
+                  <option value="bowler">Front (umpire / non-striker side)</option>
+                  <option value="batter">Back (behind wicket keeper)</option>
+                  <option value="auto">Auto-detect</option>
                 </select></label>
                 <label>Engine <select value={engine} onChange={(e) => setEngine(e.target.value)}>
                   <option value="auto">Python if running</option>
                   <option value="browser">Browser only</option>
                 </select></label>
-                <label>Batting hand <select value={hand} onChange={(e) => setHand(e.target.value)}>
-                  <option value="right">Right</option><option value="left">Left</option>
+                <label>Batting hand <select aria-label="Batter handedness" value={hand} onChange={(e) => setHand(e.target.value)}>
+                  <option value="right">Right-handed</option><option value="left">Left-handed</option>
                 </select></label>
                 <label>Scope <select value={pitchLen} onChange={(e) => setPitchLen(+e.target.value)}>
                   {[20.12, 22, 24].map((n) => <option key={n} value={n}>{n} m</option>)}
@@ -974,7 +1547,7 @@ export default function MatchCentre() {
                     <span>{latest.carry ? `${latest.carry} m carry` : "no carry"}</span>
                   )}
                   <span>{latest.shot}</span>
-                  {latest.power != null && <span className="mc-power">POWER {latest.power} · {latest.quality}</span>}
+                  {Number.isFinite(latest.power) && <span className="mc-power">POWER {latest.power} · {latest.quality}</span>}
                 </div>
               </div>
               <p className="mc-commentary"><span className="mc-live">LIVE</span>{latest.broadcast || broadcastCall(latest)}</p>
@@ -985,6 +1558,8 @@ export default function MatchCentre() {
               <h2>Correct the call</h2>
               {correction}
               {handFix(selected)}
+              <h2>Training review</h2>
+              {reviewBlock(selected)}
               <h2>Full analysis · ball {labelOf.get(selected?.id) || deliveries.length}{selected?.id !== latest?.id ? " (selected)" : ""}</h2>
               {selected?.id !== latest?.id && <button className="mc-linkbtn" onClick={() => setSelId(null)}>Back to latest ball</button>}
               <DeliveryInsight key={selected?.id} ball={selected} hand={selected?.hand || hand} />
@@ -1009,7 +1584,7 @@ export default function MatchCentre() {
                   <td>{d.speed ?? "–"}</td>
                   <td>{d.lengthZone}</td>
                   <td>{d.line}</td>
-                  <td>{d.shot}</td>
+                  <td>{d.shot}{d.reviewStatus === "approved" ? " ✓" : d.reviewStatus === "rejected" ? " ✕" : ""}</td>
                   <td>{d.power ?? "–"}</td>
                   <td>{d.ms}</td>
                 </tr>
@@ -1018,6 +1593,12 @@ export default function MatchCentre() {
           </div>
         </aside>
       </div>
+
+      <details className="mc-advanced-tools">
+        <summary>Advanced scoring tools · manual entry, import and export</summary>
+        <p>Use these tools if you want to enter a ball by hand or manage an existing scorecard.</p>
+        {labBlock}
+      </details>
 
       {latest && (
         <section className="mc-below">

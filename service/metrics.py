@@ -52,23 +52,69 @@ def pace(track, pitch_m=PITCH_M, width=None, height=None, mode=None):
         full_dt = dt
         method = 'full-pitch'
     else:
-        full_dt = extent / abs(slope)          # time to cross the whole frame
+        full_dt = extent / max(abs(slope), 1e-3)          # time to cross the whole frame
         method = 'frame-projected'
     if full_dt <= 0:
         return None
     kmh = pitch_m / full_dt * 3.6
+    # For short clips, require fewer points but still validate sanity
+    min_points = 5 if method == 'frame-projected' else 8
     coverage = float(track.get('coverage', 0) or 0)
-    trusted = 30 <= kmh <= 190 and len(pts) >= 8 and coverage >= 0.6
+    # Relax trusted check for frame-projected mode on short tracks
+    if method == 'full-pitch':
+        trusted = 30 <= kmh <= 190 and len(pts) >= 8 and coverage >= 0.6
+    else:
+        trusted = 30 <= kmh <= 190 and len(pts) >= min_points and coverage >= 0.4
     return {'kmh': round(kmh, 1), 'dt': round(dt, 3), 'full_dt': round(full_dt, 3),
             'points': len(pts), 'coverage': round(coverage, 2),
             'method': f'{method}-{axis}', 'trusted': bool(trusted)}
 
 
+def _direction_label(du, dv, rise, reach):
+    """2D direction label from post-contact displacement (image space heuristic)."""
+    # dv < 0 means ball went upward in image (lofted/higher on screen)
+    ax, ay = abs(du), abs(dv)
+    # Very small reach = shot went almost nowhere; often a defensive tick or
+    # the ball was fielded very close to the batter.
+    if reach < 0.05:
+        return "dot ball (no reach)"
+    # Very soft tap with some reach
+    if reach < 0.08:
+        return "straight (soft)"
+    # Straight shot with some upward component (lofted off the bat)
+    if ax < 0.08 and dv < -0.05:
+        return "straight"
+    # Narrow horizontal movement - likely straight or nearly straight
+    if ax < 0.12:
+        return "straight" if dv <= 0 else "straight down ground"
+    # Now classify by side: cricket camera is usually behind bowler/batter;
+    # horizontal pixel side is a coarse proxy only. We report side + vertical tendency.
+    side = "off side" if du > 0 else "leg side"
+    # Strong vertical rise overpowering horizontal movement = lofted
+    if ay > ax * 1.2 and dv < -0.08:
+        return f"{side} (lofted)"
+    # Dominantly horizontal - classify by side and whether it went upward
+    if ax > ay * 1.3:
+        # Mostly horizontal - could be square or just side
+        if rise < 0.15:
+            # Low shot, likely along the ground
+            return f"{side} (along ground)"
+        # Moderate rise - just the side
+        return side
+    # Mixed horizontal/vertical - report side with vertical tendency
+    if dv < -0.05:
+        return f"{side} (lofted)"
+    if dv > 0.05:
+        return f"{side} (skied)"
+    return side
+
+
 def shot_from_track(track, width=None, height=None, pace_kmh=None):
     """Heuristic 2-D bat-contact/run estimate for the live tablet.
 
-    A bounce is the lowest point in the image (max v); bat contact is where the
-    ball starts rising again. Reach and rise after contact decide the run value.
+    A bounce is the lowest point in the image (max v). Bat contact is detected by
+    a post-bounce direction/speed change (rise or sharp lateral deflection).
+    Reach and rise after contact decide the run value.
     Full physics classification happens in the browser video tool; this is an
     honest, labelled live estimate — not a fake fixed '1 run'.
     """
@@ -77,33 +123,73 @@ def shot_from_track(track, width=None, height=None, pace_kmh=None):
         return None
     w, h = width or FRAME_W, height or FRAME_H
     vs = [p.get('v', 0) for p in pts]
+    us = [p.get('u', 0) for p in pts]
+    # Find bounce: frame with maximum v (lowest point in image)
     bounce = max(range(len(pts)), key=lambda i: vs[i])
+    # Determine last frame index of the delivery before shot track starts
+    # Shot is identified by a significant change in direction/speed after bounce
     contact = None
-    for i in range(bounce + 1, len(pts) - 2):
-        if vs[i + 2] < vs[i] - 6:
+    # Primary: look for upward movement after bounce (ball rises in image => v decreases)
+    # The ball typically starts rising 2-6 frames after the bounce
+    for i in range(bounce + 2, min(len(pts) - 4, bounce + 10)):
+        # Check if vertical velocity is decreasing (ball rising)
+        if i < len(pts) - 2 and vs[i + 1] <= vs[i] - 2:
             contact = i
             break
+    # If no clear upward movement found, look for horizontal deflection
+    # (bat contact on flatter shots can push ball sideways)
     if contact is None:
-        return {'runs': 0, 'label': 'DOT BALL', 'direction': 'no bat contact',
-                'elevation': 'no lift', 'confidence': .6, 'method': '2d-heuristic'}
-
+        for i in range(bounce + 1, min(len(pts) - 3, bounce + 8)):
+            # Check for significant horizontal change relative to vertical
+            du = us[i + 1] - us[i] if i + 1 < len(pts) else 0
+            dv = vs[i + 1] - vs[i] if i + 1 < len(pts) else 0
+            # If horizontal movement is at least half of vertical change,
+            # it may indicate bat contact
+            if abs(du) >= abs(dv) * 0.5 and abs(du) > 3:
+                contact = i
+                break
+    # Fallback: use the bounce frame itself as contact point
+    if contact is None:
+        contact = bounce
+    # Ensure contact is after bounce
+    contact = max(contact, bounce)
+    # Extract post-contact frames
     post = pts[contact:]
-    du = abs(post[-1].get('u', 0) - post[0].get('u', 0)) / w
-    dv = abs(post[-1].get('v', 0) - post[0].get('v', 0)) / h
-    reach = max(du, dv)
-    rise = (max(p.get('v', 0) for p in post) - min(p.get('v', 0) for p in post)) / h
-    if reach >= .8 and rise >= .22:
+    if len(post) < 2:
+        post = pts[max(0, contact - 1):min(len(pts), contact + 2)]
+    du = (post[-1].get('u', 0) - post[0].get('u', 0)) / max(1.0, w)
+    dv = (post[-1].get('v', 0) - post[0].get('v', 0)) / max(1.0, h)
+    reach = max(abs(du), abs(dv))
+    # Rise is the total vertical travel after contact (positive = upward in image)
+    rise = (max(p.get('v', 0) for p in post) - min(p.get('v', 0) for p in post)) / max(1.0, h)
+    speed_factor = 1.0 if (pace_kmh or 0) >= 110 else 0.0
+    # Classify runs based on reach (horizontal distance) and rise (vertical/lift)
+    # Six: ball cleared the boundary (high reach + high rise)
+    if reach >= .80 and rise >= .25:
         runs, label = 6, 'SIX'
-    elif reach >= .8:
+    # Four: ball reached the boundary on the ground or with moderate lift
+    elif reach >= .65 and rise >= .15:
         runs, label = 4, 'FOUR'
-    elif reach >= .42 or (reach >= .30 and (pace_kmh or 0) >= 120):
+    # Two runs: single or double with moderate reach/lift
+    elif reach >= .40 or (reach >= .25 and speed_factor):
         runs, label = 2, 'TWO RUNS'
-    elif reach >= .14:
+    # Single run: short reach
+    elif reach >= .15:
         runs, label = 1, 'ONE RUN'
+    # Dot ball: no bat contact or very short reach
     else:
         runs, label = 0, 'DOT BALL'
-    side = 'off' if post[-1].get('u', 0) >= post[0].get('u', 0) else 'leg'
-    elevation = 'high' if rise >= .3 else 'flat' if rise < .1 else 'medium'
-    return {'runs': runs, 'label': label, 'direction': f'{side} side',
+    direction = _direction_label(du, dv, rise, reach)
+    # Improved elevation classification
+    if rise >= .35:
+        elevation = 'high bounce'
+    elif rise >= .20:
+        elevation = 'medium bounce'
+    elif rise >= .10:
+        elevation = 'low bounce'
+    else:
+        elevation = 'along ground'
+    return {'runs': runs, 'label': label, 'direction': direction,
             'elevation': f'{elevation} bounce', 'reach': round(reach, 2),
-            'confidence': round(min(.95, .45 + reach * .5), 2), 'method': '2d-heuristic'}
+            'rise': round(rise, 2), 'confidence': round(min(.95, .4 + reach * .45 + rise * .3), 2),
+            'method': '2d-heuristic', 'contact': contact >= bounce}

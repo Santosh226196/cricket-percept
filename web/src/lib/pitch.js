@@ -344,19 +344,66 @@ export function regionForAngle(angle) {
   return REGIONS.find(([lo, hi]) => a >= lo && a < hi)?.[2] ?? "Straight";
 }
 
-export function shotDirection(launch, hand = "right") {
-  const vx = relativeX(launch.vx, hand);
-  const vz = launch.vz;
+function medianNum(values) {
+  const a = values.filter(Number.isFinite).sort((x, y) => x - y);
+  if (!a.length) return null;
+  const m = Math.floor(a.length / 2);
+  return a.length % 2 ? a[m] : (a[m - 1] + a[m]) / 2;
+}
+
+export function shotDirection(launch, hand = "right", points = []) {
+  const pts = (points || []).filter((p) => Number.isFinite(p?.x) && Number.isFinite(p?.z) && Number.isFinite(p?.t));
+  // Use early post-contact displacement (stable) and median of local directions to
+  // reduce depth/jitter flips that misread direction.
+  let vx = relativeX(launch.vx, hand);
+  let vz = launch.vz;
+  if (pts.length >= 3) {
+    const t0 = pts[0].t;
+    const early = pts.filter((p) => p.t - t0 <= 0.25);
+    const use = early.length >= 3 ? early : pts.slice(0, Math.min(pts.length, 6));
+    const first = use[0];
+    const last = use[use.length - 1];
+    const dx = relativeX(last.x - first.x, hand);
+    const dz = last.z - first.z;
+    const dt = Math.max(1e-6, last.t - first.t);
+    const local = [];
+    for (let i = 1; i < use.length; i++) {
+      const p0 = use[i - 1], p1 = use[i];
+      const ldx = relativeX(p1.x - p0.x, hand);
+      const ldz = p1.z - p0.z;
+      const ldt = Math.max(1e-6, p1.t - p0.t);
+      const sp = Math.hypot(ldx, ldz) / ldt;
+      if (sp > 1.5) local.push(Math.atan2(ldx, ldz) * 180 / Math.PI);
+    }
+    const localMed = medianNum(local);
+    // Prefer observed displacement when launch fit is tiny/noisy.
+    const dispSpeed = Math.hypot(dx, dz) / dt;
+    if (dispSpeed > 1.2) {
+      const w = Math.max(0, Math.min(1, (dispSpeed - 1) / 8)); // trust observed more when moving clearly
+      vx = vx * (1 - w) + (dx / dt) * w;
+      vz = vz * (1 - w) + (dz / dt) * w;
+    }
+    if (localMed != null && Math.abs(localMed) > 12) {
+      // Keep local median as guard against sign flips.
+      const fitAng = Math.atan2(vx, Math.abs(vz) < 1e-6 ? Math.sign(vz || 1) * 1e-6 : vz) * 180 / Math.PI;
+      if (Math.sign(fitAng || 0) !== Math.sign(localMed || 0) && Math.abs(fitAng) < 90) {
+        vx = Math.abs(Math.hypot(vx, vz)) * Math.sin(localMed * Math.PI / 180);
+        vz = Math.hypot(vx, vz) * Math.cos(localMed * Math.PI / 180);
+      }
+    }
+  }
+
   // A straight drive travels down the pitch: depth must dominate lateral
   // movement. When it does, force the angle to 0° (or 180° if the ball is
   // coming back at the batter) so an off-line camera or tracking jitter
   // cannot read a straight hit as a square cut/cover.
   let angleDeg;
-  if (Math.abs(vz) > 1e-6 && Math.abs(vx) / Math.abs(vz) < 0.15) {
+  if (Math.abs(vz) > 1e-6 && Math.abs(vx) / Math.abs(vz) < 0.18) {
     angleDeg = vz >= 0 ? 0 : 180;
   } else {
     angleDeg = (Math.atan2(vx, vz) * 180) / Math.PI;
   }
+  angleDeg = clamp(angleDeg, -180, 180);
   return {
     angleDeg,
     region: regionForAngle(angleDeg),
@@ -370,7 +417,7 @@ export function shotReport(points, { hand = "right", ropeM = 65 } = {}) {
   const result = shotResult(points, { ropeM });
   if (!result) return null;
   const launch = fitLaunch(points);
-  const direction = shotDirection(launch, hand);
+  const direction = shotDirection(launch, hand, points);
   return { ...result, launch, direction, directionQuality: directionQuality(points, launch, direction) };
 }
 
@@ -391,15 +438,23 @@ export function directionQuality(points, launch, direction) {
   const depth = !trend ? "weak" : Math.abs(trend.t) >= 3 ? "clear" : "weak";
   const nearSquare = Math.abs(Math.abs(direction?.angleDeg ?? 0) - 90) < 20;
   const ok = pts.length >= 5 && vh > 3 && lateral === "clear" && (depth === "clear" || nearSquare);
-  return { ok, lateral, depth, frames: pts.length, sizeT: trend ? Math.round(trend.t * 10) / 10 : null };
+  let reason = null;
+  if (!ok) {
+    if (pts.length < 5) reason = `Too few post-contact points (${pts.length}) for direction`;
+    else if (vh <= 3) reason = `Weak launch speed (${vh.toFixed(1)} m/s) — direction approximate`;
+    else if (lateral !== "clear") reason = "Lateral movement unclear — direction approximate";
+    else if (depth !== "clear" && !nearSquare) reason = "Depth cue weak (ball size change unclear) — direction approximate";
+    else reason = "Direction evidence weak — approximate";
+  }
+  return { ok, lateral, depth, frames: pts.length, sizeT: trend ? Math.round(trend.t * 10) / 10 : null, reason, approx: !ok };
 }
 
 /* ───────────── batting power rating ───────────── */
 
 const fmt0 = (n) => (Number.isFinite(n) ? Math.round(n) : 0);
-const powerLabel = (n) => (n >= 85 ? "Explosive" : n >= 70 ? "Powerful" : n >= 55 ? "Strong" : n >= 40 ? "Average" : "Soft / mistimed");
+const powerLabel = (n) => (n >= 85 ? "Explosive" : n >= 70 ? "Powerful" : n >= 55 ? "Strong" : n >= 40 ? "Average" : "Soft contact");
 const powerColor = (n) => (n >= 85 ? "#e5383b" : n >= 70 ? "#ffd166" : n >= 55 ? "#7bd389" : "#8fa3b5");
-const qualityLabel = (n) => (n >= 85 ? "Clean timing" : n >= 65 ? "Good contact" : n >= 45 ? "Mistimed" : "Poor contact");
+const qualityLabel = (n) => (n >= 85 ? "Clean timing" : n >= 65 ? "Good contact" : n >= 45 ? "Uncertain contact" : "Low-confidence contact");
 
 /**
  * 0–100 batting power from the measured shot.

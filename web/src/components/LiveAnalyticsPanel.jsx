@@ -7,7 +7,6 @@ import {
   overOf, reportFromBalls, runOutChance, shotZone, nearestFielderForBall,
 } from "../lib/liveBall";
 import PitchMapBoard from "./PitchMapBoard";
-import "./LiveAnalyticsPanel.css";
 
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
 const num = (v, d = 0) => (Number.isFinite(Number(v)) ? Number(v) : d);

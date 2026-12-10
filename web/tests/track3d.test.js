@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { compactTrack, thin, view3D } from "../src/lib/track3d.js";
+import { compactTrack, flightPointAt, thin, view3D } from "../src/lib/track3d.js";
 import { oversWithBalls, ballChipText } from "../src/lib/match.js";
 
 test("thin keeps first and last and caps the count", () => {
@@ -9,6 +9,18 @@ test("thin keeps first and last and caps the count", () => {
   assert.ok(out.length <= 31);
   assert.equal(out[0].x, 0);
   assert.equal(out[out.length - 1].x, 199);
+});
+
+test("3D replay interpolation follows flight timestamps and clamps its endpoints", () => {
+  const path = [
+    { t: 1, x: 0, y: 1, z: 2 },
+    { t: 2, x: 10, y: 3, z: 4 },
+    { t: 4, x: 20, y: 5, z: 8 },
+  ];
+  assert.deepEqual(flightPointAt(path, 0), { t: 1, x: 0, y: 1, z: 2 });
+  assert.deepEqual(flightPointAt(path, 0.5), { t: 2.5, x: 12.5, y: 3.5, z: 5 });
+  assert.deepEqual(flightPointAt(path, 1.5), { t: 4, x: 20, y: 5, z: 8 });
+  assert.equal(flightPointAt([], 0.5), null);
 });
 
 test("compact track survives JSON and replays as a bowling view", () => {

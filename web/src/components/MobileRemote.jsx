@@ -1,5 +1,4 @@
 import { useEffect, useRef, useState } from "react";
-import "./MobileRemote.css";
 
 const readBase64 = (blob) => new Promise((resolve, reject) => {
   const reader = new FileReader();

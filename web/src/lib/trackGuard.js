@@ -49,27 +49,51 @@ export function cleanPixelTrack(points, { width = 0, height = 0 } = {}) {
   for (let i = 1; i < uniq.length; i++) steps.push(speed(uniq[i - 1], uniq[i]));
   const med = median(steps);
   let spikes = 0;
-  const out = [];
+  const despiked = [];
   for (let i = 0; i < uniq.length; i++) {
     if (i > 0 && i < uniq.length - 1 && med > 0) {
       const a = speed(uniq[i - 1], uniq[i]), b = speed(uniq[i], uniq[i + 1]), c = speed(uniq[i - 1], uniq[i + 1]);
       if (a > 4 * med && b > 4 * med && c < 2 * med) { spikes++; continue; }
     }
-    out.push(uniq[i]);
+    despiked.push(uniq[i]);
+  }
+  // Remove near-stationary points (fixed bright spots/floodlights) when there is
+  // also real moving-ball evidence in the same track.
+  let staticDrops = 0;
+  let out = despiked;
+  if (despiked.length >= 6) {
+    const moving = [];
+    for (let i = 0; i < despiked.length; i++) {
+      const a = despiked[Math.max(0, i - 2)];
+      const b = despiked[Math.min(despiked.length - 1, i + 2)];
+      const dt = Math.max(1e-3, b.t - a.t);
+      const pxPerS = Math.hypot(b.u - a.u, b.v - a.v) / dt;
+      moving.push(pxPerS);
+    }
+    const moveMed = median(moving);
+    if (moveMed > 25) {
+      out = despiked.filter((_, i) => {
+        const keep = moving[i] >= Math.max(8, moveMed * 0.12);
+        if (!keep) staticDrops++;
+        return keep;
+      });
+      if (out.length < Math.max(4, Math.floor(despiked.length * 0.4))) out = despiked; // don't over-prune
+    }
   }
   let maxGapS = 0;
   for (let i = 1; i < out.length; i++) maxGapS = Math.max(maxGapS, out[i].t - out[i - 1].t);
-  return { pts: out, report: { input, kept: out.length, invalid, duplicates, spikes, reordered, maxGapS: Math.round(maxGapS * 1000) / 1000 } };
+  return { pts: out, report: { input, kept: out.length, invalid, duplicates, spikes, staticDrops, reordered, maxGapS: Math.round(maxGapS * 1000) / 1000 } };
 }
 
 /** Issues for a cleaning report (main track only). */
 export function cleanIssues(report) {
   if (!report || !report.input) return [];
-  const removed = report.invalid + report.duplicates + report.spikes;
+  const staticDrops = report.staticDrops || 0;
+  const removed = report.invalid + report.duplicates + report.spikes + staticDrops;
   const frac = removed / report.input;
   const out = [];
   if (frac > 0.25) out.push(issue("clean", "error", `${removed} of ${report.input} ball positions were unusable`, "Tracking locked onto noise. Re-film with the ball clearly visible."));
-  else if (frac > 0.1 || report.spikes >= 3) out.push(issue("clean", "warn", `${removed} bad ball positions removed`, `${report.spikes} jumps, ${report.invalid} invalid, ${report.duplicates} repeated frames.`));
+  else if (frac > 0.1 || report.spikes >= 3 || staticDrops >= 3) out.push(issue("clean", "warn", `${removed} bad ball positions removed`, `${report.spikes} jumps, ${staticDrops} stationary points, ${report.invalid} invalid, ${report.duplicates} repeated frames.`));
   if (report.maxGapS > 0.25) out.push(issue("gap", "warn", `Ball lost for ${Math.round(report.maxGapS * 1000)} ms`, "Part of the flight was not seen; numbers in that part are interpolated."));
   return out;
 }

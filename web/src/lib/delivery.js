@@ -6,6 +6,7 @@ import { batterPower, bowlReport, findContact, shotReport, validateBowl, validat
 import { estimateRuns, isDot, runsFromShot } from "./match.js";
 import { battingAngles, bowlingAngles } from "./angles.js";
 import { flightCheck, mergeCheck } from "./trackGuard.js";
+import { classifyShot } from "./battingCharts.js";
 
 /** Least-squares speed along the pitch (m/s, + = toward the bowler). */
 function headingZ(pts) {
@@ -98,6 +99,19 @@ function shotBall(world, shot, { side = "batting", contact = null, bowlAngles = 
   const runs = runsFromShot(shot);
   const post = contact == null ? world : world.slice(contact);
   const landing = shot?.path?.[shot.path.length - 1] ?? null;
+  const batAngles = battingAngles(shot, post, hand);
+  const shotType = classifyShot({
+    angleDeg: shot.direction.angleDeg,
+    shot: shot.direction.region,
+    carry: shot.distance,
+    shotDistance: shot.distance,
+    speed: shot.exitKmh,
+    lengthM: bowlData?.lengthM,
+    hand,
+    angles: { bat: batAngles },
+  });
+  const contactT = contact != null && world[contact] ? world[contact].t : null;
+  const preContactCount = Number.isFinite(contactT) ? world.filter((p) => Number.isFinite(p?.t) && p.t < contactT - 0.02).length : null;
   return {
     ...base({ ...rest, side, hand }),
     // The delivery that was hit: length, line, swing and pace stay on the record.
@@ -106,7 +120,9 @@ function shotBall(world, shot, { side = "batting", contact = null, bowlAngles = 
     // batter. If it runs the other way the camera end is wrong and the shot is mirrored.
     flight: bowlData?.flight ?? (contact != null && contact >= 5 ? flightCheck(world.slice(0, contact), { pitchLen }) : null),
     speed: Math.round(shot.exitKmh),
-    shot: shot.direction.region,
+    shot: shotType?.label || shot.direction.region,
+    shotRegion: shot.direction.region,
+    shotType: shotType?.key || null,
     directionQuality: shot.directionQuality ?? null,
     angleDeg: shot.direction.angleDeg,
     power: power?.score ?? null,
@@ -118,11 +134,13 @@ function shotBall(world, shot, { side = "batting", contact = null, bowlAngles = 
     dot: isDot(runs),
     runDetail: estimateRuns(shot),
     landing: landing ? { x: landing.x, z: landing.z } : null,
-    angles: { bowl: bowlAngles, bat: battingAngles(shot, post, hand) },
+    angles: { bowl: bowlAngles, bat: batAngles },
     path: post,
     report: { ...shot, path: [...post, ...shot.path] },
     shotResult: shot,
     contact: contact != null,
+    contactT,
+    preContactCount,
   };
 }
 
@@ -176,11 +194,37 @@ export function analyseDelivery(world, {
   const bowlAngles = bowl && bowlCheck.ok ? bowlingAngles(bowl, world, { hand, contactT }) : null;
 
   if (side === "batting") {
+    // For batting, trust a clear post-contact path over delivery gate.
     if (shot) {
       return { ok: true, ball: shotBall(world, shot, {
-        side, hand, contact: contactUsed, bowlAngles, id, n, ms, pitchLen,
+        side, hand, contact: contactUsed, bowlAngles: bowlCheck.ok ? bowlAngles : null, id, n, ms, pitchLen,
         bowlData: bowlCheck.ok ? { ...bowlingFields(bowl, world, { hand, contactT, pitchLen }), pace: bowlSpeed(deliveryOnly, { pitchLen }), bowlReport: bowl } : null,
       }) };
+    }
+    // Shot-only batting window (common when user selects around contact): if we have
+    // a plausible post-contact segment, return it as a batting result.
+    if (!bowlCheck.ok) {
+      const salvagePost = post.length >= 4 ? post : (world.length >= 4 ? world : []);
+      const salvage = salvagePost.length >= 4 ? shotReport(salvagePost, { hand, ropeM }) : null;
+      const salvageCheck = validateShot(salvage);
+      if (salvage && salvageCheck.ok) {
+        return { ok: true, ball: shotBall(world, salvage, {
+          side, hand, contact: contactUsed ?? 0, bowlAngles: null, id, n, ms, pitchLen,
+          bowlData: null,
+        }) };
+      }
+      // Last resort for batting mode: provide a held-style ballistic estimate path
+      // only when there is obvious post-contact movement; do not fake delivery.
+      if (salvagePost.length >= 4) {
+        const rough = shotReport(salvagePost, { hand, ropeM });
+        if (rough) {
+          return { ok: true, ball: {
+            ...shotBall(world, rough, { side, hand, contact: contactUsed ?? 0, bowlAngles: null, id, n, ms, pitchLen, bowlData: null }),
+            untrusted: true,
+            trustReason: "Batting post-contact track is short/uncertain",
+          }};
+        }
+      }
     }
     // A real delivery with no bat contact is a dot ball, never an error. A
     // random motion clip still fails the delivery gate and logs nothing.
@@ -261,6 +305,8 @@ function mergeTracks(delivery, shot, side) {
   return {
     ...delivery,
     shot: shot.shot,
+    shotRegion: shot.shotRegion ?? shot.shot,
+    shotType: shot.shotType ?? null,
     angleDeg: shot.angleDeg,
     directionQuality: shot.directionQuality ?? null,
     power: shot.power,
@@ -307,7 +353,7 @@ export function analyseTracks(worlds, opts = {}) {
   if (side !== "batting") {
     for (const world of list) {
       const r = analyseDelivery(world, { ...opts, side: "batting" });
-      if (r.ok && r.ball.contact) results.push({ ...r, world });
+      if (r.ok && (r.ball.contact || (r.ball.path?.length || 0) >= 4)) results.push({ ...r, world });
     }
   }
   if (!results.length) {

@@ -3,14 +3,31 @@
 // Pure functions (no DOM) so they can be unit-tested in Node.
 
 /** Candidate blobs for frame `cur` (Uint8Array gray frames of size w*h). */
-export function motionCandidates(prev, cur, next, w, h, { thr = 22 } = {}) {
+export function motionCandidates(prev, cur, next, w, h, { thr = 18 } = {}) {
   const n = w * h;
   const mask = new Uint8Array(n);
   for (let i = 0; i < n; i++) {
     const c = cur[i];
     if (Math.abs(c - prev[i]) > thr && Math.abs(c - next[i]) > thr) mask[i] = 1;
   }
-  const maxArea = Math.max(40, n * 0.0012);
+  // 1px close: join split motion-blur fragments (helps fast/small balls).
+  const closed = new Uint8Array(n);
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      const i = y * w + x;
+      if (mask[i] !== 1) continue;
+      for (let dy = -1; dy <= 1; dy++) {
+        const yy = y + dy; if (yy < 0 || yy >= h) continue;
+        for (let dx = -1; dx <= 1; dx++) {
+          const xx = x + dx; if (xx < 0 || xx >= w) continue;
+          closed[yy * w + xx] = 1;
+        }
+      }
+    }
+  }
+  for (let i = 0; i < n; i++) if (closed[i]) mask[i] = mask[i] === 2 ? 2 : 1;
+
+  const maxArea = Math.max(50, n * 0.0015);
   const out = [];
   const stack = [];
   for (let s = 0; s < n; s++) {
@@ -28,11 +45,11 @@ export function motionCandidates(prev, cur, next, w, h, { thr = 22 } = {}) {
       if (y > 0     && mask[p - w] === 1) { mask[p - w] = 2; stack.push(p - w); }
       if (y < h - 1 && mask[p + w] === 1) { mask[p + w] = 2; stack.push(p + w); }
     }
-    if (big || area < 3) continue;
+    if (big || area < 2) continue;
     const bw = x1 - x0 + 1, bh = y1 - y0 + 1;
     const aspect = Math.max(bw, bh) / Math.min(bw, bh);
     const fill = area / (bw * bh);
-    if (aspect > 5 || fill < 0.25) continue;               // people and edges are large/elongated
+    if (aspect > 7 || fill < 0.18) continue;              // people/edges are large/elongated
     // Motion blur stretches the blob along its path; the short side of the box
     // is the closer estimate of the true ball diameter (depth comes from it).
     out.push({ u: sx / area, v: sy / area, area, d: Math.min(Math.sqrt((4 * area) / Math.PI), Math.min(bw, bh)) });

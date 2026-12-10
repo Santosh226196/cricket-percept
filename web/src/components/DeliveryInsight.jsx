@@ -1,5 +1,4 @@
 import { useState } from "react";
-import "./DeliveryInsight.css";
 
 const deg = (n) => (Number.isFinite(n) ? `${n.toFixed(1)}°` : "–");
 const m = (n, d = 2) => (Number.isFinite(n) ? `${n.toFixed(d)} m` : "–");
@@ -107,26 +106,33 @@ function BattingDiagram({ b, hand }) {
  * then the shot. Missing data is explained, never invented.
  */
 export default function DeliveryInsight({ ball, hand = "right" }) {
+  const partialSwingOnly = Boolean(ball?.partialSwingOnly) || String(ball?.trustReason || ball?.runDetail?.reason || '').toLowerCase().startsWith('ball not tracked');
   const bowl = ball?.angles?.bowl || null;
   // Balls logged before angles were stored still have the shot direction.
   const bat = ball?.angles?.bat || (ball?.contact && Number.isFinite(ball?.angleDeg)
-    ? { shotDeg: Math.round(ball.angleDeg * 10) / 10, region: ball.shot, launchDeg: null, confidence: null }
+    ? { shotDeg: Math.round(ball.angleDeg * 10) / 10, region: ball.shotRegion || ball.shot, launchDeg: null, confidence: null }
     : null);
-  const hasBowl = Boolean(bowl) || Number.isFinite(ball?.lengthM);
+  const hasBowl = !partialSwingOnly && (Boolean(bowl) || Number.isFinite(ball?.lengthM));
   const [open, setOpen] = useState(ball?.side === "batting" && bat ? "bat" : "bowl");
   if (!ball) return null;
   const pane = open === "bat" && !bat ? "bowl" : open;
-  const exit = ball.exitSpeed ?? (ball.side === "batting" ? ball.speed : null);
-  const pace = ball.side === "bowling" ? ball.speed : ball.pace?.kmh ? Math.round(ball.pace.kmh) : null;
+  const exit = partialSwingOnly ? null : (ball.exitSpeed ?? (ball.side === "batting" ? ball.speed : null));
+  const pace = partialSwingOnly ? null : (ball.side === "bowling" ? ball.speed : ball.pace?.kmh ? Math.round(ball.pace.kmh) : null);
 
+  const showBat = bat || partialSwingOnly;
   return (
     <div className="di">
+      {partialSwingOnly && (
+        <div className="mc-note" style={{marginBottom:8}}>
+          <b>Swing detected{Number.isFinite(ball?.players?.swingT) ? ` at ${Number(ball.players.swingT).toFixed(2)}s` : ''}.</b> Ball not tracked — ball speed, direction and carry hidden. Delivery not logged.
+        </div>
+      )}
       <div className="di-tabs" role="tablist" aria-label="Analysis">
         <button role="tab" aria-selected={pane === "bowl"} className={pane === "bowl" ? "on" : ""} onClick={() => setOpen("bowl")}>
-          Bowling analysis
+          {partialSwingOnly ? 'Ball (held)' : 'Bowling analysis'}
         </button>
-        <button role="tab" aria-selected={pane === "bat"} className={pane === "bat" ? "on" : ""} onClick={() => setOpen("bat")} disabled={!bat}>
-          Batting analysis{!bat ? " · no shot" : ""}
+        <button role="tab" aria-selected={pane === "bat"} className={pane === "bat" ? "on" : ""} onClick={() => setOpen("bat")} disabled={!showBat}>
+          {partialSwingOnly ? 'Bat / swing' : `Batting analysis${!bat ? " · no shot" : ""}`}
         </button>
       </div>
 
@@ -168,19 +174,19 @@ export default function DeliveryInsight({ ball, hand = "right" }) {
         <section className="di-pane">
           <BattingDiagram b={bat} hand={hand} />
           <dl className="di-grid">
-            <Metric label="Shot angle" value={deg(bat.shotDeg)} hint={`${bat.region} · 0° = straight${ball.shotFrom === "net rebound" ? " · read from the rebound off the side net" : ""}`} />
+            <Metric label="Shot" value={ball.shot || bat.region || "–"} hint={`${bat.region || "–"}${Number.isFinite(bat.shotDeg ?? ball.angleDeg) ? ` · ${deg(bat.shotDeg ?? ball.angleDeg)} (0° straight)` : ""}${ball.shotFrom === "net rebound" ? " · read from the rebound off the side net" : ""}`} />
             <Metric label="Launch angle" value={deg(bat.launchDeg)} hint={bat.plane} />
-            <Metric label="Exit speed" value={kmh(exit)} />
-            <Metric label="Carry" value={Number.isFinite(ball.carry) ? `${ball.carry} m` : "–"} />
+            <Metric label="Exit speed" value={Number.isFinite(exit) ? kmh(exit) : (ball.speedUnavailableReason ? `Unavailable — ${ball.speedUnavailableReason}` : "–")} />
+            <Metric label="Carry" value={Number.isFinite(ball.carry) ? `${ball.carry} m` : (ball.carryUnavailableReason ? `Unavailable — ${ball.carryUnavailableReason}` : "–")} />
             <Metric label="Max height" value={m(bat.maxHeightM, 1)} />
             <Metric label="Hang time" value={Number.isFinite(bat.hangS) ? `${bat.hangS.toFixed(2)} s` : "–"} />
             <Metric label="Ball height at hit" value={m(bat.contactHeightM)} hint={bat.contactBand || null} />
             <Metric label="Footwork" value={ball.batterMove?.footwork || "–"}
-              hint={Number.isFinite(ball.batterMove?.forwardM) ? `${ball.batterMove.forwardM >= 0 ? "+" : ""}${ball.batterMove.forwardM.toFixed(1)} m toward bowler${Number.isFinite(ball.batterMove.acrossM) && Math.abs(ball.batterMove.acrossM) >= 0.1 ? `, ${Math.abs(ball.batterMove.acrossM).toFixed(1)} m ${ball.batterMove.acrossM > 0 ? "to off" : "to leg"}` : ""}` : "needs the Python engine"} />
+              hint={ball.batterMove?.footworkReason ? ball.batterMove.footworkReason : (Number.isFinite(ball.batterMove?.forwardM) ? `${ball.batterMove.forwardM >= 0 ? "+" : ""}${ball.batterMove.forwardM.toFixed(1)} m toward bowler${Number.isFinite(ball.batterMove.acrossM) && Math.abs(ball.batterMove.acrossM) >= 0.1 ? `, ${Math.abs(ball.batterMove.acrossM).toFixed(1)} m ${ball.batterMove.acrossM > 0 ? "to off" : "to leg"}` : ""}` : "needs the Python engine")} />
             <Metric label="Bat swing" value={ball.batterMove?.batKmh ? `~${ball.batterMove.batKmh} km/h` : "–"}
               hint={[ball.batterMove?.swingDir, Number.isFinite(ball.batterMove?.backliftM) && ball.batterMove.backliftM > 0.1 ? `backlift ${ball.batterMove.backliftM.toFixed(1)} m` : null].filter(Boolean).join(" · ") || null} />
             <Metric label="Contact point" value={bat.foot || "–"} hint={Number.isFinite(bat.contactFromStumpsM) ? `${bat.contactFromStumpsM.toFixed(1)} m from stumps` : null} />
-            <Metric label="Power" value={ball.power != null ? `${ball.power}/100` : "–"} hint={ball.powerInfo?.label} tone="hot" />
+            <Metric label="Power" value={ball.power != null ? `${ball.power}/100` : (ball.speedUnavailableReason ? `Unavailable — ${ball.speedUnavailableReason}` : "–")} hint={ball.powerInfo?.label} tone="hot" />
             <Metric label="Timing" value={ball.quality || "–"} />
           </dl>
           {ball.powerInfo?.components && (

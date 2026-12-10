@@ -1,5 +1,4 @@
 import { useEffect, useRef, useState } from "react";
-import "./LiveTablet.css";
 
 export default function LiveTablet() {
   const defaultWs = `${window.location.protocol === "https:" ? "wss" : "ws"}://${window.location.host}/ws`;
@@ -40,6 +39,19 @@ export default function LiveTablet() {
 
   const send = (cmd, extra = {}) => ws.current?.readyState === 1 && ws.current.send(JSON.stringify({ cmd, ...extra }));
   const last = balls[0];
+  const players = last?.players;
+  const contact = players?.contact;
+  const swing = players?.swing || [];
+  const wicket = last?.wicket;
+  const contactText = contact
+    ? `Possible · ${Number(contact.t).toFixed(2)}s`
+    : players?.ballReachedBatter
+      ? "Ball reached batter; contact uncertain"
+      : players?.error
+        ? "Unavailable"
+        : players
+          ? "Not confirmed"
+          : "Not analysed";
 
   return (
     <div className="lt">
@@ -52,8 +64,18 @@ export default function LiveTablet() {
         <div className="lt-big">{last?.pace_kmh ? Math.round(last.pace_kmh) : "–"}<small> km/h</small></div>
         <div className="lt-runs">{last && last.shot ? (last.runs === 0 ? "DOT" : `${last.runs} RUN${last.runs === 1 ? "" : "S"}`) : "–"}</div>
         <div className="lt-call">{last ? last.call : "Press BOWL NOW"}</div>
-        {last?.quality && !last.quality.trusted && <div className="lt-warn">Low confidence: check the clip or trim.</div>}
+        {last?.quality && !last.quality.trusted && <div className="lt-warn">Low confidence: camera movement or limited tracking; verify the clip.</div>}
       </div>
+
+      {last && <section className="lt-evidence" aria-label="Delivery analysis evidence">
+        <div><span>Ball detector</span><strong>{last.detector === "yolo" ? "Cricket-trained model" : last.detector || "No track"}</strong></div>
+        <div><span>Ball-bat contact</span><strong>{contactText}</strong></div>
+        <div><span>Bat movement</span><strong>{swing.length >= 2 ? `Detected · ${swing.length} samples` : players?.batter ? "No swing cue" : players?.error ? "Unavailable" : players ? "Batter not detected" : "Not analysed"}</strong></div>
+        <div><span>Shot direction</span><strong>{last.shot?.direction || "Not detected"}</strong></div>
+        <div><span>Wicket</span><strong>{wicket ? `Possible ${wicket.kind} · ${Math.round((wicket.confidence || 0) * 100)}%` : "No LED-stump cue"}</strong></div>
+        <div><span>Camera</span><strong>{last.cameraMotion?.moving ? "Moving · pace untrusted" : last.cameraMotion ? "Stable" : "Unknown"}</strong></div>
+        <p>Contact and stump-light signals are estimates; wooden-stump wickets, catches, LBW and run-outs are not detected.</p>
+      </section>}
 
       <div className="lt-actions">
         <button className="go" disabled={conn !== "connected" || state === "armed"} onClick={() => send("bowl")}>

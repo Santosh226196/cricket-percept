@@ -4,11 +4,11 @@ import numpy as np
 from detect import candidates
 
 
-def build_tracks(frames, times, w, max_gap=3, min_points=5, single_gap=None):
+def build_tracks(frames, times, w, max_gap=5, min_points=3, single_gap=None):
     """single_gap: a lone point links only to a blob at most this many frames
     later (None = max_gap). A stale lone blob otherwise steals the first point
     of a fast shot and bends its prediction."""
-    max_step = w * 0.22
+    max_step = w * 0.28
     tracks = []      # still open: last point within max_gap frames
     done = []        # closed: can never be extended again
     born = {}        # creation order, so the output order is unchanged
@@ -28,11 +28,11 @@ def build_tracks(frames, times, w, max_gap=3, min_points=5, single_gap=None):
                 continue
             if len(tr) > 1:
                 prev = tr[-2]
-                k = gap / (last['i'] - prev['i'])
+                k = gap / max(1, (last['i'] - prev['i']))
                 px = last['u'] + (last['u'] - prev['u']) * k
                 py = last['v'] + (last['v'] - prev['v']) * k
-                speed = math.hypot(last['u'] - prev['u'], last['v'] - prev['v']) / (last['i'] - prev['i'])
-                gate = max(8, 0.45 * speed * gap + 6)
+                speed = math.hypot(last['u'] - prev['u'], last['v'] - prev['v']) / max(1, (last['i'] - prev['i']))
+                gate = max(10, 0.65 * speed * gap + 10)
             for ci, c in enumerate(cands):
                 d = math.hypot(c['u'] - px, c['v'] - py)
                 if d <= gate:

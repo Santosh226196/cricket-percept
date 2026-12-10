@@ -3,7 +3,6 @@ import {
   PITCH_BANDS, batSpeedSeries, beehive, classifyShot, flightStats, pitchMap,
   shotFlights, shotMix, swingGeometry, wagonSpokes,
 } from "../lib/battingCharts";
-import "./BattingCharts.css";
 
 /* Outcome colours: the same key on the pitch map, wagon wheel and shot distance. */
 const KIND = {

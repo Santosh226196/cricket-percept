@@ -3,7 +3,6 @@ import { BALL_R, PITCH_M, STUMP_W } from "../lib/cricketMath";
 import { STUMP_H } from "../lib/angles";
 import { beehivePoints, contactPoints, hawkEyeDecision, hawkPath, runColor } from "../lib/hawkeye";
 import { view3D } from "../lib/track3d";
-import "./BallTracking.css";
 
 const HALF = STUMP_W / 2;
 const sgn = (hand) => (hand === "left" ? -1 : 1);
@@ -204,7 +203,7 @@ function ShotTracker({ ball, hand, ropeM }) {
           <div><dt>Direction</dt><dd>{shot.direction?.region || "–"}</dd></div>
           <div><dt>Shot angle</dt><dd>{Number.isFinite(shot.direction?.angleDeg) ? `${shot.direction.angleDeg.toFixed(1)}°` : "–"}</dd></div>
           <div><dt>Launch</dt><dd>{Number.isFinite(bat?.launchDeg) ? `${bat.launchDeg.toFixed(1)}° · ${bat.plane}` : "–"}</dd></div>
-          <div><dt>Carry</dt><dd>{Number.isFinite(shot.distance) ? `${Math.round(shot.distance)} m` : ball.carry ? `${ball.carry} m` : "–"}</dd></div>
+          <div><dt>Carry</dt><dd>{Number.isFinite(shot.distance) ? `${Math.round(shot.distance)} m` : Number.isFinite(ball.carry) ? `${ball.carry} m` : (ball.carryUnavailableReason ? `Unavailable — ${ball.carryUnavailableReason}` : "–")}</dd></div>
           <div><dt>Exit speed</dt><dd>{(ball.exitSpeed ?? ball.speed) ? `${ball.exitSpeed ?? ball.speed} km/h` : "–"}</dd></div>
           <div><dt>Result</dt><dd>{runText(ball)}</dd></div>
         </dl>

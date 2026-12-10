@@ -2,7 +2,6 @@ import { useMemo, useState } from "react";
 import { PITCH_M } from "../lib/cricketMath";
 import { PITCH_W } from "../lib/pitch";
 import { ballTotalRuns } from "../lib/liveBall";
-import "./PitchMapBoard.css";
 
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
 const num = (v, d = 0) => (Number.isFinite(Number(v)) ? Number(v) : d);

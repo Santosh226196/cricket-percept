@@ -5,7 +5,6 @@
 // started automatically after a short countdown when "Auto-start" is on.
 import { useEffect, useRef, useState } from "react";
 import { GUIDE, frameStats, guideState, motionBetween, rollFromGravity } from "../lib/cameraGuide";
-import "./CameraGuide.css";
 
 const SAMPLE_W = 96;
 

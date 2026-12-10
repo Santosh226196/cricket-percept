@@ -1,6 +1,7 @@
 """Percept-style live service: FastAPI + WebSocket.  Commands: bowl | auto | stop | discard."""
 import asyncio
 import hashlib
+import math
 import os
 import socket
 import time
@@ -15,10 +16,9 @@ from fastapi.middleware.cors import CORSMiddleware
 from call import build_call
 from clip import analyse_clip
 from machines import make_machine
-from metrics import pace, shot_from_track
+from live_analysis import analyse_live_frames
 from remote import RemoteHub, normalize_code, normalize_role
 from source import make_source
-from track import analyze
 from yolo import make_assist, make_detector
 
 SOURCE = os.getenv('SOURCE', 'sample.mp4')
@@ -64,36 +64,37 @@ async def publish(msg):
 
 
 def process():
-    if detector.available:
-        grays, times, colors = source.grab(color=True)
-    else:
-        grays, times = source.grab()
-        colors = None
-    if len(grays) < 5:
-        return None
-    return analyze(grays, times, grays[0].shape[1], colors=colors, detector=detector)
+    grays, times, colors = source.grab(color=True)
+    return analyse_live_frames(grays, times, colors, detector=detector)
 
 
 async def run_ball():
     async with lock:
         await publish({'type': 'status', 'state': 'armed'})
         machine.fire()
-        track = await asyncio.to_thread(process)
+        result = await asyncio.to_thread(process)
+        track = result.get('track') if result else None
         state['count'] += 1
         ball = {'type': 'ball', 'id': state['count'], 'time': time.time(),
-                'pace_kmh': None, 'length': None, 'line': None, 'shot': None, 'track': []}
+                'pace_kmh': None, 'length': None, 'line': None, 'shot': None, 'track': [],
+                'wicket': result.get('wicket') if result else None,
+                'players': result.get('players') if result else None,
+                'cameraMotion': result.get('cameraMotion') if result else None}
         if track:
-            p = pace(track)
+            p = result.get('pace')
             if p:
                 ball['pace_kmh'] = p['kmh']
                 ball['quality'] = p
-            shot = shot_from_track(track, pace_kmh=ball['pace_kmh'])
+            shot = result.get('shot')
             if shot:
                 ball['shot'] = shot
                 ball['runs'] = shot['runs']
             ball['track'] = [{'u': q['u'], 'v': q['v'], 't': q['t']} for q in track['pts']]
             ball['detector'] = track.get('detector', 'motion')
-        ball['call'] = build_call(ball)
+        call = build_call(ball)
+        if ball['wicket']:
+            call = f"Possible bowled wicket detected; confirm. {call}"
+        ball['call'] = call
         state['last'] = ball
         await publish(ball)
         await publish({'type': 'status', 'state': 'idle'})
@@ -135,15 +136,21 @@ CLIP_EXT = {'video/mp4': '.mp4', 'video/quicktime': '.mov', 'video/webm': '.webm
 # Same bytes in → same track out. The track is a few KB, so caching it is cheap
 # and makes re-uploading a clip instant *and* byte-for-byte identical. The key
 # includes the detector setup; bump CACHE_VERSION when the engine maths changes.
-CACHE_VERSION = 'clip-v3'
+CACHE_VERSION = 'clip-v9-windowed-contact-gated'
 CLIP_CACHE = OrderedDict()
 CLIP_CACHE_MAX = 16
 
 
-def clip_cache_key(body):
+def clip_cache_key(body, start_seconds=0.0, end_seconds=None, camera_end=None, hand=None, side=None):
     digest = hashlib.sha256(body).hexdigest()
+    end_part = '' if end_seconds is None else f'{float(end_seconds):.3f}'
     setup = '|'.join([
         CACHE_VERSION,
+        f'{start_seconds:.3f}',
+        end_part,
+        str(camera_end or ''),
+        str(hand or ''),
+        str(side or ''),
         str(getattr(detector, 'kind', '')),
         str(getattr(detector, 'path', '') or ''),
         os.getenv('BALL_MODEL', ''),
@@ -154,8 +161,12 @@ def clip_cache_key(body):
 
 
 @app.post('/analyse-clip')
-async def analyse_clip_endpoint(request: Request):
+async def analyse_clip_endpoint(request: Request, start_seconds: float = 0.0, end_seconds: float = None, nocache: bool = False, camera_end: str = None, hand: str = None, side: str = None):
     """Raw video bytes in, ball pixel track out (same shape as the browser scan)."""
+    if not math.isfinite(start_seconds) or start_seconds < 0 or start_seconds > 3600:
+        return JSONResponse({'ok': False, 'reason': 'Invalid analysis section start time.'}, status_code=400)
+    if end_seconds is not None and (not math.isfinite(end_seconds) or end_seconds < 0 or end_seconds > 3600):
+        return JSONResponse({'ok': False, 'reason': 'Invalid analysis section end time.'}, status_code=400)
     body = await request.body()
     if not body:
         return JSONResponse({'ok': False, 'reason': 'Empty upload.'}, status_code=400)
@@ -164,17 +175,18 @@ async def analyse_clip_endpoint(request: Request):
     ctype = (request.headers.get('content-type') or '').split(';')[0].strip().lower()
     if ctype and not (ctype.startswith('video/') or ctype == 'application/octet-stream'):
         return JSONResponse({'ok': False, 'reason': 'Not a video upload.'}, status_code=415)
-    key = clip_cache_key(body)
-    cached = CLIP_CACHE.get(key)
-    if cached is not None:
-        CLIP_CACHE.move_to_end(key)
-        # Mark the hit so the app can say the report was reused, not recomputed.
-        return JSONResponse({**cached, 'cached': True})
+    key = clip_cache_key(body, start_seconds, end_seconds, camera_end, hand, side)
+    if not nocache:
+        cached = CLIP_CACHE.get(key)
+        if cached is not None:
+            CLIP_CACHE.move_to_end(key)
+            # Mark the hit so the app can say the report was reused, not recomputed.
+            return JSONResponse({**cached, 'cached': True})
     tmp = tempfile.NamedTemporaryFile(suffix=CLIP_EXT.get(ctype, '.mp4'), delete=False)
     try:
         tmp.write(body)
         tmp.close()
-        result = await asyncio.to_thread(analyse_clip, tmp.name, detector, assist)
+        result = await asyncio.to_thread(analyse_clip, tmp.name, detector, assist, start_seconds, end_seconds, camera_end)
     except Exception as exc:  # noqa: BLE001 - always answer with JSON the app understands
         return JSONResponse({'ok': False, 'reason': f'Engine error: {exc}'}, status_code=500)
     finally:
@@ -182,11 +194,19 @@ async def analyse_clip_endpoint(request: Request):
             os.unlink(tmp.name)
         except OSError:
             pass
-    if isinstance(result, dict) and result.get('ok'):
-        CLIP_CACHE[key] = result
-        CLIP_CACHE.move_to_end(key)
-        while len(CLIP_CACHE) > CLIP_CACHE_MAX:
-            CLIP_CACHE.popitem(last=False)
+    if isinstance(result, dict):
+        result = {
+            **result,
+            'analysisWindow': {
+                'startSeconds': float(start_seconds),
+                'endSeconds': None if end_seconds is None else float(end_seconds),
+            },
+        }
+        if result.get('ok'):
+            CLIP_CACHE[key] = result
+            CLIP_CACHE.move_to_end(key)
+            while len(CLIP_CACHE) > CLIP_CACHE_MAX:
+                CLIP_CACHE.popitem(last=False)
     return result
 
 

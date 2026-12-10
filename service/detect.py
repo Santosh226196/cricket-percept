@@ -3,8 +3,9 @@ import numpy as np
 import cv2
 
 
-def candidates(prev, cur, nxt, thr=22):
+def candidates(prev, cur, nxt, thr=10):
     c = cur.astype(np.int16)
+    # Primary: 3-frame differencing (more robust against noise)
     m = ((np.abs(c - prev.astype(np.int16)) > thr) & (np.abs(c - nxt.astype(np.int16)) > thr)).astype(np.uint8)
     n, _, st, cen = cv2.connectedComponentsWithStats(m, connectivity=4)
     h, w = cur.shape
@@ -21,6 +22,23 @@ def candidates(prev, cur, nxt, thr=22):
         out.append({'u': float(cen[i][0]), 'v': float(cen[i][1]),
                     # short side of the box: motion blur only stretches the long side
                     'area': area, 'd': float(min(np.sqrt(4 * area / np.pi), min(bw, bh)))})
+    # Fallback: 2-frame differencing with stricter area/aspect checks when
+    # 3-frame finds nothing, so balls just starting to move are not missed.
+    if not out:
+        m2 = (np.abs(c - prev.astype(np.int16)) > thr).astype(np.uint8)
+        n2, _, st2, cen2 = cv2.connectedComponentsWithStats(m2, connectivity=4)
+        for i in range(1, n2):
+            bw, bh, area = int(st2[i][2]), int(st2[i][3]), int(st2[i][4])
+            if area < 3 or area > max_area:
+                continue
+            aspect = max(bw, bh) / max(1, min(bw, bh))
+            fill = area / float(bw * bh)
+            # Allow higher aspect for 2-frame (motion-blurred balls),
+            # but still reject person-sized blobs (area > 5% of frame).
+            if aspect > 20 or area > w * h * 0.005:
+                continue
+            out.append({'u': float(cen2[i][0]), 'v': float(cen2[i][1]),
+                        'area': area, 'd': float(min(np.sqrt(4 * area / np.pi), min(bw, bh)))})
     return out
 
 
@@ -33,7 +51,7 @@ BALL_COLOURS = {
 }
 
 
-def colour_candidates(prev, cur_bgr, cur, nxt, thr=18, kinds=('tennis', 'red')):
+def colour_candidates(prev, cur_bgr, cur, nxt, thr=10, kinds=('tennis', 'red', 'yellow', 'green')):
     """Ball-coloured pixels that also moved (3-frame difference). Leaves, signs
     and kit share the colour but stand still; gravel and leaves flicker but have
     the wrong colour. Motion streaks are allowed: a hit ball blurs."""

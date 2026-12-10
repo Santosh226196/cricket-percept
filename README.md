@@ -135,29 +135,35 @@ Wire it with a qualified person. Keep the machine's own emergency stop working. 
   - **Batting:** carry distance, exit speed, launch angle, hang time, shot direction on a field fan (straight, cover, point, mid-wicket, fine leg, …), and a **power score** (0–100) from exit speed (45%), carry (30%), launch window (15%) and contact/timing (10%) with a quality label and an automatic session log (best, average, fours/sixes).
   - Manual tap/drag fallback, flight trimming, lens calibration from the stumps, and right/left-hand switching for correct off/leg labels.
 - **3D cricket ground** (inspired by the game-ready street-pitch style of the Sketchfab reference): procedural hand-painted-style grass/pitch textures, mowing stripes, boundary rope + posts, 30-yard circle, sightscreen, live scoreboard, floodlights, perimeter fence, hoardings, bowler and batter figures (helmet, pads, gloves, animated bat). No external model is downloaded — the reference's NoAI licence is respected and the app stays fully offline.
+- **3D flight replay:** play, pause and scrub the ball along its video track; reconstructed paths are labelled as estimates. A single-camera clip cannot provide true 3D depth without calibration or additional views.
 - **Match centre** ("live matches" style): switch **Bowling / Batting** in the header. Record or drop **one ball at a time** — including dot balls — and every delivery is analysed and logged automatically. **Only a real delivery is accepted:** bowling needs a tracked ball travelling from release to the batter with a plausible bounce and duration; batting looks for the bat strike (a sudden forward rise, a sharp direction change or a speed gain after the bounce) and a measurable post-contact flight. A real ball the batter misses is logged as a **dot ball**, never a fake shot; idle clips, camera shake and a bat swing with no ball show "No valid delivery" instead of inventing batting speed/power. If the tracker splits a fast delivery and the shot into two tracks — or drops a few frames at the bounce — the fragments are stitched back together before ranking, and a delivery/shot pair is analysed and merged into one scorecard row. Bowling mode shows release speed, length (m/zone), line, **swing in cm** and swing kind (in/out/straight) with a 3D blue swing path and dashed straight reference. Batting mode fits launch from post-contact flight and shows shot region, carry, exit speed, power, fielding-zone fan, and a highlighted fielder most likely to collect the ball. Scoreboard with runs/wickets, overs, run rate, dot balls, 4s/6s, over-by-over summary, ball-by-ball table, and per-ball **analysis time in ms**. Runs are classified from carry, exit speed, launch and the gap to the nearest fielder (6/4/3/2/1/dot — not always 1 after contact), explained under a broadcast-style commentary line, and can be corrected with one click (0/1/2/3/4/6/W). Bowling pace is projected from the tracked flight to the batting crease, so short clips no longer read as 300 km/h. **One TV-style wagon wheel + fielding map** is the primary view (with 3D ground and a bowling bounce map as alternates). It has a clean batter card (runs, balls, SR, 4s+6s, control), mow stripes, boundary rope, 30-yard and 15-yard circles, vertical pitch, striker/keeper/bowler, a realistic eleven-player field chosen from Attacking/Balanced/Defensive/Spin presets, optional shot-zone guides, optional field/shots layers, animated shot lines coloured by run value, left-hand mirroring, clickable run chips as the legend and filter, and hover tooltips. The default view hides zone guides so the ground and your shots read first; extra layers are one tap away. Below it, a **Tactical analysis** panel gives local expected-runs (next 5 overs), wicket risk, batter projection, powerplay/death-over reads, batter weak/strong zones, bowling matchups and a field plan. The projection slots are shaped for LightGBM (runs), XGBoost (wicket risk) and a player-contribution model, but run on a deterministic local form model today so no trained artifacts are required. After **6 balls** the Match centre shows last-over analysis (runs, dots, avg swing cm, avg speed). On the 3D ground: ball movement is a red ground line; bowling shows blue swing path vs dashed straight line; batting shows red shot direction arrow to the highlighted fielder/zone, last-6-ball wagon spokes on the ground, and run lanes between creases for 1/2/3 runs. View presets: **Bowler (broadcast)** / **Batting** / **Top** / **Shot cam** — every preset sits behind the bowler so the striker's end stays at the **top** of the screen, exactly like the wagon wheel (off side on the left for a right-hander, mirrored for a left-hander). The shot cam follows the measured shot without flipping the pitch, and the default field uses realistic square, cover, mid-off/on, mid-wicket, fine-leg and third-man positions. All of these controls sit in a toolbar above the ground box, never on top of the field. Drag to orbit, scroll to zoom, **Zones** toggles sectors, **Fielders** shows named positions, **Place fielder** lets you tap to drop a marker. The match centre is mobile-responsive: segmented buttons share the full width and the scorecard/table stack cleanly.
-- Session logs persist in browser localStorage. Estimates come from ball size in the image: calibrate the lens and shoot 60 fps or better. Optional local YOLO11/YOLO26 weights can replace motion (see above). Not built yet: line/length in live tablet mode, ball-by-ball lip sync with a real broadcast feed.
+- Session logs persist in browser localStorage. Estimates come from ball size in the image: calibrate the lens and shoot 60 fps or better. The service uses a free local cricket-ball detector (see below). Not built yet: line/length in live tablet mode, ball-by-ball lip sync with a real broadcast feed.
 
-## Better ball model: YOLO11 / YOLO26 (optional, local)
-The app ships with a motion detector so it works with zero downloads. For tougher
-angles, a small custom cricket-ball model is much stronger than generic COCO
-"sports ball" weights. Point the service at your own weights — no cloud:
+## Free local cricket-ball model
+On first service start, the setup installs Ultralytics and downloads the
+MIT-licensed, cricket-trained YOLOv8 ball checkpoint (6.25 MB) to
+`service/models/cricket-ball-yolov8.pt`. It runs locally with no paid API or
+token, and the download is SHA-256 verified. Set `BALL_MODEL=/absolute/path/best.pt`
+to use other weights, or `BALL_MODEL=off` to disable the model; if download or
+inference fails, motion tracking remains available and `/health` reports why.
+`BALL_CONF` tunes confidence. `BALL_IMGSZ` defaults to 960 for more detail on small balls; set it to 640 on a slower CPU for faster analysis. `BALL_SAMPLE_FPS` defaults to 15 model inferences per second to keep CPU analysis responsive while retaining the original frame timestamps; increase it for denser tracks or lower it on slower machines.
 
-    BALL_MODEL=/absolute/path/best.pt   bash run-service.sh    # Ultralytics YOLO11/YOLO26
-    BALL_MODEL=/absolute/path/best.onnx bash run-service.sh    # exported ONNX
+**License note (YOLO):** This project can use **Ultralytics YOLO** for ball/person/pose detection. **Ultralytics YOLO is AGPL-3.0 licensed**. If you use/distribute/host this project with Ultralytics YOLO, ensure you comply with AGPL-3.0 obligations (including source-code availability requirements where applicable). The default cricket-ball checkpoint referenced above is noted as MIT-licensed by its source; verify third-party model/license terms before production/commercial use.
 
-Optional knobs: `BALL_CONF=0.25`, `BALL_IMGSZ=640`, `BALL_CLASSES=ball`.
-A single-class ball model trained on your camera angle is ideal (YOLO11n or
-YOLO26n size). `.pt` weights need `pip install ultralytics`; `.onnx` uses the
-already-installed OpenCV DNN runtime. If weights are missing or inference fails,
-the service automatically falls back to motion and reports why in `/health`.
-`/health` now shows `detector`, `model` and `modelError`.
+This checkpoint detects the ball only. Player/bat movement and contact still
+come from the separate player and motion analysis, and wicket detection only
+recognizes visible LED-stump lighting; it does not detect catches, LBW, run-outs,
+or wooden-stump wickets. Contact and wicket cues are estimates and require review.
+`/health` shows the active detector, model path and any model error.
 
 ## Python clip engine (more accurate shot direction and beehive)
 When `bash run-service.sh` is running, the app sends each recorded or chosen clip
-to `POST /analyse-clip` and the Python engine tracks every frame (the browser
-only samples). It uses `BALL_MODEL` when set, else the motion detector. If the
-service is not running, the app analyses in the browser as before. Choose under
+to `POST /analyse-clip` and the Python engine analyses a 20-second section (the
+browser also samples frames). For longer uploads, choose the section start time
+under the video and analyse that section to target a later delivery. YOLO uses
+`BALL_SAMPLE_FPS` to balance speed and track density. It uses the local cricket-ball model or `BALL_MODEL` when set,
+then falls back to motion if unavailable. If the service is not running, the app
+analyses in the browser as before. Choose under
 **Camera & ground settings → Engine** ("Python if running" or "Browser only").
 
 **Player and bat contact.** The engine first finds the people in the frames,

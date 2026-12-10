@@ -6,8 +6,8 @@ import { trackToWorld } from "../src/lib/pitch.js";
 import { analyseTracks } from "../src/lib/delivery.js";
 import { camForEnd, detectCameraEnd, resolveCameraEnd } from "../src/lib/cameraEnd.js";
 import { cleanIssues, cleanPixelTrack, contactTimeOf, flightCheck, mergeCheck } from "../src/lib/trackGuard.js";
-import { broadcastChecks, reanalyseBall, thinWorld } from "../src/lib/broadcast.js";
-import { analyseOnServer } from "../src/lib/serverEngine.js";
+import { broadcastChecks, clipKey, reanalyseBall, thinWorld } from "../src/lib/broadcast.js";
+import { analyseClipWithFallback, analyseOnServer, SERVER_ANALYSIS_TIMEOUT_MS } from "../src/lib/serverEngine.js";
 import { analyseClipTracks } from "../src/lib/clipAnalysis.js";
 
 const G = 9.81, R = BALL_D / 2, DT = 1 / 60;
@@ -135,6 +135,15 @@ test("clip pipeline: right end, clean track, cover drive reads off side", () => 
   assert.ok(out.worlds.length >= 1);
 });
 
+test("clip pipeline reads server alternatives returned as point arrays", () => {
+  const primary = Array.from({ length: 4 }, (_, i) => ({ t: 3 + i / 30, u: 100 + i, v: 200, d: 4 }));
+  const alternative = noisy(flight(45).map((p) => project(p, camForEnd("bowler", BASE))));
+  const out = analyseClipTracks({ pts: primary, alternatives: [alternative], width: 1280, height: 720 },
+    { cam: BASE, cameraEnd: "bowler", side: "batting", hand: "right" });
+  assert.equal(out.ok, true, out.reason);
+  assert.ok(out.ball.lengthZone);
+});
+
 test("clip pipeline refuses unknown video size, noise and a missing hand", () => {
   const marks = flight(45).map((p) => project(p, camForEnd("bowler", BASE)));
   assert.match(analyseClipTracks({ pts: marks, width: 0, height: 0 }).reason, /video size/);
@@ -206,6 +215,89 @@ test("engine client returns a reason for every failure", async () => {
     globalThis.fetch = async () => new Response(JSON.stringify({ ok: true, points: [1, 2, 3, 4].map((t) => ({ t, u: 1, v: 1, d: 5 })), width: 0, height: 0 }));
     assert.match((await analyseOnServer(blob)).error, /video size/);
     assert.match((await analyseOnServer(null)).error, /no video/);
+  } finally { globalThis.fetch = real; }
+});
+
+test("server analysis sends the selected clip-window start time", async () => {
+  const real = globalThis.fetch;
+  const blob = new Blob(["video"], { type: "video/mp4" });
+  let requestUrl = "";
+  try {
+    globalThis.fetch = async (url) => {
+      requestUrl = url;
+      return new Response(JSON.stringify({ ok: false, reason: "No track" }), { status: 200 });
+    };
+    await analyseOnServer(blob, { startSeconds: 12.5 });
+    assert.equal(requestUrl, "/analyse-clip?start_seconds=12.5");
+  } finally { globalThis.fetch = real; }
+});
+
+test("server analysis waits beyond the former 45-second cancellation", () => {
+  assert.equal(SERVER_ANALYSIS_TIMEOUT_MS, 90000);
+});
+
+test("different selected windows from one upload have distinct delivery keys", () => {
+  const file = { size: 1024 };
+  assert.notEqual(clipKey(file, 36, 0), clipKey(file, 36, 12.5));
+  assert.equal(clipKey(file, 36, 0), clipKey(file, 36, 0.01));
+});
+
+test("failed API analysis preserves warnings when browser fallback finds no track", async () => {
+  const real = globalThis.fetch;
+  const blob = new Blob(["video"], { type: "video/mp4" });
+  const warnings = [
+    { id: "server-model", level: "warn", label: "Ball model not used", detail: "motion fallback" },
+    { id: "server-camera-moving", level: "error", label: "TV camera zoomed or panned", detail: "Pan 26% of the frame." },
+  ];
+  try {
+    globalThis.fetch = async () => new Response(JSON.stringify({
+      ok: false, reason: "No ball track found in the clip.", warnings,
+    }), { status: 200 });
+    const result = await analyseClipWithFallback(blob, async () => null);
+    assert.equal(result.error, "No ball track found in the clip.");
+    assert.deepEqual(result.warnings, warnings);
+    assert.deepEqual(result.serverWarnings, warnings);
+  } finally { globalThis.fetch = real; }
+});
+
+test("automatic clip analysis posts directly to the API and falls back on failure", async () => {
+  const real = globalThis.fetch;
+  const blob = new Blob(["video"], { type: "video/mp4" });
+  const requests = [];
+  const browserTrack = { pts: [{ t: 0, u: 10, v: 20, d: 4 }], width: 640, height: 480 };
+  try {
+    globalThis.fetch = async (url, options) => {
+      requests.push({ url, options });
+      return new Response(JSON.stringify({ ok: false, reason: "No ball track found." }), { status: 503 });
+    };
+    const result = await analyseClipWithFallback(blob, async () => browserTrack);
+    assert.deepEqual(requests.map((request) => request.url), ["/analyse-clip"]);
+    assert.equal(requests[0].options.method, "POST");
+    assert.equal(requests[0].options.body, blob);
+    assert.equal(result.engine, "browser");
+    assert.equal(result.serverError, "No ball track found.");
+    assert.deepEqual(result.pts, browserTrack.pts);
+  } finally { globalThis.fetch = real; }
+});
+
+test("successful but unusable server track is supplemented by browser detections", async () => {
+  const real = globalThis.fetch;
+  const blob = new Blob(["video"], { type: "video/mp4" });
+  const serverPoints = Array.from({ length: 10 }, (_, i) => ({ t: 3 + i / 30, u: 400 + i, v: 600 + i * 10, d: 24 }));
+  const browserPoints = Array.from({ length: 24 }, (_, i) => ({ t: 2 + i / 30, u: 200 + i * 3, v: 400 + i * 5, d: 8 }));
+  let scanned = false;
+  try {
+    globalThis.fetch = async () => new Response(JSON.stringify({
+      ok: true, detector: "yolo", points: serverPoints, alternatives: [], width: 720, height: 1280,
+    }), { status: 200 });
+    const result = await analyseClipWithFallback(blob, async () => {
+      scanned = true;
+      return { pts: browserPoints, alternatives: [], width: 720, height: 1280 };
+    }, { shouldSupplement: (server) => server.pts.length < 20 });
+    assert.equal(scanned, true);
+    assert.deepEqual(result.pts, serverPoints);
+    assert.deepEqual(result.alternatives.map((track) => track.pts), [browserPoints]);
+    assert.equal(result.engine, "python-yolo+browser");
   } finally { globalThis.fetch = real; }
 });
 

@@ -1,6 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import QrCode from "./QrCode";
-import "./RemoteDock.css";
 
 const isLoopback = () => ["localhost", "127.0.0.1", "::1"].includes(location.hostname);
 

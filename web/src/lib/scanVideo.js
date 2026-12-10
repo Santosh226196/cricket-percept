@@ -58,6 +58,7 @@ export function scanVideo(video, {
   fps = 30,
   width = 360,
   maxSeconds = 8,
+  startSeconds = 0,
   maxFrames = 300,
   timeoutMs = 16000,
   rate = 4,
@@ -78,10 +79,13 @@ export function scanVideo(video, {
   const oldRate = video.playbackRate;
   const duration = Number.isFinite(video.duration) && video.duration > 0 ? video.duration : null;
   const seekEnd = seekLimit(video);
-  const endT = Math.min(duration ?? seekEnd ?? maxSeconds, maxSeconds);
+  const mediaEnd = duration ?? seekEnd;
+  const maxStart = mediaEnd ? Math.max(0, mediaEnd - Math.min(maxSeconds, mediaEnd)) : Infinity;
+  const startT = Math.max(0, Math.min(Number.isFinite(startSeconds) ? startSeconds : 0, maxStart));
+  const endT = Math.min(mediaEnd ?? (startT + maxSeconds), startT + maxSeconds);
   // A finite duration (an uploaded file) or a real seekable range means we can
   // use the deterministic grid. A live MediaRecorder blob may report Infinity.
-  const canSeek = Boolean((duration ?? seekEnd) && endT > 0 && Number.isFinite(endT));
+  const canSeek = Boolean((duration ?? seekEnd) && endT > startT && Number.isFinite(endT));
   const sampleFps = Math.max(1, fps);
 
   if (!(video.videoWidth > 0 && video.videoHeight > 0)) {
@@ -153,7 +157,7 @@ export function scanVideo(video, {
       for (let k = k0; k < k1; k++) {
         if (stopped || done) return false;
         // Midpoint of each step: the time we store is the time we asked for.
-        const t = Math.min((k + 0.5) * step, Math.max(0, endT - 1e-3));
+        const t = Math.min(Math.max(t0, (k + 0.5) * step), Math.max(t0, endT - 1e-3));
         try {
           await seekTo(video, t);
         } catch (e) {
@@ -177,7 +181,7 @@ export function scanVideo(video, {
      */
     const COARSE_FPS = 10;
     const findWindow = async () => {
-      if (!(await seekRange(0, endT, COARSE_FPS, 0, 0.3))) return null;
+      if (!(await seekRange(startT, endT, COARSE_FPS, 0, 0.3))) return null;
       cands.push([]);
       // Frames are 3–6x further apart than at full rate: allow longer jumps
       // and shorter tracks; this only has to find the time, not measure it.
@@ -187,13 +191,13 @@ export function scanVideo(video, {
       const ts = top.flatMap((tr) => tr.pts.map((p) => p.t));
       let a = Math.min(...ts) - 0.6, b = Math.max(...ts) + 1.0;   // pad: release before, shot after
       if (b - a > 7) { const best = top[0].pts.map((p) => p.t); a = Math.min(...best) - 0.6; b = Math.max(...best) + 1.0; }
-      a = Math.max(0, a); b = Math.min(endT, b);
-      return b - a < endT * 0.7 ? [a, b] : null;                  // no real saving: read it all
+      a = Math.max(startT, a); b = Math.min(endT, b);
+      return b - a < (endT - startT) * 0.7 ? [a, b] : null;        // no real saving: read it all
     };
 
     /* ── deterministic path: fixed time grid, exact seeks ── */
     const seekScan = async () => {
-      const useCoarse = coarse && sampleFps >= 20 && endT > 3;
+      const useCoarse = coarse && sampleFps >= 20 && endT - startT > 3;
       const window = useCoarse ? await findWindow() : null;
       if (stopped || done) return;
       if (window) {
@@ -202,7 +206,7 @@ export function scanVideo(video, {
         if (r) { settle({ ...r, window: { start: window[0], end: window[1] } }, null); return; }
         // The quick pass pointed at the wrong place: read the whole clip.
       }
-      if (!(await seekRange(0, endT, sampleFps, window ? 0.5 : 0, 0.95))) return;
+      if (!(await seekRange(startT, endT, sampleFps, window ? 0.5 : 0, 0.95))) return;
       finishOk();
     };
 
@@ -212,6 +216,7 @@ export function scanVideo(video, {
       video.addEventListener("ended", onEnded, { once: true });
       signal?.addEventListener("abort", () => video.removeEventListener("ended", onEnded), { once: true });
       try {
+        if (startT > 0) await seekTo(video, startT);
         video.playbackRate = rate;
         await video.play();
       } catch {
@@ -222,7 +227,7 @@ export function scanVideo(video, {
         if (stopped || done) return;
         const t = meta?.mediaTime ?? video.currentTime;
         if (t - lastT >= 0.8 / sampleFps) { capture(t); lastT = t; }
-        if (frames % 4 === 0) onProgress?.(Math.min(.95, t / Math.max(.001, endT)));
+        if (frames % 4 === 0) onProgress?.(Math.min(.95, (t - startT) / Math.max(.001, endT - startT)));
         if (t >= endT || frames >= maxFrames || video.ended) { finishOk(); return; }
         if (frames % 8 === 0 && earlyExit && readyToFinish(t)) { finishOk(); return; }
         video.requestVideoFrameCallback(cb);
@@ -238,7 +243,7 @@ export function scanVideo(video, {
       if (!best || best.pts.length < 20 || best.coverage < .65) return false;
       const last = best.pts[best.pts.length - 1];
       const offFrame = last.u < w * .06 || last.u > w * .94 || last.v < h * .04 || last.v > h * .96;
-      return offFrame && t >= 1.2;
+      return offFrame && t - startT >= 1.2;
     };
 
     if (canSeek) {

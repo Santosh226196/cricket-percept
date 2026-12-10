@@ -7,6 +7,7 @@ import { analyseTracks } from "./delivery.js";
 import { camForEnd, detectCameraEnd, resolveCameraEnd } from "./cameraEnd.js";
 import { cleanPixelTrack, contactTimeOf, stitchTracks } from "./trackGuard.js";
 import { batterMotion } from "./batterMotion.js";
+import { applyPlausibilityGate } from "./plausibility.js";
 
 // Bat contact happens at the striker (z ≈ 0–3 m). A shot that starts on the
 // bowler's half means the clip was reconstructed from the wrong camera end.
@@ -163,11 +164,21 @@ export function analyseClipTracks(res, {
   }
   if (hand !== "right" && hand !== "left") return { ok: false, reason: "Choose RH or LH batter before analysing." };
   // Clean every track first: drop invalid, repeated and one-frame-jump positions.
-  const main = cleanPixelTrack(res.pts, { width: w, height: h });
-  if (main.pts.length < 4) {
-    return { ok: false, reason: "The ball track was mostly noise. Film with the ball clearly visible against the background." };
+  const rawPts = res?.pts;
+  if (!Array.isArray(rawPts)) {
+    return { ok: false, reason: `Invalid track input: expected res.pts array, got ${rawPts === null ? 'null' : typeof rawPts}.` };
   }
-  const alts = (res.alternatives || []).map((a) => cleanPixelTrack(a?.pts, { width: w, height: h }).pts).filter((p) => p.length >= 4);
+  if (rawPts.length < 4) {
+    return { ok: false, reason: `Not enough ball positions to analyse (${rawPts.length} point${rawPts.length === 1 ? '' : 's'} provided; need at least 4).` };
+  }
+  const main = cleanPixelTrack(rawPts, { width: w, height: h });
+  if (main.pts.length < 4) {
+    const r = main.report || {};
+    const detail = `kept ${r.kept ?? 0}/${r.input ?? rawPts.length} (invalid ${r.invalid ?? 0}, duplicates ${r.duplicates ?? 0}, spikes ${r.spikes ?? 0}, static ${r.staticDrops ?? 0})`;
+    return { ok: false, reason: `Ball track unusable after cleaning: ${detail}.` };
+  }
+  const alts = (res.alternatives || []).map((a) => cleanPixelTrack(Array.isArray(a) ? a : a?.pts, { width: w, height: h }).pts)
+    .filter((p) => p.length >= 4);
   // Join the pieces of one ball path first (bounce blur, bat hiding the ball,
   // a dropped frame): one continuous path is what the analysis reads best.
   const stitched = stitchTracks([main.pts, ...alts], { width: w, height: h });
@@ -225,26 +236,29 @@ export function analyseClipTracks(res, {
   }
   let camera = { end: endInfo.end, source: endInfo.source, overridden: endInfo.overridden, confidence: detected.confidence };
 
+  const endWarning = [];
   // Physical cross-check: the delivery must travel toward the batter. If it runs
   // the other way, try the other end; switch only when that flight is valid.
   if (run.result.ok && headingWrong(run.result.ball)) {
     const other = endInfo.end === "batter" ? "bowler" : "batter";
     const alt = runEnd(other, tracks, camC, pitchLen, analysis, calib);
-    // Switch only to a proper delivery (bounce and length found) that heads to the
-    // batter: part of a shot misread as a delivery must never flip the end.
-    if (alt.result.ok && !headingWrong(alt.result.ball) && alt.result.ball.flight?.ok && Number.isFinite(alt.result.ball.lengthM)) {
+    const canSwitch = alt.result.ok && !headingWrong(alt.result.ball) && alt.result.ball.flight?.ok && Number.isFinite(alt.result.ball.lengthM);
+    if (canSwitch && cameraEnd === "auto") {
       run = alt;
-      camera = { end: other, source: "flight", overridden: cameraEnd !== "auto" && cameraEnd !== other, confidence: detected.confidence };
+      camera = { end: other, source: "flight", overridden: false, confidence: detected.confidence };
+    } else if (canSwitch) {
+      endWarning.push({ id: "camera-end-mismatch", level: "warn", label: "Camera end may be wrong", detail: "Ball direction suggests the opposite camera end. Result kept using your selected camera setting." });
     }
   } else if (!run.result.ok && endInfo.source !== "clip") {
     // Nothing found from an assumed end: the other end may be the real one.
     const other = endInfo.end === "batter" ? "bowler" : "batter";
     const alt = runEnd(other, tracks, camC, pitchLen, analysis, calib);
-    // Nothing was found from the assumed end; accept the other end only when its
-    // delivery (≥5 positions before contact) heads to the batter with no errors.
-    if (alt.result.ok && alt.result.ball.flight?.ok && !headingWrong(alt.result.ball)) {
+    const canSwitch = alt.result.ok && alt.result.ball.flight?.ok && !headingWrong(alt.result.ball);
+    if (canSwitch && cameraEnd === "auto") {
       run = alt;
-      camera = { end: other, source: "flight", overridden: cameraEnd !== "auto" && cameraEnd !== other, confidence: detected.confidence };
+      camera = { end: other, source: "flight", overridden: false, confidence: detected.confidence };
+    } else if (canSwitch) {
+      endWarning.push({ id: "camera-end-mismatch", level: "warn", label: "Camera end may be wrong", detail: "Tracking fits better from the opposite camera end. Result kept using your selected camera setting." });
     }
   }
 
@@ -255,12 +269,33 @@ export function analyseClipTracks(res, {
   if (run.result.ok && contactAtWrongEnd(run.result.ball, pitchLen)) {
     const other = camera.end === "batter" ? "bowler" : "batter";
     const alt = runEnd(other, tracks, camC, pitchLen, analysis, calib);
-    if (alt.result.ok && alt.result.ball.contact && !contactAtWrongEnd(alt.result.ball, pitchLen) && !headingWrong(alt.result.ball)) {
+    const canSwitch = alt.result.ok && alt.result.ball.contact && !contactAtWrongEnd(alt.result.ball, pitchLen) && !headingWrong(alt.result.ball);
+    if (canSwitch && cameraEnd === "auto") {
       run = alt;
-      camera = { end: other, source: "contact", overridden: cameraEnd !== "auto" && cameraEnd !== other, confidence: detected.confidence };
+      camera = { end: other, source: "contact", overridden: false, confidence: detected.confidence };
+    } else if (canSwitch) {
+      endWarning.push({ id: "camera-end-mismatch", level: "warn", label: "Camera end may be wrong", detail: "Contact location suggests the opposite camera end. Result kept using your selected camera setting." });
     }
   }
 
+  if (!run.result.ok) {
+    // Batting shot-only windows (camera behind batter, selected around contact):
+    // accept a clear post-contact shot even when delivery was not visible.
+    if (side === "batting") {
+      const battingRuns = [];
+      for (const end of [endInfo.end, endInfo.end === "batter" ? "bowler" : "batter"]) {
+        const camTry = (calib && calibrateFromBatter(calib.players, camForEnd(end, camC, pitchLen), calib.height)) || camForEnd(end, camC, pitchLen);
+        const worldsTry = tracks.map((pts) => trackToWorld(pts, camTry)).filter((wl) => wl.length >= 4);
+        const r = analyseTracks(worldsTry, { ...analysis, side: "batting", pitchLen });
+        if (r.ok && r.ball?.contact) battingRuns.push({ end, worlds: worldsTry, cam: camTry, result: r });
+      }
+      battingRuns.sort((a, b) => (b.result.ball?.path?.length || 0) - (a.result.ball?.path?.length || 0));
+      if (battingRuns[0]) {
+        run = battingRuns[0];
+        endInfo = { ...endInfo, end: run.end, source: endInfo.source || "batting-shot" };
+      }
+    }
+  }
   if (!run.result.ok) {
     return {
       ok: false,
@@ -277,17 +312,20 @@ export function analyseClipTracks(res, {
     sampleFps: sampleFps ? Math.round(sampleFps) : null,
     contactT: contactTimeOf(run.result.ball).t,
     trackClean: main.report,
-    fallbacks: [],
+    fallbacks: [...(endWarning || [])],
   };
   // Footwork and bat swing (Python engine only: it reports the batter's box
   // and the bat's position per frame), placed in the ball's own world.
   if (res.players && (res.players.batterTrack?.length || res.players.swing?.length)) {
     try {
+      // For footwork use real ball contact time when available; fall back to swingT
+      // (player motion peak) only to locate the impact window. Never invent contact.
+      const moveContactT = Number.isFinite(ball.contactT) ? ball.contactT
+        : (Number.isFinite(res.players.contact?.t) ? res.players.contact.t
+        : (Number.isFinite(res.players.swingT) ? res.players.swingT : null));
       const move = batterMotion(res.players, {
         cam: run.cam || camForEnd(camera.end, camC, pitchLen), pixelPts: tracks.flat(), hand, pitchLen,
-        // The engine centres the swing on the batter's own peak movement when the
-        // ball track starts after the hit; that time is closer to contact.
-        contactT: res.players.swingCentre === "motion" && Number.isFinite(res.players.swingT) ? res.players.swingT : ball.contactT,
+        contactT: moveContactT,
       });
       if (move) ball.batterMove = move;
     } catch { /* footwork is extra: never lose the ball over it */ }
@@ -297,5 +335,15 @@ export function analyseClipTracks(res, {
   if (pl?.detector === "yolo" || pl?.detector === "hog") {
     try { graftDelivery(ball, run.worlds, calib?.hitT, { ...analysis, pitchLen }); } catch { /* delivery is extra */ }
   }
-  return { ok: true, ball, worlds: run.worlds };
+  // Canonical plausibility gate: speed/carry/power unavailable when no pre-contact/size-depth artifact.
+  // Compute preContactCount explicitly from track when contact time is known.
+  // Unknown preContactCount means "not proven", not "absent" (plausibility gate respects this).
+  const contactTForCount = Number.isFinite(ball.contactT) ? ball.contactT : (Number.isFinite(pl?.contact?.t) ? pl.contact.t : (Number.isFinite(pl?.swingT) ? pl.swingT : null));
+  if (ball.preContactCount == null && Number.isFinite(contactTForCount)) {
+    const pts = Array.isArray(ball.path) ? ball.path : [];
+    ball.preContactCount = pts.filter((p) => Number.isFinite(p?.t) && p.t < contactTForCount - 0.02).length;
+    ball.contactT = ball.contactT ?? contactTForCount;
+  }
+  const gatedBall = applyPlausibilityGate(ball, { pitchLen, warnings: [...(ball.fallbacks || []), ...(res.warnings || [])] });
+  return { ok: true, ball: gatedBall, worlds: run.worlds };
 }

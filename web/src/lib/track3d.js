@@ -18,6 +18,33 @@ export function thin(points = [], max = 36) {
   return out.map((p) => ({ t: r(p.t ?? 0, 3), x: r(p.x), y: r(p.y), z: r(p.z) }));
 }
 
+/** Position on a stored flight at normalized progress 0–1. */
+export function flightPointAt(points = [], progress = 0) {
+  const pts = (Array.isArray(points) ? points : [])
+    .filter(ok)
+    .map((p, i) => ({ ...p, t: Number.isFinite(p.t) ? p.t : i }))
+    .sort((a, b) => a.t - b.t);
+  if (!pts.length) return null;
+  if (pts.length === 1) return { ...pts[0] };
+  const f = Math.max(0, Math.min(1, Number.isFinite(progress) ? progress : 0));
+  const start = pts[0].t, end = pts[pts.length - 1].t;
+  const time = end > start ? start + (end - start) * f : null;
+  const position = (pts.length - 1) * f;
+  const at = time == null ? position : pts.findIndex((p) => p.t >= time);
+  const right = time == null
+    ? Math.max(1, Math.min(pts.length - 1, Math.ceil(position)))
+    : Math.max(1, Math.min(pts.length - 1, at < 0 ? pts.length - 1 : at));
+  const left = pts[right - 1], next = pts[right];
+  const span = time == null ? 1 : next.t - left.t;
+  const blend = time == null ? at - (right - 1) : span > 0 ? (time - left.t) / span : 0;
+  return {
+    t: time ?? left.t + (next.t - left.t) * blend,
+    x: left.x + (next.x - left.x) * blend,
+    y: left.y + (next.y - left.y) * blend,
+    z: left.z + (next.z - left.z) * blend,
+  };
+}
+
 /** Compact, storable flight for one analysed ball (null if nothing was tracked). */
 export function compactTrack(ball) {
   if (!ball) return null;

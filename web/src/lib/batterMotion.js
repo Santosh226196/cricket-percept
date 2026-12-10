@@ -71,9 +71,16 @@ export function batterMotion(players, { cam, pixelPts = [], contactT = null, han
   // Footwork: the feet (bottom-centre of the box) on the ground, depth scaled
   // by the box height against the reference frame. Limited to ±35% so a raised
   // bat or a crouch cannot throw the batter metres away.
-  let path = track.map((b) => {
+  const heightsPx = track.map((b) => b.box[3] - b.box[1]).filter((h) => h > 0);
+  const medH = median(heightsPx) || refH || 0;
+  const stableTrack = track.filter((b) => {
     const h = b.box[3] - b.box[1];
-    const k = refH > 0 && !motionBox ? Math.max(0.75, Math.min(1.35, refH / h)) : 1;
+    if (!(h > 0) || !(medH > 0)) return true;
+    return h >= medH * 0.72 && h <= medH * 1.45; // drop partial/noisy boxes (bat-only/torso jumps)
+  });
+  let path = stableTrack.map((b) => {
+    const h = b.box[3] - b.box[1];
+    const k = medH > 0 && !motionBox ? Math.max(0.75, Math.min(1.35, medH / h)) : 1;
     const p = world((b.box[0] + b.box[2]) / 2, b.box[3], zcRef * k, b.t);
     return { t: b.t, x: p.x, z: p.z };
   }).filter(onPitch);
@@ -83,11 +90,33 @@ export function batterMotion(players, { cam, pixelPts = [], contactT = null, han
       return { t: p.t, x: median(w.map((q) => q.x)), z: median(w.map((q) => q.z)) };
     });
   }
+  // Use full selected-window track: baseline = median of early stable frames,
+  // contact = median of frames near contact/impact time. This avoids using a
+  // noisy first frame or a wrong early "motion peak" as the contact point.
+  const early = path.slice(0, Math.max(3, Math.floor(path.length * 0.25)));
+  const contactWin = path.filter((p) => Math.abs(p.t - centreT) <= 0.35);
+  const lateWin = contactWin.length >= 2 ? contactWin : path.slice(-Math.max(3, Math.floor(path.length * 0.2)));
+  const medPoint = (arr) => arr.length ? { t: median(arr.map((p) => p.t)), x: median(arr.map((p) => p.x)), z: median(arr.map((p) => p.z)) } : null;
   const before = path.filter((p) => p.t <= centreT + 0.02);
-  const start = before[0] || path[0] || null;
-  const atContact = path.length ? nearest(path, centreT) : null;
+  const start = medPoint(early) || before[0] || path[0] || null;
+  const atContact = medPoint(lateWin) || (path.length ? nearest(path, centreT) : null);
   const forwardM = start && atContact ? atContact.z - start.z : null;
   const acrossM = start && atContact ? relX(atContact.x - start.x, hand) : null;
+  // Footwork reliability gate: unstable/partial boxes (bat swing inflates box) make
+  // footwork direction unreliable. Prefer "unknown" over a wrong label.
+  const boxWs = stableTrack.map((b) => b.box[2] - b.box[0]);
+  const boxHs = stableTrack.map((b) => b.box[3] - b.box[1]);
+  const medW = median(boxWs) || 0;
+  const medH2 = median(boxHs) || 0;
+  const wVar = medW > 0 ? (Math.max(...boxWs) - Math.min(...boxWs)) / medW : 1;
+  const hVar = medH2 > 0 ? (Math.max(...boxHs) - Math.min(...boxHs)) / medH2 : 1;
+  const enough = stableTrack.length >= 8 && early.length >= 3 && lateWin.length >= 2;
+  const disp = Math.hypot(forwardM || 0, acrossM || 0);
+  const edgeClipped = stableTrack.some((b) => b.box[0] <= 4 || b.box[1] <= 4 || b.box[2] >= 716 || b.box[3] >= 1276);
+  const largeClose = medH2 > 300 || (medW > 120 && medH2 > 200);
+  const backCameraCloseBatter = edgeClipped || largeClose;
+  const footworkReliable = enough && !motionBox && wVar < 0.45 && hVar < 0.35 && !backCameraCloseBatter && (disp >= 0.18 || stableTrack.length >= 12);
+  const footworkLabelSafe = footworkReliable ? footworkLabel(forwardM, acrossM) : null;
 
   // Bat swing at the batter's depth.
   const raw = (players?.swing || [])
@@ -153,7 +182,9 @@ export function batterMotion(players, { cam, pixelPts = [], contactT = null, han
     atContact: atContact ? pt(atContact) : null,
     forwardM: r2(forwardM),
     acrossM: r2(acrossM),
-    footwork: footworkLabel(forwardM, acrossM),
+    footwork: footworkLabelSafe,
+    footworkReliable,
+    footworkReason: footworkReliable ? null : (motionBox ? 'motion-only batter box' : !enough ? 'insufficient stable batter track' : wVar >= 0.9 ? 'batter box size unstable' : 'movement too small to classify'),
     swing: swing.slice(-30).map((p) => ({ t: r2(p.t), x: r2(p.x), y: r2(p.y), z: r2(p.z) })),
     batKmh: Number.isFinite(batMs) && batMs > 3 ? Math.round(batMs * 3.6) : null,
     swingDir,

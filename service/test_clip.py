@@ -1,7 +1,10 @@
 import os
 import unittest
+from unittest.mock import patch
 
-from clip import analyse_clip, read_clip
+import numpy as np
+
+from clip import _blob_pass, _sampled_model_frames, analyse_clip, read_clip
 from yolo import _candidate
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -15,6 +18,32 @@ class ClipEngineTest(unittest.TestCase):
         self.assertGreater(len(clip['grays']), 20)
         self.assertEqual(clip['grays'][0].shape[1], 640)
         self.assertTrue(all(b > a for a, b in zip(clip['times'], clip['times'][1:])))
+
+    def test_reads_only_the_requested_time_window(self):
+        clip = read_clip(SAMPLE, start_seconds=0.25, max_seconds=0.5)
+        self.assertIsNotNone(clip)
+        self.assertGreaterEqual(clip['times'][0], 0.25)
+        self.assertLessEqual(clip['times'][-1], 0.75)
+
+    def test_ball_model_runs_at_a_bounded_rate_and_keeps_source_frame_indices(self):
+        class Detector:
+            def __init__(self):
+                self.calls = 0
+
+            def detect(self, frame):
+                self.calls += 1
+                return [{'u': float(frame[0, 0, 0]), 'v': 0.0, 'd': 2.0}]
+
+        detector = Detector()
+        colors = [np.full((2, 2, 3), i, dtype=np.uint8) for i in range(30)]
+        times = [i / 30 for i in range(30)]
+        frames, max_gap = _sampled_model_frames(colors, times, detector, target_fps=10)
+
+        self.assertEqual(detector.calls, 10)
+        self.assertEqual(len(frames), len(colors))
+        self.assertTrue(all(frames[i] for i in range(0, 30, 3)))
+        self.assertTrue(all(not frames[i] for i in range(30) if i % 3))
+        self.assertEqual(max_gap, 6)
 
     def test_returns_pixel_track_in_clip_pixels(self):
         res = analyse_clip(SAMPLE)
@@ -34,10 +63,6 @@ class ClipEngineTest(unittest.TestCase):
         self.assertEqual(streak['d'], 10.0)
 
 
-if __name__ == '__main__':
-    unittest.main()
-
-
 class WarningTests(unittest.TestCase):
     def test_assumptions_are_reported(self):
         from clip import _warnings, _player_warnings
@@ -47,3 +72,28 @@ class WarningTests(unittest.TestCase):
         self.assertEqual(_warnings({'width': 1280}, None), [])
         self.assertEqual(_player_warnings({'error': 'boom'})[0]['id'], 'server-players')
         self.assertEqual(_player_warnings(None), [])
+
+
+class BlobPassTests(unittest.TestCase):
+    def test_short_colour_track_does_not_hide_better_motion_track(self):
+        frames = [np.zeros((32, 32), dtype=np.uint8) for _ in range(8)]
+        colors = [np.zeros((32, 32, 3), dtype=np.uint8) for _ in frames]
+        times = [i / 30 for i in range(len(frames))]
+        colour_track = [{'t': times[1], 'u': 5, 'v': 5, 'd': 2}]
+        motion_track = [{'t': times[1], 'u': 8, 'v': 8, 'd': 4}]
+        ranked = [[(1.0, colour_track, 0)], [(2.0, motion_track, 0)]]
+
+        with patch('clip.colour_candidates', return_value=[]), \
+             patch('clip.candidates', return_value=[]), \
+             patch('clip.suppress_flicker', side_effect=lambda candidates, *args, **kwargs: candidates), \
+             patch('clip.scored_tracks', side_effect=ranked):
+            tracks, detector, _ = _blob_pass(
+                {'colors': colors}, frames, times, 32, [{'i0': 0, 'i1': len(frames)}],
+            )
+
+        self.assertEqual(detector, 'motion')
+        self.assertEqual(tracks[0][1], motion_track)
+
+
+if __name__ == '__main__':
+    unittest.main()

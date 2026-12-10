@@ -4,11 +4,17 @@ No cloud, no API key. Point ``BALL_MODEL`` at custom cricket-ball weights:
 
     BALL_MODEL=/path/to/best.pt       # Ultralytics YOLO11 / YOLO26
     BALL_MODEL=/path/to/best.onnx     # exported YOLO11 / YOLO26
+    BALL_IMGSZ=1280                   # 1280 for best detail; reduce to 640 on low-powered devices
 
 A custom single-class ball model is strongly preferred. A generic COCO model
 only knows "sports ball" and will miss a small, motion-blurred cricket ball.
 When no weights are configured (or the runtime cannot load them) the service
 quietly falls back to the existing motion detector.
+
+License note: Ultralytics YOLO is AGPL-3.0 licensed. If you use, distribute,
+or host this project with Ultralytics YOLO, you must comply with AGPL-3.0
+obligations (including source-code availability requirements where applicable).
+Third-party model/checkpoint licenses should be verified separately.
 """
 import os
 
@@ -19,8 +25,8 @@ import numpy as np
 class YoloBallDetector:
     def __init__(self, path=None, conf=None, imgsz=None, classes=None):
         self.path = (path if path is not None else os.getenv('BALL_MODEL', '')).strip()
-        self.conf = float(os.getenv('BALL_CONF', '0.25')) if conf is None else float(conf)
-        self.imgsz = int(os.getenv('BALL_IMGSZ', '640')) if imgsz is None else int(imgsz)
+        self.conf = float(os.getenv('BALL_CONF', '0.20')) if conf is None else float(conf)
+        self.imgsz = int(os.getenv('BALL_IMGSZ', '960')) if imgsz is None else int(imgsz)
         names = os.getenv('BALL_CLASSES', 'ball,sports ball')
         self.classes = {c.strip().lower() for c in names.split(',') if c.strip()} if classes is None else set(classes)
         self.model = None
@@ -67,7 +73,15 @@ class YoloBallDetector:
         if self.classes and not hasattr(self, '_ids'):
             names = getattr(self.model, 'names', {}) or {}
             self._ids = [k for k, v in names.items() if str(v).lower() in self.classes] or None
-        results = self.model.predict(frame, conf=self.conf, imgsz=self.imgsz, verbose=False,
+        h, w = frame.shape[:2]
+        # Clip frames are scaled to 640 px wide before inference. For portrait
+        # video that can be much taller; forcing it into a 640 square shrinks
+        # the ball again. Keep the frame's detail and align both dimensions to
+        # the model stride (32), while respecting larger configured sizes.
+        long_side = max(self.imgsz, h, w)
+        scale = long_side / max(h, w)
+        inference_size = tuple(max(32, int(np.ceil(d * scale / 32)) * 32) for d in (h, w))
+        results = self.model.predict(frame, conf=self.conf, imgsz=inference_size, verbose=False,
                                      classes=getattr(self, '_ids', None))
         for res in results:
             names = getattr(res, 'names', {}) or {}
@@ -128,8 +142,18 @@ def _candidate(x1, y1, x2, y2, conf):
     }
 
 
+DEFAULT_BALL_MODEL = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'models', 'cricket-ball-yolov8.pt')
+
+
 def make_detector():
-    det = YoloBallDetector()
+    path = os.getenv('BALL_MODEL', '').strip()
+    if path.lower() == 'off':
+        return YoloBallDetector(path='')
+    if not path:
+        path = DEFAULT_BALL_MODEL if os.path.exists(DEFAULT_BALL_MODEL) else ''
+    det = YoloBallDetector(path=path)
+    if not path:
+        det.error = f'cricket ball model not found: {DEFAULT_BALL_MODEL}'
     return det
 
 

@@ -11,8 +11,8 @@
 // side and the other settings are applied *after* the pixel track, so changing
 // them still re-labels the ball without a second scan.
 
-const KEY_PREFIX = "cricket-clip-track:v1:";
-const INDEX_KEY = "cricket-clip-track:v1:index";
+const KEY_PREFIX = "cricket-clip-track:v2:";
+const INDEX_KEY = "cricket-clip-track:v2:index";
 const MAX_ENTRIES = 8;
 // Hashing a huge clip byte-by-byte on a phone is slow. Above this size we hash a
 // fixed sample (head, middle, tail + size): the *same* file always hashes to the

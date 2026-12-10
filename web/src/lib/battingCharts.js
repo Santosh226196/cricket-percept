@@ -27,13 +27,18 @@ export const SHOT_TYPES = [
 ];
 const TYPE = Object.fromEntries(SHOT_TYPES.map((t) => [t.key, t]));
 
+export function shotName(d) {
+  const t = classifyShot(d);
+  return t?.label || (d?.contact ? (d?.shot || "Shot") : "No shot");
+}
+
 /**
  * Shot type from what was measured: direction (hand-relative, + = off side),
  * launch angle, carry, exit speed, ball length and ball height at the hit.
  */
 export function classifyShot(d) {
   if (!isShot(d)) return null;
-  const a = d.angleDeg;
+  const a = Number(d.angleDeg);
   const bat = d.angles?.bat || {};
   const launch = fin(bat.launchDeg) ?? 0;
   const carry = fin(d.carry) ?? fin(d.shotDistance) ?? 0;
@@ -41,17 +46,72 @@ export function classifyShot(d) {
   const h = fin(bat.contactHeightM);
   const len = fin(d.lengthM);
   const short = (len != null && len >= 8) || (h != null && h >= 0.95);
+  const full = len != null && len < 4;
+  const good = len != null && len >= 4 && len < 8;
+  const low = h != null && h < 0.45;
+  const high = h != null && h > 0.95;
   const back = /back/i.test(bat.foot || d.batterMove?.footwork || "");
+  const front = /front/i.test(bat.foot || d.batterMove?.footwork || "");
+  const behind = Math.abs(a) > 100;
+  const off = a > 0;
+  const leg = a < 0;
 
-  if (carry < 12 && exit < 50 && launch < 20) return TYPE.defensive;
-  if (Math.abs(a) > 100) return a > 0 ? TYPE.cut : TYPE.glance;           // behind square
-  if (launch >= 25 && carry >= 30 && !(short && a < -40)) return TYPE.lofted;
-  if (short && a <= -35) return TYPE.pull;
-  if ((short || back) && a >= 50) return TYPE.cut;
-  if (Math.abs(a) <= 15) return TYPE.straight;
-  if (a > 15) return a >= 80 ? TYPE.cut : TYPE.cover;
-  if (a < -75 && h != null && h < 0.5) return TYPE.glance;                  // sweep / paddle
-  return a < -75 && short ? TYPE.pull : TYPE.flick;
+  // Defensive / leave-like soft contact
+  if (carry < 12 && exit < 55 && launch < 18) return TYPE.defensive;
+
+  // Behind square / fine / third region
+  if (behind) {
+    if (launch >= 18 && carry >= 20) return off ? TYPE.cut : TYPE.glance; // upper/late style behind square
+    return off ? TYPE.cut : TYPE.glance;
+  }
+
+  // Short ball responses
+  if (short && leg && a <= -35) {
+    if (launch >= 20 && carry >= 25) return TYPE.pull; // hook/pull loft tendency captured as pull/lofted below
+    return TYPE.pull;
+  }
+  if (short && off && a >= 45) {
+    if (launch >= 18) return TYPE.lofted;
+    return TYPE.cut;
+  }
+
+  // Sweep/glance family on leg side
+  if (leg && a <= -70) {
+    if (low || (full && !high)) return TYPE.glance; // sweep/fine glance bucket
+    return TYPE.flick;
+  }
+
+  // Lofted shots (front-foot lofted drives / slog-ish loft)
+  if (launch >= 24 && carry >= 28) {
+    if (Math.abs(a) <= 20) return TYPE.lofted;
+    if (off && a < 70) return TYPE.lofted;
+    if (leg && a > -70) return TYPE.lofted;
+  }
+
+  // Straight / on / off drives
+  if (Math.abs(a) <= 15) {
+    if (launch >= 12 && carry >= 20) return TYPE.lofted;
+    return TYPE.straight;
+  }
+
+  // Off-side front-foot drives/cuts
+  if (off) {
+    if (a >= 75) return TYPE.cut;
+    if (a >= 18 && a < 75) {
+      if (back && !high && carry < 35) return TYPE.cut; // back-foot punch/cut bucket
+      return TYPE.cover; // cover/extra-cover/off-drive bucket
+    }
+  }
+
+  // Leg-side flicks / on-drive
+  if (leg) {
+    if (Math.abs(a) <= 35 && (front || good || full)) return TYPE.flick; // on-drive/flick bucket
+    if (a <= -35 && a > -75) return TYPE.flick;
+  }
+
+  // Fallback by region
+  if (off) return a > 55 ? TYPE.cut : TYPE.cover;
+  return Math.abs(a) < 35 ? TYPE.flick : TYPE.glance;
 }
 
 /** Count of each shot type, fixed order, empty types dropped. */

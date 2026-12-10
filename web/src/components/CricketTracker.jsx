@@ -4,7 +4,6 @@ import { batterPower, bowlReport, findContact, shotReport, trackToWorld, validat
 import { scanVideo } from "../lib/scanVideo";
 import { PitchMap, ShotMap } from "./PitchMap";
 const Field3D = lazy(() => import("./Field3D"));
-import "./CricketTracker.css";
 
 const fmt = (n, d = 1) => (Number.isFinite(n) ? n.toFixed(d) : "–");
 

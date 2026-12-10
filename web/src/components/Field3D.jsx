@@ -4,7 +4,7 @@ import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
 import { PITCH_M, STUMP_W } from "../lib/cricketMath";
 import { HALF_PITCH_W } from "../lib/pitch";
 import { fielderForAngle } from "../lib/match";
-import "./Field3D.css";
+import { flightPointAt } from "../lib/track3d";
 
 /* Every view sits on the bowler's side of the pitch, so the striker's end is
    always at the TOP of the screen — the same way the broadcast wagon wheel is
@@ -129,7 +129,7 @@ function player({ batting, hand, batRef }) {
   const mat = (c) => new THREE.MeshStandardMaterial({ color: c, roughness: .8 });
   const box = (w, h, d, c, x, y, z) => {
     const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat(c));
-    m.position.set(x, y, z); g.add(m); return m;
+    m.position.set(x, y, z); m.castShadow = true; m.receiveShadow = true; g.add(m); return m;
   };
   box(.46, .72, .3, kit.shirt, 0, 1.15, 0);             // torso
   box(.42, .62, .34, kit.pants, -.14, .42, .02);        // pads
@@ -140,19 +140,26 @@ function player({ batting, hand, batRef }) {
   const side = batting ? (hand === "right" ? -1 : 1) : 1;
   const bat = new THREE.Mesh(new THREE.CylinderGeometry(.035, .048, .92, 8), mat("#a9743f"));
   bat.position.set(side * .48, .82, .3); bat.rotation.z = side * .45;
-  g.add(bat); if (batRef) batRef.current = bat;
+  bat.castShadow = true; g.add(bat); if (batRef) batRef.current = bat;
   const glove = new THREE.Mesh(new THREE.SphereGeometry(.09, 10, 8), mat(kit.glove));
-  glove.position.set(side * .36, 1.02, .16); g.add(glove);
+  glove.position.set(side * .36, 1.02, .16); glove.castShadow = true; g.add(glove);
+  const shadow = new THREE.Mesh(new THREE.CircleGeometry(.42, 18), new THREE.MeshBasicMaterial({ color: "#000", transparent: true, opacity: .16, depthWrite: false }));
+  shadow.rotation.x = -Math.PI / 2; shadow.position.set(0, .02, 0); g.add(shadow);
   return g;
 }
 
 /** 3D cricket ground in the style of a textured, game-ready street pitch. */
-export default function Field3D({ mode, report, points = [], ropeM = 65, hand = "right", power = null, score = null, runs = 0, deliveries = [], batterMove = null, hitHeight = null, hitBand = null }) {
+export default function Field3D({ mode, report, points = [], ropeM = 65, hand = "right", power = null, score = null, runs = 0, deliveries = [], batterMove = null, hitHeight = null, hitBand = null, pathSource = "3D path estimate" }) {
   const hit = Number.isFinite(hitHeight) ? { height: hitHeight, band: hitBand } : null;
   const mountRef = useRef(null);
   const controlsRef = useRef(null);
   const batRef = useRef(null);
   const groundRef = useRef(null);
+  const replayBallRef = useRef(null);
+  const replayShadowRef = useRef(null);
+  const replayProgressRef = useRef(0);
+  const [replayProgress, setReplayProgress] = useState(0);
+  const [replaying, setReplaying] = useState(false);
   // Batting balls open on the batter's view of the shot.
   const viewRef = useRef(mode === "batter" ? "shot" : "bowler");
   const [view, setView] = useState(viewRef.current);
@@ -162,6 +169,30 @@ export default function Field3D({ mode, report, points = [], ropeM = 65, hand = 
   const [custom, setCustom] = useState([]);
   const [fielderName, setFielderName] = useState("Fielder");
   viewRef.current = view;
+  replayProgressRef.current = replayProgress;
+
+  const flightPath = report?.path?.length ? report.path : points;
+  const replayPath = flightPath.filter((p) => Number.isFinite(p?.x) && Number.isFinite(p?.y) && Number.isFinite(p?.z));
+  const replayStart = Number.isFinite(replayPath[0]?.t) ? replayPath[0].t : 0;
+  const replayEnd = Number.isFinite(replayPath[replayPath.length - 1]?.t) ? replayPath[replayPath.length - 1].t : 0;
+  const replayDuration = replayPath.length > 1
+    ? Math.max(.6, replayEnd > replayStart ? replayEnd - replayStart : (replayPath.length - 1) / 30)
+    : 0;
+
+  useEffect(() => {
+    if (!replaying || replayDuration <= 0) return undefined;
+    const started = performance.now() - replayProgressRef.current * replayDuration * 1000;
+    let raf;
+    const step = (now) => {
+      const progress = Math.min(1, (now - started) / (replayDuration * 1000));
+      replayProgressRef.current = progress;
+      setReplayProgress(progress);
+      if (progress >= 1) setReplaying(false);
+      else raf = requestAnimationFrame(step);
+    };
+    raf = requestAnimationFrame(step);
+    return () => cancelAnimationFrame(raf);
+  }, [replaying, replayDuration]);
 
   const handSign = hand === "left" ? -1 : 1;
 
@@ -210,12 +241,16 @@ export default function Field3D({ mode, report, points = [], ropeM = 65, hand = 
     const pathX = (x) => -x;
 
     const scene = new THREE.Scene();
-    scene.background = new THREE.Color("#0a1620");
-    scene.fog = new THREE.Fog("#0a1620", ropeM * 1.05, ropeM * 2.8);
-    const camera = new THREE.PerspectiveCamera(50, 1, .1, 700);
-    const renderer = new THREE.WebGLRenderer({ antialias: true });
+    scene.background = new THREE.Color("#8db7d8");
+    scene.fog = new THREE.Fog("#8db7d8", ropeM * 1.2, ropeM * 3.4);
+    const camera = new THREE.PerspectiveCamera(45, 1, .1, 700);
+    const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: false });
     renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
     renderer.outputColorSpace = THREE.SRGBColorSpace;
+    renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    renderer.toneMappingExposure = 1.05;
+    renderer.shadowMap.enabled = true;
+    renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     mount.appendChild(renderer.domElement);
 
     const controls = new OrbitControls(camera, renderer.domElement);
@@ -228,26 +263,42 @@ export default function Field3D({ mode, report, points = [], ropeM = 65, hand = 
     camera.position.set(...preset.pos);
     controls.target.set(...preset.target); controls.update();
 
-    scene.add(new THREE.HemisphereLight("#e6f2e2", "#1a3324", 1.35));
-    const sun = new THREE.DirectionalLight("#fff3d6", 1.7);
-    sun.position.set(-28, 48, 18); scene.add(sun);
-    const solid = (color, extra = {}) => new THREE.MeshStandardMaterial({ color, roughness: .9, ...extra });
+    scene.add(new THREE.HemisphereLight("#f4fbff", "#2a4a2f", 0.95));
+    const sun = new THREE.DirectionalLight("#fff1cc", 1.55);
+    sun.position.set(-32, 58, 22);
+    sun.castShadow = true;
+    sun.shadow.mapSize.set(1024, 1024);
+    sun.shadow.camera.left = -90; sun.shadow.camera.right = 90;
+    sun.shadow.camera.top = 90; sun.shadow.camera.bottom = -90;
+    sun.shadow.camera.near = 1; sun.shadow.camera.far = 180;
+    scene.add(sun);
+    const fill = new THREE.DirectionalLight("#d7ecff", 0.45);
+    fill.position.set(35, 25, -10); scene.add(fill);
+    const solid = (color, extra = {}) => new THREE.MeshStandardMaterial({ color, roughness: .82, metalness: .05, ...extra });
 
     /* ground + painted markings */
     const grass = grassTexture(); textures.push(grass);
     const ground = new THREE.Mesh(new THREE.CircleGeometry(ropeM + 12, 128),
       new THREE.MeshStandardMaterial({ map: grass, roughness: 1 }));
-    ground.rotation.x = -Math.PI / 2; ground.position.y = -.04; scene.add(ground);
+    ground.rotation.x = -Math.PI / 2; ground.position.y = -.04; ground.receiveShadow = true; scene.add(ground);
     groundRef.current = ground;
 
-    const line = (radius, color, y = .02, opacity = 1) => {
-      const m = new THREE.Mesh(new THREE.TorusGeometry(radius, .035, 4, 160),
+    // Soft horizon/sky dome for depth.
+    const sky = new THREE.Mesh(
+      new THREE.SphereGeometry(ropeM * 2.6, 32, 16),
+      new THREE.MeshBasicMaterial({ color: "#b9d8ef", side: THREE.BackSide, fog: false })
+    );
+    sky.position.set(0, -8, PITCH_M / 2);
+    scene.add(sky);
+
+    const line = (radius, color, y = .02, opacity = 1, width = .035) => {
+      const m = new THREE.Mesh(new THREE.TorusGeometry(radius, width, 4, 160),
         new THREE.MeshBasicMaterial({ color, transparent: opacity < 1, opacity }));
       m.rotation.x = -Math.PI / 2; m.position.set(0, y, PITCH_M / 2); scene.add(m);
     };
-    line(ropeM, "#f7fbff");                               // boundary line
-    line(27.43, "#f7fbff", .015, .45);                    // 30-yard circle
-    line(ropeM - .9, "#eaf2f7", .05);                     // inner rope line
+    line(ropeM, "#f7fbff", .02, 1, .045);                 // boundary line
+    line(27.43, "#f7fbff", .015, .55, .03);                // 30-yard circle
+    line(ropeM - .9, "#eaf2f7", .05, .35, .02);            // inner rope line
 
     /* rope + posts */
     const rope = new THREE.Mesh(new THREE.TorusGeometry(ropeM, .075, 8, 160), solid("#f7fbff", { emissive: "#5a7180" }));
@@ -262,8 +313,8 @@ export default function Field3D({ mode, report, points = [], ropeM = 65, hand = 
     /* pitch: dirt strip, creases, stumps */
     const dirt = pitchTexture(); textures.push(dirt);
     const pitch = new THREE.Mesh(new THREE.BoxGeometry(HALF_PITCH_W * 2, .07, PITCH_M),
-      new THREE.MeshStandardMaterial({ map: dirt, roughness: 1 }));
-    pitch.position.set(0, .005, PITCH_M / 2); scene.add(pitch);
+      new THREE.MeshStandardMaterial({ map: dirt, roughness: .95, metalness: .02 }));
+    pitch.position.set(0, .005, PITCH_M / 2); pitch.receiveShadow = true; scene.add(pitch);
     [0, 1.22, PITCH_M - 1.22, PITCH_M].forEach((z) => {
       const c = new THREE.Mesh(new THREE.BoxGeometry(HALF_PITCH_W * 2, .015, .06),
         new THREE.MeshBasicMaterial({ color: "#fffdef" }));
@@ -272,10 +323,10 @@ export default function Field3D({ mode, report, points = [], ropeM = 65, hand = 
     [0, PITCH_M].forEach((z) => {
       [-STUMP_W, 0, STUMP_W].forEach((x) => {
         const s = new THREE.Mesh(new THREE.CylinderGeometry(.026, .026, .72, 8), solid("#f7fbff"));
-        s.position.set(x, .4, z); scene.add(s);
+        s.position.set(x, .4, z); s.castShadow = true; scene.add(s);
       });
       const bail = new THREE.Mesh(new THREE.CylinderGeometry(.012, .012, STUMP_W * 2, 6), solid("#e8c15a"));
-      bail.rotation.x = Math.PI / 2; bail.position.set(0, .73, z); scene.add(bail);
+      bail.rotation.x = Math.PI / 2; bail.position.set(0, .73, z); bail.castShadow = true; scene.add(bail);
     });
 
     /* street-ground props: scoreboard, floodlights, fence, hoardings */
@@ -386,7 +437,7 @@ export default function Field3D({ mode, report, points = [], ropeM = 65, hand = 
       battingDeliveries.slice(-6).forEach((d) => {
         const deg = d.angleDeg ?? d.shotResult?.direction?.angleDeg ?? 0;
         const a = (deg * Math.PI) / 180;
-        const len = Math.min(ropeM * .85, Math.max(10, d.carry || 20));
+        const len = Math.min(ropeM * .85, Math.max(10, Number.isFinite(d.carry) ? d.carry : 20));
         const col = d.runs >= 6 ? "#e5383b" : d.runs >= 4 ? "#ffd166" : d.runs > 0 ? "#7bd389" : "#5da9e9";
         const x = -handSign * Math.sin(a) * len;
         const pts = [new THREE.Vector3(0, .12, .6), new THREE.Vector3(x, .12, Math.cos(a) * len)];
@@ -402,9 +453,11 @@ export default function Field3D({ mode, report, points = [], ropeM = 65, hand = 
       const fielder = (x, z, name, color) => {
         const g = new THREE.Group();
         const body = new THREE.Mesh(new THREE.CylinderGeometry(.16, .21, 1.05, 8), solid(color));
-        body.position.y = .55; g.add(body);
+        body.position.y = .55; body.castShadow = true; body.receiveShadow = true; g.add(body);
         const head = new THREE.Mesh(new THREE.SphereGeometry(.15, 10, 8), solid("#e8c9a0"));
-        head.position.y = 1.23; g.add(head);
+        head.position.y = 1.23; head.castShadow = true; g.add(head);
+        const shadow = new THREE.Mesh(new THREE.CircleGeometry(.28, 16), new THREE.MeshBasicMaterial({ color: "#000", transparent: true, opacity: .18, depthWrite: false }));
+        shadow.rotation.x = -Math.PI / 2; shadow.position.y = .02; g.add(shadow);
         const tag = labelSprite(name, color, 32, 4.4);
         tag.position.y = 1.75; g.add(tag);
         g.position.set(x, 0, z); scene.add(g);
@@ -477,15 +530,44 @@ export default function Field3D({ mode, report, points = [], ropeM = 65, hand = 
         solid(color, { emissive: color, emissiveIntensity: .28 })));
     };
     if (mode === "bowler" && report?.bounce) {
-      tube(valid.filter((p) => p.t <= report.bounce.t), "#e5383b");
-      tube([report.bounce, ...valid.filter((p) => p.t > report.bounce.t)], "#ffd166");
-    } else if (mode !== "batter") tube(valid, "#e5383b");
+      tube(valid.filter((p) => p.t <= report.bounce.t), "#e5383b", .085);
+      tube([report.bounce, ...valid.filter((p) => p.t > report.bounce.t)], "#ffd166", .085);
+    } else if (mode === "batter") {
+      // Realistic shot arc (actual tracked/reconstructed path) plus the direction arrow below.
+      tube(valid, "#ff7a63", .06);
+      if (groundPts.length > 1) {
+        scene.add(new THREE.Line(
+          new THREE.BufferGeometry().setFromPoints(groundPts),
+          new THREE.LineDashedMaterial({ color: "#ffb3a8", dashSize: .45, gapSize: .28, transparent: true, opacity: .75 })
+        ));
+        scene.children[scene.children.length - 1].computeLineDistances();
+      }
+    } else {
+      tube(valid, "#e5383b", .085);
+    }
 
     const marker = (p, color, r = .28) => {
       const m = new THREE.Mesh(new THREE.SphereGeometry(r, 16, 12),
         solid(color, { emissive: color, emissiveIntensity: .6 }));
       m.position.set(pathX(p.x), Math.max(.14, p.y ?? 0), p.z); scene.add(m);
     };
+    if (valid.length > 1) {
+      const replayBall = new THREE.Mesh(new THREE.SphereGeometry(.34, 20, 16),
+        solid("#f7fbff", { emissive: "#5da9e9", emissiveIntensity: .8, roughness: .45, metalness: .1 }));
+      replayBall.castShadow = true;
+      replayBallRef.current = replayBall;
+      scene.add(replayBall);
+
+      // Ball shadow on ground for depth/readability.
+      const shadow = new THREE.Mesh(
+        new THREE.CircleGeometry(.34, 20),
+        new THREE.MeshBasicMaterial({ color: "#000", transparent: true, opacity: .28, depthWrite: false })
+      );
+      shadow.rotation.x = -Math.PI / 2;
+      shadow.position.set(pathX(valid[0].x), .07, valid[0].z);
+      replayShadowRef.current = shadow;
+      scene.add(shadow);
+    }
     if (mode === "bowler" && report?.bounce) marker(report.bounce, "#ff3b3b");
     if (mode === "batter" && report?.path?.length) {
       const land = report.path[report.path.length - 1];
@@ -592,6 +674,19 @@ export default function Field3D({ mode, report, points = [], ropeM = 65, hand = 
       raf = requestAnimationFrame(animate);
       const t = performance.now() / 1000;
       if (batRef.current) batRef.current.rotation.z = (hand === "right" ? 1 : -1) * (.45 + Math.sin(t * 1.3) * .12);
+      if (replayBallRef.current) {
+        const p = flightPointAt(valid, replayProgressRef.current);
+        if (p) {
+          replayBallRef.current.position.set(pathX(p.x), Math.max(.16, p.y), p.z);
+          if (replayShadowRef.current) {
+            replayShadowRef.current.position.set(pathX(p.x), .071, p.z);
+            const h = Math.max(.16, p.y);
+            const s = 1 + Math.min(1.8, h * 0.45);
+            replayShadowRef.current.scale.set(s, s, 1);
+            replayShadowRef.current.material.opacity = Math.max(0.08, 0.3 - h * 0.03);
+          }
+        }
+      }
       controls.update(); renderer.render(scene, camera);
     };
     animate();
@@ -599,7 +694,7 @@ export default function Field3D({ mode, report, points = [], ropeM = 65, hand = 
     return () => {
       cancelAnimationFrame(raf); ro.disconnect(); controls.dispose();
       renderer.domElement.removeEventListener("pointerdown", onPick);
-      groundRef.current = null;
+      groundRef.current = null; replayBallRef.current = null; replayShadowRef.current = null;
       scene.traverse((o) => {
         if (o.geometry) o.geometry.dispose();
         if (o.material) (Array.isArray(o.material) ? o.material : [o.material]).forEach((m) => m.dispose());
@@ -648,6 +743,29 @@ export default function Field3D({ mode, report, points = [], ropeM = 65, hand = 
             {key === "top" ? "Top" : key === "bowler" ? "Bowler" : "Batting"}
           </button>
         ))}
+        {replayPath.length > 1 && (
+          <div className="f3d-replay" role="group" aria-label="Ball flight replay">
+            <span>{pathSource}</span>
+            <button type="button" onClick={() => {
+              if (replaying) setReplaying(false);
+              else {
+                const next = replayProgress >= 1 ? 0 : replayProgress;
+                replayProgressRef.current = next;
+                setReplayProgress(next);
+                setReplaying(true);
+              }
+            }}>{replaying ? "Pause flight" : replayProgress >= 1 ? "Replay flight" : "Play flight"}</button>
+            <input type="range" min="0" max="1000" value={Math.round(replayProgress * 1000)}
+              aria-label="Ball flight position"
+              onChange={(event) => {
+                const progress = Number(event.target.value) / 1000;
+                replayProgressRef.current = progress;
+                setReplayProgress(progress);
+                setReplaying(false);
+              }} />
+            <output>{(replayDuration * replayProgress).toFixed(2)} / {replayDuration.toFixed(2)} s</output>
+          </div>
+        )}
         {batting && <button className={view === "shot" ? "on" : ""} onClick={() => setView("shot")}>Batter view</button>}
         {batting && <button className={view === "close" ? "on" : ""} onClick={() => setView("close")}>Batter close-up</button>}
         <button className={showZones ? "on" : ""} onClick={() => setShowZones((v) => !v)}>Zones</button>

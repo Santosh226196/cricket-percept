@@ -2,7 +2,6 @@ import { useMemo, useRef, useState } from "react";
 import { PITCH_M } from "../lib/cricketMath";
 import { getField } from "../lib/field";
 import { WAGON_ZONES, runsFromShot } from "../lib/match";
-import "./WagonField.css";
 
 /* angle convention: 0 = straight toward the bowler, + = off side.
    Field positions come from lib/field.js in real metres from the striker. */

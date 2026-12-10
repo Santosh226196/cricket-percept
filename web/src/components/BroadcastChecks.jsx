@@ -1,5 +1,4 @@
 import { useState } from "react";
-import "./BroadcastChecks.css";
 
 const STATUS = {
   ready: { label: "Ready for air", hint: "All checks passed" },

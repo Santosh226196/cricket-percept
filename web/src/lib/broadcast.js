@@ -95,10 +95,14 @@ export function switchBallHand(ball, hand, { pitchLen, ropeM } = {}) {
   return { ball: next, how: "mirrored" };
 }
 
-/** Same clip twice = same size and length (within a frame). */
-export function clipKey(file, durationS) {
+/** Same clip section twice = same bytes, duration and start/end frame. */
+export function clipKey(file, durationS, startSeconds = 0, endSeconds = null) {
   if (!file) return null;
-  return `${file.size || 0}:${Number.isFinite(durationS) ? Math.round(durationS * 30) : "?"}`;
+  const base = `${file.size || 0}:${Number.isFinite(durationS) ? Math.round(durationS * 30) : "?"}`;
+  const startFrame = Number.isFinite(startSeconds) ? Math.max(0, Math.round(startSeconds * 30)) : 0;
+  const endFrame = Number.isFinite(endSeconds) ? Math.max(0, Math.round(endSeconds * 30)) : null;
+  if (startFrame || endFrame != null) return `${base}:${startFrame}:${endFrame ?? ""}`;
+  return base;
 }
 
 const check = (id, level, label, detail) => ({ id, level, label, detail });
@@ -219,7 +223,12 @@ export function broadcastChecks(ball, { pitchLen = 20.12, ropeM = 65, duplicate 
           ? check("contact", "ok", "Bat contact confirmed at the batter", Number.isFinite(pl.contact.turnDeg) ? `Ball turned ${pl.contact.turnDeg}° at the bat.` : "")
           : check("contact", "warn", "Contact time does not match", `Tracking and player detection differ by ${Math.round(dt * 1000)} ms. Check the replay.`));
       } else if (!pl.contact && ball.contact) {
-        checks.push(check("contact", "warn", "No contact seen at the batter", "The shot may come from a bounce or tracking jump. Check before showing shot data."));
+        const weak = !Number.isFinite(ball.contactT) || (ball.path?.length || 0) < 8;
+        checks.push(check("contact", weak ? "warn" : "ok",
+          weak ? "Bat contact not confirmed by player model" : "Contact inferred from ball track",
+          weak
+            ? "Shot is based on ball track only. Player/bat confirmation was not available for this clip."
+            : "Ball track shows a clear deflection after contact; player model did not provide a separate confirmation."));
       } else if (pl.contact && !ball.contact) {
         checks.push(check("contact", "warn", "Ball changed direction at the batter", "No shot was tracked: possible edge or pad. Check the replay."));
       } else if (!pl.ballReachedBatter && ball.side === "bowling") {

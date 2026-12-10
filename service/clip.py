@@ -16,14 +16,14 @@ from detect import candidates, colour_candidates
 from players import analyse_players
 from track import build_tracks, pick_ball_track
 
-MAX_SECONDS = 20.0
+MAX_SECONDS = 20.0  # legacy default; explicit end_seconds/windows must not be capped
 # A real ball gives a handful of motion blobs per frame. Hundreds mean the whole
 # picture is moving (TV camera zoom/pan): blobs there are noise, not a ball.
-MAX_CANDIDATES = 150
+MAX_CANDIDATES = 200
 WORK_WIDTH = 640
 
 
-def read_clip(path, width=WORK_WIDTH, max_seconds=MAX_SECONDS):
+def read_clip(path, width=WORK_WIDTH, max_seconds=MAX_SECONDS, start_seconds=0.0, end_seconds=None):
     cap = cv2.VideoCapture(path)
     if not cap.isOpened():
         return None
@@ -31,20 +31,34 @@ def read_clip(path, width=WORK_WIDTH, max_seconds=MAX_SECONDS):
     fps_assumed = not (5 <= fps <= 1000)
     if fps_assumed:
         fps = 30.0
+    start_seconds = max(0.0, float(start_seconds or 0.0))
+    if end_seconds is None:
+        end_seconds = start_seconds + max_seconds
+    end_seconds = max(start_seconds + 0.1, float(end_seconds))
+    # Seek close to requested start for long clips.
+    if start_seconds > 0:
+        cap.set(cv2.CAP_PROP_POS_MSEC, start_seconds * 1000.0)
     grays, colors, times = [], [], []
     src_w = src_h = None
     i = 0
     truncated = False
+    read_any = False
     while True:
         ok, frame = cap.read()
         if not ok:
             break
+        read_any = True
         if src_w is None:
             src_h, src_w = frame.shape[:2]
         ms = cap.get(cv2.CAP_PROP_POS_MSEC)
-        t = ms / 1000.0 if ms and ms > 0 else i / fps
-        if t > max_seconds:
-            truncated = True
+        t = ms / 1000.0 if ms and ms > 0 else (start_seconds + i / fps)
+        # Some containers don't seek precisely; skip frames before requested start.
+        if t < start_seconds - 0.05:
+            i += 1
+            continue
+        if t > end_seconds:
+            # reached user-selected end; not clip exhaustion
+            truncated = not (start_seconds > 0.01 or end_seconds < (start_seconds + max_seconds - 0.1))
             break
         scale = width / float(src_w)
         small = cv2.resize(frame, (width, max(1, int(round(src_h * scale)))), interpolation=cv2.INTER_AREA)
@@ -52,16 +66,94 @@ def read_clip(path, width=WORK_WIDTH, max_seconds=MAX_SECONDS):
         grays.append(cv2.cvtColor(small, cv2.COLOR_BGR2GRAY))
         times.append(t)
         i += 1
+        if (t - start_seconds) >= max_seconds:
+            truncated = True
+            break
     cap.release()
+    # If seeking failed to produce frames (some codecs), fall back to sequential read and filter.
+    if not grays and start_seconds > 0 and read_any:
+        cap = cv2.VideoCapture(path)
+        if not cap.isOpened():
+            return None
+        grays, colors, times = [], [], []
+        src_w = src_h = None
+        i = 0
+        truncated = False
+        while True:
+            ok, frame = cap.read()
+            if not ok:
+                break
+            if src_w is None:
+                src_h, src_w = frame.shape[:2]
+            ms = cap.get(cv2.CAP_PROP_POS_MSEC)
+            t = ms / 1000.0 if ms and ms > 0 else i / fps
+            if t < start_seconds - 0.05:
+                i += 1
+                continue
+            if t > end_seconds:
+                truncated = not (start_seconds > 0.01 or end_seconds < (start_seconds + max_seconds - 0.1))
+                break
+            scale = width / float(src_w)
+            small = cv2.resize(frame, (width, max(1, int(round(src_h * scale)))), interpolation=cv2.INTER_AREA)
+            colors.append(small)
+            grays.append(cv2.cvtColor(small, cv2.COLOR_BGR2GRAY))
+            times.append(t)
+            i += 1
+            if (t - start_seconds) >= max_seconds:
+                truncated = True
+                break
+        cap.release()
     if not grays:
         return None
     # Some containers report no timestamps: rebuild them from the frame rate.
     times_rebuilt = len(set(times)) < len(times) * 0.9 or any(b < a for a, b in zip(times, times[1:]))
     if times_rebuilt:
-        times = [k / fps for k in range(len(grays))]
+        base = start_seconds if start_seconds > 0 else 0.0
+        times = [base + k / fps for k in range(len(grays))]
+    requested = end_seconds is not None
+    windowed = bool(start_seconds > 0.01 or (requested and end_seconds is not None and (end_seconds - start_seconds) < max_seconds - 0.1))
+    if windowed:
+        truncated = False
     return {'grays': grays, 'colors': colors, 'times': times, 'fps': fps,
             'fpsAssumed': fps_assumed, 'timesRebuilt': times_rebuilt, 'truncated': truncated,
-            'width': src_w, 'height': src_h, 'scale': src_w / float(width)}
+            'windowed': windowed,
+            'width': src_w, 'height': src_h, 'scale': src_w / float(width),
+            'requestedStart': start_seconds, 'requestedEnd': end_seconds}
+
+
+def _track_corridor_ok(track, frame_w, frame_h, camera_end=None, batter_box=None):
+    if not track:
+        return False, 'empty'
+    p0 = track[0]
+    p1 = track[-1]
+    u0, v0 = float(p0.get('u', 0)), float(p0.get('v', 0))
+    u1, v1 = float(p1.get('u', 0)), float(p1.get('v', 0))
+    t0 = float(p0.get('t', 0)); t1 = float(p1.get('t', t0))
+    dur = max(1e-6, t1 - t0)
+    # Ceiling/net region: very high in frame and not near batter box.
+    ceiling_y = frame_h * 0.33
+    if v0 < ceiling_y:
+        near_batter_start = False
+        if batter_box and len(batter_box) >= 4:
+            bx1,by1,bx2,by2 = [float(v) for v in batter_box[:4]]
+            near_batter_start = (bx1-140 <= u0 <= bx2+140 and by1-140 <= v0 <= by2+220)
+        if not near_batter_start:
+            return False, f'starts in ceiling/net region (y={v0:.0f} < {ceiling_y:.0f})'
+    # Also reject tracks that mostly live above pitch/ground area.
+    ys = [float(p.get('v', 0)) for p in track]
+    if sum(1 for y in ys if y < frame_h * 0.28) >= max(2, int(len(ys) * 0.6)):
+        return False, 'mostly above pitch/ground area'
+    # Cross >50% frame width in <0.3s = impossible/noise.
+    width_span = abs(u1-u0)
+    if width_span > frame_w * 0.50 and dur < 0.30:
+        return False, f'crosses {width_span/max(frame_w,1)*100:.0f}% frame width in {dur:.2f}s'
+    # Wild horizontal jumps between consecutive points.
+    for a,bp in zip(track, track[1:]):
+        du = abs(float(bp.get('u',0))-float(a.get('u',0)))
+        dt = max(1e-3, float(bp.get('t',0))-float(a.get('t',0)))
+        if du > frame_w * 0.45 and dt < 0.12:
+            return False, 'impossible horizontal jump'
+    return True, None
 
 
 def _score(track, w):
@@ -78,7 +170,7 @@ def ranked_tracks(frames, times, w, min_points=5, limit=6):
     return [t for _, t, _ in scored_tracks(frames, times, w, min_points=min_points, limit=limit)]
 
 
-def scored_tracks(frames, times, w, min_points=5, limit=6, segs=None, single_gap=None):
+def scored_tracks(frames, times, w, min_points=5, limit=6, segs=None, single_gap=None, frame_h=None, camera_end=None, batter_box=None):
     """[(score, track, scene index)], best first. A track never crosses a camera cut."""
     segs = segs or [{'i0': 0, 'i1': len(frames)}]
     scored = []
@@ -87,6 +179,10 @@ def scored_tracks(frames, times, w, min_points=5, limit=6, segs=None, single_gap
             continue
         for t in build_tracks(frames[sg['i0']:sg['i1']], times[sg['i0']:sg['i1']], w, min_points=min_points,
                               single_gap=single_gap):
+            if frame_h is not None:
+                ok_corr, _corr_reason = _track_corridor_ok(t, w, frame_h, camera_end=camera_end, batter_box=batter_box)
+                if not ok_corr:
+                    continue
             sc = _score(t, w)
             if sc is not None:
                 scored.append((sc, t, k))
@@ -177,10 +273,71 @@ def _frame_at(times, t):
 
 def _to_points(track, scale):
     return [{'t': round(float(p['t']), 4), 'u': float(p['u']) * scale, 'v': float(p['v']) * scale,
-             'd': max(2.0, float(p['d']) * scale)} for p in track]
+             'd': max(2.0, float(p['d']) * scale), **({'src': p.get('source')} if p.get('source') else {})} for p in track]
 
 
-def _blob_pass(clip, grays, times, w, segs, assisted=None):
+
+def _corridor_yolo_frames(clip, detector, batter_box, camera_end, t_window=None):
+    """Run ball detector on upscaled corridor crops (bowler release zone -> batter box).
+    Returns (frames, label) where frames align to clip['grays'] indices [1..n-2] like other passes.
+    """
+    colors = clip.get('colors') or []
+    grays = clip.get('grays') or []
+    times = clip.get('times') or []
+    if detector is None or len(colors) < 3:
+        return None, 'none'
+    h, w = colors[0].shape[:2]
+    # corridor: lower-middle (bowler release/flight) to upper-middle (batter) for front camera
+    if camera_end == 'bowler' and batter_box and len(batter_box) >= 4:
+        bx1, by1, bx2, by2 = [float(v) / max(1.0, float(clip.get('scale') or 1.0)) for v in batter_box[:4]]
+        x1 = int(max(0, min(bx1, w*0.15) - w*0.08))
+        x2 = int(min(w, max(bx2, w*0.85) + w*0.08))
+        y1 = int(max(0, min(by1, h*0.10) - h*0.05))
+        y2 = int(min(h, h*0.98))
+    else:
+        x1, x2, y1, y2 = 0, w, 0, h
+    if x2-x1 < 40 or y2-y1 < 40:
+        return None, 'none'
+    frames = []
+    t0 = t1 = None
+    if t_window and len(t_window) == 2:
+        t0, t1 = float(t_window[0]), float(t_window[1])
+    for k in range(1, len(grays)-1):
+        cands = []
+        t = times[k] if k < len(times) else None
+        if t0 is not None and t is not None and not (t0 <= t <= t1):
+            frames.append([])
+            continue
+        crop = colors[k][y1:y2, x1:x2]
+        # upscale small crop for 8-12px ball
+        up = 2 if max(crop.shape[:2]) < 900 else 1
+        proc = cv2.resize(crop, (crop.shape[1]*up, crop.shape[0]*up), interpolation=cv2.INTER_CUBIC) if up > 1 else crop
+        try:
+            dets = detector.detect(proc) or []
+        except Exception:
+            dets = []
+        for b in dets:
+            u = float(b.get('u', 0)) / up + x1
+            v = float(b.get('v', 0)) / up + y1
+            d = float(b.get('d', b.get('w', 6.0))) / up
+            # reject obvious giant/non-ball blobs
+            if d <= 1.5 or d > max(40.0, w*0.08):
+                continue
+            cands.append({'u': u, 'v': v, 'd': max(2.0, d), 'conf': float(b.get('conf', 0.0) or 0.0), 'source': 'yolo'})
+        frames.append(cands)
+    # drop static detections (net/lights)
+    if frames:
+        grid = {}
+        for cands in frames:
+            for c in cands:
+                key = (int(round(c['u']/14.0)), int(round(c['v']/14.0)))
+                grid[key] = grid.get(key, 0) + 1
+        limit = max(8, int(len(frames) * 0.45))
+        frames = [[c for c in cands if grid.get((int(round(c['u']/14.0)), int(round(c['v']/14.0))),0) < limit] for cands in frames]
+    if sum(len(f) for f in frames) < 3:
+        return None, 'none'
+    return frames, 'corridor-yolo'
+def _blob_pass(clip, grays, times, w, segs, assisted=None, camera_end=None, batter_box=None):
     """Colour blobs first (tennis or red ball), else motion blobs; with
     `assisted`, the ball model's boxes join the blobs of each frame.
     Returns (scored tracks, detector label, swamped frame count)."""
@@ -193,7 +350,7 @@ def _blob_pass(clip, grays, times, w, segs, assisted=None):
                          for i in range(1, len(grays) - 1)] + [[]]
         ccands = suppress_flicker(ccands, w, h)
         ccands = [mix(k, c if len(c) <= MAX_CANDIDATES else []) for k, c in enumerate(ccands)]
-        scored = scored_tracks(ccands, times, w, min_points=4, segs=segs, single_gap=1)
+        scored = scored_tracks(ccands, times, w, min_points=4, segs=segs, single_gap=1, frame_h=h, camera_end=camera_end, batter_box=batter_box)
     except Exception:  # noqa: BLE001 - fall back to motion blobs
         scored = []
     if scored:
@@ -202,14 +359,21 @@ def _blob_pass(clip, grays, times, w, segs, assisted=None):
     cands = suppress_flicker(cands, w, h)
     swamped = sum(1 for c in cands if len(c) > MAX_CANDIDATES)
     cands = [mix(k, c if len(c) <= MAX_CANDIDATES else []) for k, c in enumerate(cands)]
-    return scored_tracks(cands, times, w, segs=segs), 'motion+model' if assisted else 'motion', swamped
+    return scored_tracks(cands, times, w, segs=segs, frame_h=h, camera_end=camera_end, batter_box=batter_box), 'motion+model' if assisted else 'motion', swamped
 
 
-def analyse_clip(path, detector=None, assist=None):
+def analyse_clip(path, detector=None, assist=None, start_seconds=0.0, end_seconds=None, camera_end=None):
     # RANSAC in camera_motion draws random samples. Seed it so the same clip
     # gives the same camera-motion reading on every run.
     cv2.setRNGSeed(0)
-    clip = read_clip(path)
+    _players_hint = None
+    start_seconds = max(0.0, float(start_seconds or 0.0))
+    if end_seconds is not None:
+        end_seconds = max(start_seconds + 0.1, float(end_seconds))
+        max_seconds = max(0.5, end_seconds - start_seconds)
+    else:
+        max_seconds = MAX_SECONDS
+    clip = read_clip(path, max_seconds=max_seconds, start_seconds=start_seconds, end_seconds=end_seconds)
     if clip is None:
         return {'ok': False, 'reason': 'Could not read this video on the server.'}
     grays, times, w = clip['grays'], clip['times'], clip['grays'][0].shape[1]
@@ -219,23 +383,28 @@ def analyse_clip(path, detector=None, assist=None):
     # shots, and look for the stumps lighting up (bowled).
     cuts = scene_cuts(clip['colors'])
     segs = split_scenes(len(grays), cuts, times)
+    window_dur = max(0.0, float(times[-1] - times[0])) if times else 0.0
     try:
         wicket = detect_wicket(clip['colors'], times, cuts)
     except Exception:  # noqa: BLE001 - an event detector must never lose the ball
         wicket = None
     scored, used, model_fallback, swamped = [], 'motion', None, 0
+    custom_frames = None
     if detector is not None and getattr(detector, 'available', False):
         try:
             custom_frames = [detector.detect(c) for c in clip['colors']]
-            scored = scored_tracks(custom_frames, times, w, min_points=3, segs=segs)
+            scored = scored_tracks(custom_frames, times, w, min_points=3, segs=segs, frame_h=grays[0].shape[0], camera_end=camera_end, batter_box=((_players_hint or {}).get('batter')))
         except Exception as exc:  # noqa: BLE001 - fall back, but say so
-            scored, model_fallback = [], f'ball model failed: {exc}'
+            scored, custom_frames, model_fallback = [], None, f'ball model failed: {exc}'
         if scored:
             used = getattr(detector, 'kind', 'yolo')
         elif model_fallback is None:
             model_fallback = 'ball model found no ball track; motion detection was used'
-    custom = bool(scored)
+    # Keep weak YOLO result as fallback, but still try blob/assist passes when it is too short.
+    weak_custom = bool(scored) and (len(scored[0][1]) < 8 or (scored[0][1][-1]['t'] - scored[0][1][0]['t']) < 0.25)
+    custom = bool(scored) and not weak_custom
     assisted = None
+    first = (scored, used, swamped)
     for attempt in (0, 1):
         if custom:
             break
@@ -245,7 +414,8 @@ def analyse_clip(path, detector=None, assist=None):
             if assist is None or not getattr(assist, 'available', False):
                 break
             try:
-                idx, rows = assist_window([t for _, t, _ in scored], times, grays[0].shape[0])
+                source_tracks = [t for _, t, _ in (scored or first[0])]
+                idx, rows = assist_window(source_tracks, times, grays[0].shape[0])
                 if not idx:
                     idx, rows = set(range(len(grays))), None
                 assisted = model_frames(clip['colors'], assist, w, idx, rows)
@@ -254,11 +424,79 @@ def analyse_clip(path, detector=None, assist=None):
             if not any(assisted):
                 assisted = None
                 break
-            first = (scored, used, swamped)
+            first = (scored or first[0], used if scored else first[1], swamped)
             scored, used, swamped = [], 'motion', 0
-        scored, used, swamped = _blob_pass(clip, grays, times, w, segs, assisted)
+        blob_scored, blob_used, blob_swamped = _blob_pass(clip, grays, times, w, segs, assisted, camera_end=camera_end, batter_box=((_players_hint or {}).get('batter')))
+        if blob_scored:
+            scored, used, swamped = blob_scored, blob_used, blob_swamped
         if attempt == 1 and not scored:
             scored, used, swamped = first
+    # Merge YOLO detections into the selected blob track when they agree in time/space.
+    if custom_frames is not None and scored:
+        try:
+            yolo_scored = scored_tracks(custom_frames, times, w, min_points=3, segs=segs, frame_h=grays[0].shape[0], camera_end=camera_end, batter_box=((_players_hint or {}).get('batter')))
+        except Exception:  # noqa: BLE001
+            yolo_scored = []
+        if yolo_scored:
+            ytrack = yolo_scored[0][1]
+            bscore, btrack, bscene = scored[0]
+            merged = []
+            yi = 0
+            for p in btrack:
+                while yi < len(ytrack) - 1 and abs(ytrack[yi + 1]['t'] - p['t']) <= abs(ytrack[yi]['t'] - p['t']):
+                    yi += 1
+                yp = ytrack[yi] if ytrack else None
+                if yp is not None and abs(yp['t'] - p['t']) <= 0.08 and math.hypot(yp['u'] - p['u'], yp['v'] - p['v']) <= max(12.0, w * 0.03):
+                    merged.append({**p, 'u': yp['u'], 'v': yp['v'], 'd': yp.get('d', p.get('d')), 'source': 'yolo'})
+                else:
+                    merged.append(p)
+            # Also add YOLO points that fill gaps.
+            for yp in ytrack:
+                if all(abs(yp['t'] - p['t']) > 0.04 for p in merged):
+                    merged.append(yp)
+            merged.sort(key=lambda p: p['t'])
+            if len(merged) >= len(btrack):
+                scored[0] = (bscore + 0.1, merged, bscene)
+                used = f'{used}+yolo'
+    # Corridor YOLO pass (front camera small ball): run detector on upscaled crops and score.
+    if detector is not None and getattr(detector, 'available', False):
+        need_corridor = (not scored) or (len(scored[0][1]) < 8)
+        if need_corridor:
+            try:
+                batter_hint = None
+                swing_hint = None
+                try:
+                    _players_hint = analyse_players(clip['colors'], times, (scored[0][1] if scored else []), scale=clip['scale'], camera_end=camera_end)
+                    batter_hint = (_players_hint or {}).get('batter')
+                    swing_hint = (_players_hint or {}).get('swingT')
+                except Exception:
+                    batter_hint = None
+                    swing_hint = None
+                cframes, cused = _corridor_yolo_frames(clip, detector, batter_hint, camera_end, t_window=(float(swing_hint)-0.05, float(swing_hint)+0.6) if (swing_hint is not None and camera_end=='bowler') else None)
+                if cframes:
+                    cscored = scored_tracks(cframes, times, w, min_points=5, segs=segs, frame_h=clip['grays'][0].shape[0], camera_end=camera_end, batter_box=batter_hint)
+                    # Front-camera post-contact anchor: prefer tracks starting near batter box after swing.
+                    if cscored and camera_end == 'bowler' and batter_hint and swing_hint is not None:
+                        bx1,by1,bx2,by2 = [float(v)/max(1.0,float(clip.get('scale') or 1.0)) for v in batter_hint[:4]]
+                        def _post_score(item):
+                            _s, tr, _scene = item
+                            if len(tr) < 5: return -999
+                            p0 = tr[0]
+                            # must start after swing-0.05 and near batter box (or just below it) and move down/toward camera
+                            near_box = (bx1-60 <= p0['u'] <= bx2+120 and by1-80 <= p0['v'] <= by2+220)
+                            after = p0['t'] >= float(swing_hint) - 0.05 and p0['t'] <= float(swing_hint) + 0.8
+                            toward_cam = tr[-1]['v'] >= p0['v'] - 10
+                            grows = tr[-1].get('d', p0.get('d', 0)) >= p0.get('d', 0) - 1
+                            ok = near_box and after and toward_cam
+                            return (1 if ok else 0, 1 if grows else 0, len(tr), _s)
+                        cscored = sorted(cscored, key=_post_score, reverse=True)
+                    if cscored and ((not scored) or len(cscored[0][1]) > len(scored[0][1]) or cscored[0][0] > scored[0][0]):
+                        scored, used = cscored, cused
+            except Exception:
+                pass
+    # Final fallback: if blob passes lost a weak YOLO track, keep it.
+    if not scored and first[0]:
+        scored, used, swamped = first
     s = clip['scale']
     if wicket:
         wicket = {**wicket, 'box': [round(v * s, 1) for v in wicket['box']]}
@@ -266,6 +504,36 @@ def analyse_clip(path, detector=None, assist=None):
         wk = next((k for k, sg in enumerate(segs) if sg['i0'] <= wicket['frame'] < sg['i1']), None)
         scored.sort(key=lambda x: (x[2] != wk, -x[0]))
     tracks = [steady_sizes(t) for _, t, _ in scored]
+    # Filter out candidates that mostly follow the bowler/near-camera foreground (front camera).
+    if camera_end == 'bowler' and tracks:
+        try:
+            from players import detect_people, _is_near_camera_bowler
+            h0,w0 = clip['colors'][0].shape[:2]
+            bowler_boxes = []
+            for i in range(0, len(clip['colors']), max(1, len(clip['colors'])//12)):
+                boxes, kind = detect_people(clip['colors'][i], None)
+                for b in boxes or []:
+                    if len(b) >= 4 and _is_near_camera_bowler([float(v) for v in b[:4]], h0, w0):
+                        bowler_boxes.append([float(v) for v in b[:4]])
+            def in_bowler(u,v):
+                for b in bowler_boxes:
+                    if u >= b[0]-10 and u <= b[2]+10 and v >= b[1]-10 and v <= b[3]+10:
+                        return True
+                return False
+            kept=[]
+            for tr in tracks:
+                if not tr: continue
+                inside = sum(1 for p in tr if in_bowler(p['u'], p['v']))
+                far_end = sum(1 for p in tr if p['v'] < h0*0.55)
+                if inside >= max(2, len(tr)*0.5):
+                    continue
+                if tr[0]['v'] > h0*0.65 and far_end == 0:
+                    continue
+                kept.append(tr)
+            if kept:
+                tracks = kept
+        except Exception:
+            pass
     scene = segs[scored[0][2]] if scored else (segs[wk] if wicket and wk is not None else segs[0])
     # Did the camera zoom or pan while the ball was in the air?
     if tracks:
@@ -278,44 +546,312 @@ def analyse_clip(path, detector=None, assist=None):
         motion = camera_motion(grays, a, b)
     except Exception:  # noqa: BLE001
         motion = None
+    aw_start = float(clip.get('requestedStart', start_seconds))
+    aw_end = float(clip.get('requestedEnd', end_seconds if end_seconds is not None else (times[-1] if times else start_seconds)))
+    scene_out = {'start': scene['start'], 'end': scene['end']}
+    # For windowed analysis, make scene debug reflect the selected window.
+    if clip.get('windowed'):
+        scene_out = {'start': aw_start, 'end': aw_end}
     events = {
         'scenes': [{'start': sg['start'], 'end': sg['end']} for sg in segs],
-        'scene': {'start': scene['start'], 'end': scene['end']},
+        'scene': scene_out,
         'cameraMotion': motion,
         'wicket': wicket,
+        'analysisWindow': {'startSeconds': aw_start, 'endSeconds': aw_end},
     }
     warnings = _warnings(clip, model_fallback) + _scene_warnings(segs, scene, motion)
     if swamped > len(grays) * 0.2:
         warnings.append({'id': 'server-swamped', 'level': 'warn', 'label': 'Ball not traceable in moving shots',
                          'detail': f'{swamped} of {len(grays)} frames moved as a whole (camera zoom/pan), '
                                    'so no ball could be separated from the background there.'})
+    span = max(1e-6, (times[-1] - times[0]) if times else 0.0)
+    base = {
+        'detector': used,
+        'fps': round(clip.get('fps', 0) or 0, 2),
+        'sampleFps': round((len(grays) - 1) / span, 2) if len(grays) > 1 else 0,
+        'frames': len(grays),
+        'width': clip.get('width'),
+        'height': clip.get('height'),
+        'points': [],
+        'alternatives': [],
+        'players': None,
+        'tracksFound': 0,
+        **events,
+        'warnings': warnings,
+    }
     if not tracks:
+        # Front/far-end fallback: upscale crop corridor (small ball) before giving up.
+        try:
+            h0,w0 = grays[0].shape[:2]
+            # corridor where ball travels between bowler release and far-end batter
+            x0,x1 = int(w0*0.15), int(w0*0.85)
+            y0,y1 = int(h0*0.10), int(h0*0.78)
+            crop_colors = [c[y0:y1, x0:x1] for c in clip['colors']]
+            crop_grays = [g[y0:y1, x0:x1] for g in grays]
+            up_colors = [cv2.resize(c,( (x1-x0)*2, (y1-y0)*2), interpolation=cv2.INTER_CUBIC) for c in crop_colors]
+            up_grays = [cv2.resize(g,( (x1-x0)*2, (y1-y0)*2), interpolation=cv2.INTER_CUBIC) for g in crop_grays]
+            up_w = up_grays[0].shape[1]
+            cands_up = [ [] ]
+            for i in range(1,len(up_grays)-1):
+                cc = candidates(up_grays[i-1], up_grays[i], up_grays[i+1])
+                cands_up.append(cc)
+            cands_up.append([])
+            scored_up = scored_tracks(cands_up, times, up_w, min_points=4, segs=segs, frame_h=up_grays[0].shape[0], camera_end=camera_end, batter_box=(players.get('batter') if isinstance(players, dict) else None))
+            if scored_up:
+                # map points back to original coordinates
+                remapped=[]
+                for sc,tr,si in scored_up:
+                    tr2=[]
+                    for p in tr:
+                        pp=dict(p)
+                        pp['u']=p['u']/2 + x0
+                        pp['v']=p['v']/2 + y0
+                        if 'd' in p: pp['d']=p['d']/2
+                        tr2.append(pp)
+                    remapped.append((sc,tr2,si))
+                tracks = [t for _, t, _ in remapped]
+                used = used + '+crop-upscaled'
+        except Exception:
+            pass
+    if not tracks:
+        players = None
+        try:
+            players = analyse_players(clip['colors'], times, [], scale=s, camera_end=camera_end)
+        except Exception as exc:  # noqa: BLE001
+            players = {'error': str(exc)}
+        base['players'] = players
+        if isinstance(players, dict):
+            det = players.get('detector')
+            if det == 'motion' or not players.get('batter'):
+                base['batterUnreliable'] = True
+            if players.get('contact', {}).get('t') is None:
+                base['contactConfirmed'] = False
         if wicket:
-            # No ball flight, but the stumps were seen being hit: still a result.
-            return {'ok': True, 'detector': used, 'fps': round(clip['fps'], 2), 'frames': len(grays),
-                    'width': clip['width'], 'height': clip['height'], 'points': [], 'alternatives': [],
-                    'players': None, **events, 'warnings': warnings}
-        return {'ok': False, 'reason': 'No ball track found in the clip.', 'detector': used,
-                'fps': clip['fps'], 'frames': len(grays), **events, 'warnings': warnings}
-    span = max(1e-6, times[-1] - times[0])
+            return {'ok': True, **base}
+        # Partial swing-only result: report swing/footwork evidence, but do not guess ball.
+        swing_t = (players or {}).get('swingT') if isinstance(players, dict) else None
+        if swing_t is not None:
+            reason = f'Ball not tracked; swing detected at {swing_t:.2f}s (swing-only, no ball speed/direction).'
+        else:
+            reason = 'No ball track found in the selected section.'
+        if base.get('batterUnreliable'):
+            reason = 'Batter detection unreliable; ' + reason
+        return {'ok': False, 'reason': reason, **base, 'warnings': warnings + (_player_warnings(players) if isinstance(players, dict) else [])}
+
+    # Reject absurdly long "flight" tracks; a cricket ball in flight is < ~1.5s.
+    max_flight_s = 1.5
+    filtered = []
+    for tr in tracks:
+        if len(tr) < 2:
+            continue
+        dur = tr[-1]['t'] - tr[0]['t']
+        if dur <= max_flight_s:
+            filtered.append(tr)
+            continue
+        # keep the densest 1.5s window
+        best = tr
+        best_score = -1
+        j = 0
+        for i in range(len(tr)):
+            while j < len(tr) and tr[j]['t'] - tr[i]['t'] <= max_flight_s:
+                j += 1
+            window = tr[i:j]
+            if len(window) < 3:
+                continue
+            span = math.hypot(window[-1]['u']-window[0]['u'], window[-1]['v']-window[0]['v'])
+            score = len(window) + span / max(1.0, w) * 10
+            if score > best_score:
+                best_score, best = score, window
+        if len(best) >= 3:
+            filtered.append(best)
+    if filtered:
+        tracks = filtered
     # Who is in the frame: find the batter, then confirm bat contact near them.
     try:
-        players = analyse_players(clip['colors'], times, tracks[0], scale=s)
+        players = analyse_players(clip['colors'], times, tracks[0], scale=s, camera_end=camera_end)
     except Exception as exc:  # noqa: BLE001 - player detection must never lose the ball
         players = {'error': str(exc)}
-    return {
+    # Root-cause first when batter evidence is unreliable.
+    if isinstance(players, dict):
+        det = players.get('detector')
+        has_batter = bool(players.get('batter'))
+        contact = players.get('contact') or {}
+        if det not in ('yolo','hog') or not has_batter:
+            base['batterUnreliable'] = True
+        if contact.get('t') is None:
+            base['contactConfirmed'] = False
+        else:
+            base['contactConfirmed'] = True
+        # If no real person model is available, do not continue with motion-based box/result.
+        if det == 'motion':
+            return {
+                **base,
+                'ok': False,
+                'reason': 'Batter detection unreliable (person model unavailable; motion-only box rejected).',
+                'tracksFound': len(tracks),
+                'points': _to_points(tracks[0], s),
+                'alternatives': [_to_points(t, s) for t in tracks[1:]],
+                'players': players,
+                'warnings': warnings + _player_warnings(players),
+            }
+
+    points = _to_points(tracks[0], s)
+    alternatives = [_to_points(t, s) for t in tracks[1:]]
+    # When the result comes from the ball model, ignore frames where the model
+    # did not fire only when they are clearly inconsistent. Keep gap-filling
+    # non-YOLO points near the YOLO trajectory (small-ball misses).
+    if used.startswith('yolo'):
+        m = [p for p in points if p.get('src') == 'yolo']
+        if len(m) >= 3 and len(m) / max(1, len(points)) >= 0.3:
+            mts = np.array([p['t'] for p in m], dtype=float)
+            mus = np.array([p['u'] for p in m], dtype=float)
+            mvs = np.array([p['v'] for p in m], dtype=float)
+            kept = []
+            for p in points:
+                if p.get('src') == 'yolo':
+                    kept.append(p); continue
+                # keep only points inside YOLO time span (or tiny edge gap) and near trajectory
+                if p['t'] < mts.min() - 0.08 or p['t'] > mts.max() + 0.08:
+                    continue
+                iu = float(np.interp(p['t'], mts, mus))
+                iv = float(np.interp(p['t'], mts, mvs))
+                if math.hypot(p['u'] - iu, p['v'] - iv) <= 35.0:
+                    kept.append(p)
+            if len(kept) >= len(m):
+                points = kept
+            alts2 = []
+            for a in alternatives:
+                am = [p for p in a if p.get('src') == 'yolo']
+                if len(am) >= 3 and len(am) / max(1, len(a)) >= 0.3:
+                    ats = np.array([p['t'] for p in am], dtype=float)
+                    aus = np.array([p['u'] for p in am], dtype=float)
+                    avs = np.array([p['v'] for p in am], dtype=float)
+                    aa = []
+                    for p in a:
+                        if p.get('src') == 'yolo':
+                            aa.append(p); continue
+                        if p['t'] < ats.min() - 0.08 or p['t'] > ats.max() + 0.08:
+                            continue
+                        iu = float(np.interp(p['t'], ats, aus)); iv = float(np.interp(p['t'], ats, avs))
+                        if math.hypot(p['u'] - iu, p['v'] - iv) <= 35.0:
+                            aa.append(p)
+                    a = aa
+                if len(a) >= 3:
+                    alts2.append(a)
+            alternatives = alts2
+
+    # Reject clearly unreliable ball tracks (prevents bowler-hand junk becoming a result).
+    def _track_unreliable(pts):
+        if len(pts) < 6:
+            return 'Only {} ball positions tracked'.format(len(pts))
+        dur = float(pts[-1]['t'] - pts[0]['t']) if len(pts) > 1 else 0.0
+        if dur < 0.15:
+            return 'Ball track too short'
+        h0 = float(clip.get('height') or 0)
+        if camera_end == 'bowler' and h0 > 0:
+            near_batter = sum(1 for p in pts if p.get('v', 9999) < h0 * 0.62)
+            # For front camera, a real delivery/contact should reach far-end batter zone.
+            if near_batter == 0:
+                return 'Ball track never reached batter zone'
+            # Post-contact anchor: if swing is known, require track to start near batter box after swing.
+            swing_t = (players or {}).get('swingT') if isinstance(players, dict) else None
+            batter = (players or {}).get('batter') if isinstance(players, dict) else None
+            if swing_t is not None and batter and len(batter) >= 4:
+                p0 = pts[0]
+                bx1,by1,bx2,by2 = [float(v) for v in batter[:4]]
+                starts_after_swing = (p0.get('t', 0) >= float(swing_t) - 0.10)
+                near_box = (bx1-90 <= p0.get('u', 1e9) <= bx2+140 and by1-120 <= p0.get('v', 1e9) <= by2+260)
+                if starts_after_swing and not near_box:
+                    return 'Post-swing ball track does not start near batter box'
+                if starts_after_swing and len(pts) < 8:
+                    return 'Only {} ball positions tracked after swing'.format(len(pts))
+                if starts_after_swing and (pts[-1].get('v', 0) < p0.get('v', 0) - 15):
+                    return 'Post-swing track moves away from camera (unlikely for front-camera shot)'
+        return None
+
+    track_reason = _track_unreliable(points)
+    if track_reason:
+        swing_t = (players or {}).get('swingT') if isinstance(players, dict) else None
+        if window_dur > 4.2:
+            # Do not report a single swing time for a long multi-delivery range.
+            swings = (players or {}).get('swings') if isinstance(players, dict) else None
+            cand_windows = []
+            if isinstance(swings, list):
+                for sw in swings[:8]:
+                    t = sw.get('t') if isinstance(sw, dict) else None
+                    if isinstance(t, (int, float)):
+                        cand_windows.append({'t': round(float(t),2), 'start': round(max(0.0, float(t)-1.0),2), 'end': round(float(t)+1.5,2)})
+            reason = f'Range too long ({window_dur:.1f}s): select one delivery. Ball not tracked ({track_reason.lower()}).'
+            if cand_windows:
+                reason += f' Candidate swing windows: ' + ', '.join([f"{w['start']:.1f}-{w['end']:.1f}s" for w in cand_windows])
+            reason += ' No single delivery selected.'
+        elif swing_t is not None:
+            reason = f'Ball not tracked ({track_reason.lower()}); swing detected at {swing_t:.2f}s (swing-only, no ball speed/direction).'
+        else:
+            reason = f'Ball not tracked ({track_reason.lower()}).'
+        if base.get('batterUnreliable'):
+            reason = 'Batter detection unreliable; ' + reason
+        warn2 = list(warnings)
+        # Range too long: do not treat as one shot.
+        if window_dur > 4.2:
+            warn2 = [{'id': 'range-too-long', 'level': 'warn', 'label': 'Range too long: select one delivery', 'detail': f'Selected range is {window_dur:.1f}s. Select a single delivery (about 2-4s) so ball selection is not ambiguous.'}] + warn2
+        # Ball likely too small to detect (far-end tiny batter box).
+        batter_box = (players or {}).get('batter') if isinstance(players, dict) else None
+        if batter_box and len(batter_box) >= 4:
+            bw = abs(float(batter_box[2]) - float(batter_box[0]))
+            if bw < 40:
+                warn2 = [{'id': 'ball-too-small', 'level': 'warn', 'label': 'Ball too small to track at this distance', 'detail': f'Batter box is only {bw:.0f}px wide in the analysed frame; the ball is likely too small to detect reliably.'}] + warn2
+        return {
+            **base,
+            'ok': False,
+            'held': True,
+            'reason': reason,
+            'partialSwingOnly': (swing_t is not None) and (window_dur <= 4.2),
+            'swingT': None if window_dur > 4.2 else swing_t,
+            'tracksFound': len(tracks),
+            'points': points,
+            'alternatives': alternatives,
+            'players': players,
+            'candidates': [{'start': round(max(aw_start, float(w['start'])),2), 'end': round(min(aw_end, float(w['end'])),2), 't': w['t'], 'source':'swing-window', 'label':'Candidate delivery window'} for w in (cand_windows if window_dur > 4.2 else [])],
+            'warnings': warn2 + _player_warnings(players),
+            'contactConfirmed': bool((players or {}).get('contact')) if isinstance(players, dict) else False,
+        }
+
+    # Expose a minimal no-fabrication debug trail for regression tests/callers.
+    base['trackDebug'] = {
+        'primaryPoints': len(points),
+        'alternativeCount': len(alternatives),
+        'primaryDurationS': round((points[-1]['t'] - points[0]['t']), 3) if len(points) > 1 else 0,
+    }
+    # Range too long: do not treat as one shot.
+    if window_dur > 4.2:
+        warnings = [{'id': 'range-too-long', 'level': 'warn', 'label': 'Range too long: select one delivery', 'detail': f'Selected range is {window_dur:.1f}s. Select a single delivery (about 2-4s) so ball selection is not ambiguous.'}] + warnings
+    # Ball likely too small to detect (far-end tiny batter box).
+    batter_box = (players or {}).get('batter') if isinstance(players, dict) else None
+    if batter_box and len(batter_box) >= 4:
+        bw = abs(float(batter_box[2]) - float(batter_box[0]))
+        if bw < 40:
+            warnings = [{'id': 'ball-too-small', 'level': 'warn', 'label': 'Ball too small to track at this distance', 'detail': f'Batter box is only {bw:.0f}px wide in the analysed frame; the ball is likely too small to detect reliably.'}] + warnings
+    out = {
+        **base,
         'ok': True,
-        'detector': used,
-        'fps': round(clip['fps'], 2),
-        'sampleFps': round((len(grays) - 1) / span, 2),
-        'frames': len(grays),
-        'width': clip['width'], 'height': clip['height'],
-        'points': _to_points(tracks[0], s),
-        'alternatives': [_to_points(t, s) for t in tracks[1:]],
+        'tracksFound': len(tracks),
+        'points': points,
+        'alternatives': alternatives,
         'players': players,
-        **events,
         'warnings': warnings + _player_warnings(players),
     }
+    try:
+        from plausibility import evaluate as _eval_plaus
+        pl = _eval_plaus(out, warnings=out.get('warnings') or [])
+        out['plausibility'] = pl
+        if pl.get('held'):
+            out['ok'] = False
+            out['reason'] = 'Held: ' + '; '.join(pl.get('reasons') or ['implausible result'])
+            out['held'] = True
+    except Exception:
+        pass
+    return out
 
 
 def _scene_warnings(segs, scene, motion):
@@ -324,11 +860,17 @@ def _scene_warnings(segs, scene, motion):
         out.append({'id': 'server-cuts', 'level': 'warn', 'label': f'Edited clip: {len(segs)} camera shots',
                     'detail': f"Ball tracked only within the shot {scene['start']:.1f}–{scene['end']:.1f} s; "
                               'replays, close-ups and other shots were ignored.'})
-    if motion and motion.get('moving'):
+    if motion and motion.get('moving') and motion.get('ok', True):
+        zoom = motion.get('zoomPct')
+        pan = motion.get('panPct')
+        detail = "The camera moved during the delivery"
+        if isinstance(zoom, (int, float)) and isinstance(pan, (int, float)):
+            detail += f" (zoom {zoom:.0f}%, pan {pan:.0f}% of the frame)."
+        else:
+            detail += "."
+        detail += " Speed, length, line and direction need a fixed camera, so they are held."
         out.append({'id': 'server-camera-moving', 'level': 'error', 'label': 'TV camera zoomed or panned',
-                    'detail': f"The camera moved during the delivery (zoom {motion['zoomPct']:.0f}%, pan "
-                              f"{motion['panPct']:.0f}% of the frame). Speed, length, line and direction need a "
-                              'fixed camera, so they are held.'})
+                    'detail': detail})
     return out
 
 
@@ -349,8 +891,15 @@ def _warnings(clip, model_fallback):
         out.append({'id': 'server-times', 'level': 'warn', 'label': 'Video has no usable timestamps',
                     'detail': 'Times were rebuilt from the frame rate.'})
     if clip.get('truncated'):
-        out.append({'id': 'server-truncated', 'level': 'warn', 'label': f'Only the first {int(MAX_SECONDS)} s analysed',
-                    'detail': 'Trim the clip to one delivery.'})
+        rs = clip.get('requestedStart')
+        re_ = clip.get('requestedEnd')
+        if clip.get('windowed') and rs is not None and re_ is not None:
+            out.append({'id': 'server-window', 'level': 'info',
+                        'label': 'Selected section analysed',
+                        'detail': f"Only the selected section {rs:.1f}–{re_:.1f} s was analysed."})
+        else:
+            out.append({'id': 'server-truncated', 'level': 'warn', 'label': f'Only the first {int(MAX_SECONDS)} s analysed',
+                        'detail': 'Trim the clip to one delivery.'})
     if (clip.get('width') or 0) < 320:
         out.append({'id': 'server-res', 'level': 'warn', 'label': f"Low resolution video ({clip.get('width')} px wide)",
                     'detail': 'The ball is only a few pixels: size-based depth is unreliable.'})

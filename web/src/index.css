@@ -1,0 +1,17 @@
+@import "tailwindcss";
+
+/* Tailwind v4 theme tokens for Cricket Percept / CricCross style */
+@theme {
+  --color-cc-bg: #020202;
+  --color-cc-bg-1: #0b0b0b;
+  --color-cc-bg-2: #121212;
+  --color-cc-bg-3: #181818;
+  --color-cc-line: #262626;
+  --color-cc-line-hi: #383838;
+  --color-cc-ink: #f4f4f1;
+  --color-cc-muted: #a2a29c;
+  --color-cc-lime: #d0fd20;
+  --color-cc-red: #ee3533;
+  --font-display: "Big Shoulders Display", "Arial Narrow", sans-serif;
+  --font-sans: "Archivo", system-ui, -apple-system, sans-serif;
+}

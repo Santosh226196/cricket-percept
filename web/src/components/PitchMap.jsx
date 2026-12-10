@@ -1,6 +1,5 @@
 import { HALF_PITCH_W, PITCH_W } from "../lib/pitch";
 import { PITCH_M, STUMP_W } from "../lib/cricketMath";
-import "./PitchMap.css";
 
 const fmt = (n, d = 1) => (Number.isFinite(n) ? n.toFixed(d) : "–");
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
