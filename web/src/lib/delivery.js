@@ -3,7 +3,7 @@
 // a valid bowling trajectory without bat contact is a dot ball, not an error.
 import { PITCH_M, bowlSpeed } from "./cricketMath.js";
 import { batterPower, bowlReport, findContact, shotReport, validateBowl, validateShot } from "./pitch.js";
-import { estimateRuns, isDot, runsFromShot } from "./match.js";
+import { estimateRuns, isDot } from "./match.js";
 import { battingAngles, bowlingAngles } from "./angles.js";
 import { flightCheck, mergeCheck } from "./trackGuard.js";
 
@@ -93,9 +93,10 @@ function bowlingFields(bowl, world, { hand = "right", contactT = null, pitchLen 
 }
 
 /** Batting record for a genuine shot. */
-function shotBall(world, shot, { side = "batting", contact = null, bowlAngles = null, bowlData = null, hand = "right", pitchLen = PITCH_M, ...rest }) {
+function shotBall(world, shot, { side = "batting", contact = null, bowlAngles = null, bowlData = null, hand = "right", pitchLen = PITCH_M, runOpts = {}, ...rest }) {
   const power = batterPower(shot);
-  const runs = runsFromShot(shot);
+  const runDetail = estimateRuns(shot, { hand, pitchLen, ...runOpts });
+  const runs = runDetail.runs;
   const post = contact == null ? world : world.slice(contact);
   const landing = shot?.path?.[shot.path.length - 1] ?? null;
   return {
@@ -116,7 +117,7 @@ function shotBall(world, shot, { side = "batting", contact = null, bowlAngles = 
     runs,
     batterRuns: runs,
     dot: isDot(runs),
-    runDetail: estimateRuns(shot),
+    runDetail,
     landing: landing ? { x: landing.x, z: landing.z } : null,
     angles: { bowl: bowlAngles, bat: battingAngles(shot, post, hand) },
     path: post,
@@ -132,8 +133,9 @@ function shotBall(world, shot, { side = "batting", contact = null, bowlAngles = 
  */
 export function analyseDelivery(world, {
   side = "bowling", hand = "right", pitchLen = PITCH_M, ropeM = 65,
-  id, n, ms,
+  fieldKey, level, venue = "open", id, n, ms,
 } = {}) {
+  const runOpts = { ropeM, fieldKey, level };
   if (!Array.isArray(world) || world.length < 4) {
     return { ok: false, reason: "Not enough tracked ball frames — record from release to the batter." };
   }
@@ -166,7 +168,7 @@ export function analyseDelivery(world, {
   const post = batContact ? world.slice(contact) : [];
   // A direction needs a few frames of flight: 2–4 points after "contact" are a
   // bounce tail or noise and would out-vote the real shot on another track.
-  const candidate = post.length >= MIN_SHOT_POINTS ? shotReport(post, { hand, ropeM }) : null;
+  const candidate = post.length >= MIN_SHOT_POINTS ? shotReport(post, { hand, ropeM, venue }) : null;
   const candidateCheck = validateShot(candidate);
   const shot = batContact && candidateCheck.ok ? candidate : null;
   const contactUsed = batContact ? contact : null;
@@ -178,7 +180,7 @@ export function analyseDelivery(world, {
   if (side === "batting") {
     if (shot) {
       return { ok: true, ball: shotBall(world, shot, {
-        side, hand, contact: contactUsed, bowlAngles, id, n, ms, pitchLen,
+        side, hand, contact: contactUsed, bowlAngles, id, n, ms, pitchLen, runOpts,
         bowlData: bowlCheck.ok ? { ...bowlingFields(bowl, world, { hand, contactT, pitchLen }), pace: bowlSpeed(deliveryOnly, { pitchLen }), bowlReport: bowl } : null,
       }) };
     }
@@ -224,7 +226,8 @@ export function analyseDelivery(world, {
   }
   const measured = bowlSpeed(deliveryOnly, { pitchLen });
   const power = shot ? batterPower(shot) : null;
-  const runs = runsFromShot(shot);
+  const runDetail = estimateRuns(shot, { hand, pitchLen, ...runOpts });
+  const runs = runDetail.runs;
   const ball = {
     ...base({ id, n, ms, side: "bowling", hand }),
     ...bowlingFields(bowl, world, { hand, contactT, pitchLen }),
@@ -240,7 +243,7 @@ export function analyseDelivery(world, {
     batterRuns: runs,
     dot: isDot(runs),
     pace: measured,
-    runDetail: estimateRuns(shot),
+    runDetail,
     path: world,
     report: bowl,
     shotResult: shot,

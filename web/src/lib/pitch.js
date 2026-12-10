@@ -3,7 +3,7 @@
 //   origin = batter's stumps on the ground, +z toward the bowler, y up,
 //   +x = off side for a right-handed batter (see relativeX below).
 
-import { BALL_D, BALL_R, PITCH_M, STUMP_W, fitLaunch, shotResult, toWorld } from "./cricketMath.js";
+import { BALL_D, BALL_R, PITCH_M, STUMP_W, fitLaunch, shotResult, toWorld, unroll } from "./cricketMath.js";
 import { fitDepth, sizeTrend } from "./depth.js";
 
 export const PITCH_W = 3.05;            // 10 ft
@@ -60,7 +60,8 @@ function smooth(values, half = 2) {
  * Camera depth of a ball rolling on the ground at pixel row v: where the
  * pixel's ray meets the plane y = ball radius. Null at or above the horizon.
  */
-export function groundDepth(v, cam) {
+export function groundDepth(v, cam, u = cam.cx) {
+  if (cam.rollDeg) v = unroll(u, v, cam).v;
   const th = (cam.tiltDeg * Math.PI) / 180;
   const den = Math.sin(th) - ((cam.cy - v) / cam.f) * Math.cos(th);
   if (!(den > 1e-4)) return null;
@@ -79,7 +80,7 @@ export function trackToWorld(points, cam, { smoothHalf = 2, regularize = true, g
   if (Number.isFinite(groundFrom) && Number.isFinite(cam.f)) {
     ds = ds.map((d, i) => {
       if (points[i].t < groundFrom) return d;
-      const zc = groundDepth(points[i].v, cam);
+      const zc = groundDepth(points[i].v, cam, points[i].u);
       return zc ? (cam.f * BALL_D) / zc : d;
     });
     regularize = false;              // ground depth is already smooth: no size noise to fit away
@@ -365,13 +366,57 @@ export function shotDirection(launch, hand = "right") {
   };
 }
 
-export function shotReport(points, { hand = "right", ropeM = 65 } = {}) {
+/**
+ * The part of a shot that is still free flight. The launch fit assumes one
+ * ballistic arc, so points after the ball hits a net or a wall must not be in
+ * it. Cuts at the first clear reversal of the ball's direction. Nets: at most
+ * `maxS` seconds of flight are used, because the net is never far away.
+ * (A ground bounce is not cut: height from one camera is too noisy to see it.)
+ * @returns {{ points, cut: null|"net"|"time", keptS }}
+ */
+export function freeFlight(points, { venue = "open", maxS = 0.5, minPoints = 5 } = {}) {
+  const pts = (points || []).filter((p) => [p?.t, p?.x, p?.y, p?.z].every(Number.isFinite));
+  const done = (n, cut) => ({ points: pts.slice(0, n), cut, keptS: n > 1 ? pts[n - 1].t - pts[0].t : 0 });
+  if (pts.length <= minPoints) return done(pts.length, null);
+  // Reference direction: the median step over the first third. "Contact" can
+  // sit a frame or two early, so the first steps may still be the ball coming in.
+  const k0 = Math.min(pts.length - 1, Math.max(minPoints, Math.floor(pts.length / 3)));
+  const med = (a) => { const b = [...a].sort((p, q) => p - q); return b[Math.floor(b.length / 2)]; };
+  const steps = pts.slice(1, k0 + 1).map((p, i) => ({ x: p.x - pts[i].x, z: p.z - pts[i].z }));
+  const dx0 = med(steps.map((q) => q.x)), dz0 = med(steps.map((q) => q.z));
+  const n0 = Math.hypot(dx0, dz0);
+  let best = -Infinity, bestAt = 0, reversal = n0 > 0.02;
+  for (let i = minPoints; i < pts.length; i++) {
+    if (venue === "nets" && pts[i].t - pts[0].t > maxS) return done(i, "time");
+    // Reversal: progress along the launch direction falls clearly back from
+    // its best, two points in a row (depth from one camera is noisy, so a
+    // single step back means nothing). The first few points are left out of
+    // "best": an early contact frame may still be the ball coming in.
+    if (reversal && i + 1 < pts.length) {
+      const along = (p) => ((p.x - pts[0].x) * dx0 + (p.z - pts[0].z) * dz0) / n0;
+      if (along(pts[i - 1]) > best) { best = along(pts[i - 1]); bestAt = i - 1; }
+      const drop = Math.max(0.5, best * 0.15);
+      // A "reversal" inside the reference window means the window itself was
+      // the ball coming in: the direction is unknown, so cut nothing.
+      if (best - along(pts[i]) > drop && best - along(pts[i + 1]) > drop) {
+        if (bestAt + 1 <= k0) { reversal = false; continue; }
+        return done(bestAt + 1, "net");
+      }
+    }
+  }
+  return done(pts.length, null);
+}
+
+export function shotReport(points, { hand = "right", ropeM = 65, venue = "open" } = {}) {
   if (!points || points.length < 3) return null;
-  const result = shotResult(points, { ropeM });
+  const free = freeFlight(points, { venue });
+  const use = free.points.length >= 3 ? free.points : points;
+  const result = shotResult(use, { ropeM });
   if (!result) return null;
-  const launch = fitLaunch(points);
+  const launch = fitLaunch(use);
   const direction = shotDirection(launch, hand);
-  return { ...result, launch, direction, directionQuality: directionQuality(points, launch, direction) };
+  return { ...result, launch, direction, directionQuality: directionQuality(use, launch, direction),
+    flightCut: free.cut, flightUsedS: Math.round(free.keptS * 100) / 100 };
 }
 
 /**

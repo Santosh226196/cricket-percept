@@ -14,6 +14,7 @@ import numpy as np
 from broadcast_video import camera_motion, detect_wicket, scene_cuts, scenes as split_scenes
 from detect import candidates, colour_candidates
 from players import analyse_players
+from batfirst import find_shot
 from track import build_tracks, pick_ball_track
 
 MAX_SECONDS = 20.0
@@ -289,6 +290,40 @@ def analyse_clip(path, detector=None, assist=None):
         warnings.append({'id': 'server-swamped', 'level': 'warn', 'label': 'Ball not traceable in moving shots',
                          'detail': f'{swamped} of {len(grays)} frames moved as a whole (camera zoom/pan), '
                                    'so no ball could be separated from the background there.'})
+    # Batter first: a full-resolution colour pass that accepts only a delivery
+    # that reaches the batter followed by a shot leaving the bat (batfirst.py).
+    # When it finds one it is the ball, ahead of anything the general pass picked.
+    bat_first = None
+    if not custom:
+        try:
+            bat_first = find_shot(path)
+        except Exception:  # noqa: BLE001 - an extra pass must never lose the ball
+            bat_first = None
+    if bat_first:
+        span = max(1e-6, times[-1] - times[0])
+        work = [{**p, 'u': p['u'] / s, 'v': p['v'] / s, 'd': p['d'] / s} for p in bat_first['points']]
+        try:
+            players = analyse_players(clip['colors'], times, work, scale=s)
+        except Exception as exc:  # noqa: BLE001
+            players = {'error': str(exc)}
+        if isinstance(players, dict) and 'error' not in players:
+            # The contact is where the delivery meets the shot: measured, not guessed.
+            players = {**players, 'contact': {**bat_first['contact'], 'source': 'bat-first'},
+                       'swingT': bat_first['contact']['t'], 'swingCentre': 'contact'}
+        return {
+            'ok': True,
+            'detector': f"bat-first-{bat_first['colour']}",
+            'fps': round(clip['fps'], 2),
+            'sampleFps': round((len(grays) - 1) / span, 2),
+            'frames': len(grays),
+            'width': clip['width'], 'height': clip['height'],
+            'points': bat_first['points'],
+            'alternatives': [],
+            'batFirst': {'contact': bat_first['contact'], 'deliveryN': bat_first['deliveryN'], 'shotN': bat_first['shotN']},
+            'players': players,
+            **events,
+            'warnings': warnings + _player_warnings(players),
+        }
     if not tracks:
         if wicket:
             # No ball flight, but the stumps were seen being hit: still a result.

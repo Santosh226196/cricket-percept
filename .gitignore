@@ -1,7 +1,6 @@
 # Python
 service/.venv/
 service/__pycache__/
-service/machines/
 service/models/*.pt
 *.pyc
 *.pyo
@@ -13,3 +12,11 @@ web/dist/
 
 # Misc
 .DS_Store
+
+# Downloaded test videos (Pexels, free licence) — too large for git
+test-clips/
+
+# BallNet training: background frames, labelled clips, checkpoints, training env
+service/ballnet/data/
+service/ballnet/models/*.pt
+service/.venv-train/

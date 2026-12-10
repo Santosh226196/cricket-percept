@@ -253,3 +253,9 @@
 .mc-tracking>h2{margin:0 0 10px;font-size:.95rem;letter-spacing:.06em;text-transform:uppercase;color:#dceaf4}
 @media(min-width:1100px){.mc-tracking .bt{grid-template-columns:1fr 1fr;align-items:start}.mc-tracking .bt-head{grid-column:1/-1}}
 @media(max-width:360px){.mcx-tabs button{font-size:.7rem}}
+
+/* tap-to-set shot direction */
+.mc-dirfix{display:grid;gap:8px;margin:8px 0}
+.mc-dirfix>button{justify-self:start;background:var(--ink,#0b1a24);border:1px solid #7bd389;color:inherit;border-radius:8px;padding:8px 12px;font:inherit;font-size:.88rem;font-weight:700;cursor:pointer}
+.mc-dirfix>button.on{background:#1d5a3a}
+.mc-cam-result{margin-top:10px}

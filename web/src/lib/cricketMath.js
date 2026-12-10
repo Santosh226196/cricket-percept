@@ -5,7 +5,7 @@ export const BALL_D = 0.0713;      // cricket ball diameter (m) ~ 71.3 mm
 export const BALL_R = BALL_D / 2;
 export const STUMP_W = 0.2286;     // 9 inches
 export const G = 9.81;
-const DRAG_K = 0.006;              // 0.5*rho*Cd*A/m for a cricket ball (1/m)
+export const DRAG_K = 0.006;             // 0.5*rho*Cd*A/m for a cricket ball (1/m)
 
 /* ───────────── BOWLER: speed ─────────────
    Ball covers the pitch between release and the batting crease.
@@ -76,21 +76,52 @@ export const focalFromFov = (w, h, diagFovDeg = 69) =>
   Math.hypot(w, h) / 2 / Math.tan((diagFovDeg * Math.PI) / 360);
 
 /* mark = { t, u, v, d }  → pixel centre (u,v), ball diameter in px
-   cam  = { f, cx, cy, height, tiltDeg, z0, facing }
+   cam  = { f, cx, cy, height, tiltDeg, z0, facing, x0?, yawDeg?, rollDeg? }
    World: origin = batter's stumps (ground), +z toward bowler, y up.
-   facing = -1 camera behind bowler looking at batter, +1 behind batter.  */
+   facing = -1 camera behind bowler looking at batter, +1 behind batter.
+   x0, yawDeg, rollDeg come from stump calibration (stumpCalib.js): the phone
+   off the pitch line, turned left/right, or not held level. All default 0. */
+
+/** Pixel with the phone's roll removed (as if it were held level). */
+export function unroll(u, v, cam) {
+  const r = ((cam.rollDeg || 0) * Math.PI) / 180;
+  if (!r) return { u, v };
+  const du = u - cam.cx, dv = v - cam.cy, c = Math.cos(r), s = Math.sin(r);
+  return { u: cam.cx + du * c + dv * s, v: cam.cy - du * s + dv * c };
+}
+
 export function toWorld(mark, cam) {
+  const { u, v } = unroll(mark.u, mark.v, cam);
   const zc = (cam.f * BALL_D) / mark.d;            // depth from ball size
-  const xc = ((mark.u - cam.cx) * zc) / cam.f;
-  const yc = ((cam.cy - mark.v) * zc) / cam.f;
+  const xc = ((u - cam.cx) * zc) / cam.f;
+  const yc = ((cam.cy - v) * zc) / cam.f;
   const th = (cam.tiltDeg * Math.PI) / 180;
   const fwd = yc * Math.sin(th) + zc * Math.cos(th);
+  const ps = ((cam.yawDeg || 0) * Math.PI) / 180;
+  const xh = xc * Math.cos(ps) + fwd * Math.sin(ps);
+  const fh = -xc * Math.sin(ps) + fwd * Math.cos(ps);
   return {
     t: mark.t,
-    x: cam.facing * xc,
+    x: (cam.x0 || 0) + cam.facing * xh,
     y: cam.height + yc * Math.cos(th) - zc * Math.sin(th),
-    z: cam.z0 + cam.facing * fwd,
+    z: cam.z0 + cam.facing * fh,
   };
+}
+
+/** World point → pixel { u, v, zc } (the inverse of toWorld); null behind the camera. */
+export function project(p, cam) {
+  const dx = (p.x - (cam.x0 || 0)) * cam.facing, dz = (p.z - cam.z0) * cam.facing, dy = p.y - cam.height;
+  const ps = ((cam.yawDeg || 0) * Math.PI) / 180, th = (cam.tiltDeg * Math.PI) / 180;
+  const xc = dx * Math.cos(ps) - dz * Math.sin(ps);
+  const fwd = dx * Math.sin(ps) + dz * Math.cos(ps);
+  const yc = fwd * Math.sin(th) + dy * Math.cos(th);
+  const zc = fwd * Math.cos(th) - dy * Math.sin(th);
+  if (!(zc > 1e-3)) return null;
+  const u0 = cam.cx + (cam.f * xc) / zc, v0 = cam.cy - (cam.f * yc) / zc;
+  const r = ((cam.rollDeg || 0) * Math.PI) / 180;
+  if (!r) return { u: u0, v: v0, zc };
+  const du = u0 - cam.cx, dv = v0 - cam.cy, c = Math.cos(r), s = Math.sin(r);
+  return { u: cam.cx + du * c - dv * s, v: cam.cy + du * s + dv * c, zc };
 }
 
 function linfit(ts, vs) {
@@ -138,7 +169,19 @@ export function simulateFlight(s, { dt = 0.002 } = {}) {
     if (i % 25 === 0) path.push({ x, y, z, t });
     if (y <= BALL_R && vy < 0) { path.push({ x, y: BALL_R, z, t }); break; }
   }
-  return { landing: { x, z }, vLand: { vx, vz }, flightTime: t, maxHeight: maxH, path };
+  return { landing: { x, z }, vLand: { vx, vy, vz }, flightTime: t, maxHeight: maxH, path };
+}
+
+/* Bounce and roll after the ball lands. A ball skimming in keeps most of its
+   speed; one dropping steeply out of the sky loses most of it. The outfield
+   then slows it at a constant rate. Shared by the run predictor and shotResult. */
+export const ROLL_DECEL = 2.2;     // m/s², an ordinary club outfield
+export function rollAfterBounce({ vx = 0, vy = 0, vz = 0 } = {}) {
+  const vh = Math.hypot(vx, vz);
+  const steep = Math.atan2(Math.abs(vy), Math.max(1e-6, vh));
+  const keep = clampNum(0.85 - 0.6 * Math.sin(steep), 0.35, 0.85);
+  const v0 = vh * keep;
+  return { v0, keep, decel: ROLL_DECEL, rollM: (v0 * v0) / (2 * ROLL_DECEL), rollS: v0 / ROLL_DECEL };
 }
 
 /* Distance from the batter's stumps + run classification. */
@@ -147,8 +190,7 @@ export function shotResult(points, { ropeM = 65 } = {}) {
   const launch = fitLaunch(points);
   const fl = simulateFlight(launch);
   const landDist = Math.hypot(fl.landing.x, fl.landing.z);
-  const vh = Math.hypot(fl.vLand.vx, fl.vLand.vz);
-  const rollM = (0.55 * vh) ** 2 / (2 * 3.5);          // bounce loss + grass friction (estimate)
+  const { rollM } = rollAfterBounce(fl.vLand);
   const exitMs = Math.hypot(launch.vx, launch.vy, launch.vz);
   let runs, label;
   if (landDist >= ropeM)             { runs = 6; label = "SIX"; }

@@ -118,6 +118,8 @@ async def auto_loop():
 def health():
     return {
         'ok': True, 'source': SOURCE, 'machine': type(machine).__name__,
+        'machineReady': machine.ready(),
+        'machineError': getattr(machine, 'error', '') or None,
         'balls': state['count'],
         'detector': detector.kind,
         'model': detector.path or None,
@@ -135,7 +137,7 @@ CLIP_EXT = {'video/mp4': '.mp4', 'video/quicktime': '.mov', 'video/webm': '.webm
 # Same bytes in → same track out. The track is a few KB, so caching it is cheap
 # and makes re-uploading a clip instant *and* byte-for-byte identical. The key
 # includes the detector setup; bump CACHE_VERSION when the engine maths changes.
-CACHE_VERSION = 'clip-v3'
+CACHE_VERSION = 'clip-v4'
 CLIP_CACHE = OrderedDict()
 CLIP_CACHE_MAX = 16
 

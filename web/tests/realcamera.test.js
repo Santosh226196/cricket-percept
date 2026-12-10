@@ -58,7 +58,7 @@ function film(cam, pts, noise, seed) {
     .map((m) => ({ ...m, u: m.u + r(), v: m.v + r(), d: Math.max(2, m.d * (1 + 2 * noise * r())) }));
 }
 /** What the app does with a clip: the camera position is unknown to it. */
-function analyse(setup, deg, { fps = 60, noise = 0.1, seed = 1, split = null } = {}) {
+function analyse(setup, deg, { fps = 60, noise = 0.1, seed = 1, split = null, cameraEnd, hand = "right" } = {}) {
   const cam = phone(setup);
   const { pts, contactT } = play(deg, fps);
   const marks = film(cam, pts, noise, seed);
@@ -69,7 +69,7 @@ function analyse(setup, deg, { fps = 60, noise = 0.1, seed = 1, split = null } =
     res = split === "shot-only" ? { pts: shot } : split === "shot-first" ? { pts: shot, alternatives: [{ pts: del }] } : { pts: del, alternatives: [{ pts: shot }] };
   }
   const out = analyseClipTracks({ ...res, width: cam.W, height: cam.H },
-    { cam: { f: focalFromFov(cam.W, cam.H), height: 1.6, tiltDeg: 5 }, side: "batting", hand: "right" });
+    { cam: { f: focalFromFov(cam.W, cam.H), height: 1.6, tiltDeg: 5 }, side: "batting", hand, ...(cameraEnd ? { cameraEnd } : {}) });
   return out.ok && Number.isFinite(out.ball.angleDeg) ? out.ball : null;
 }
 
@@ -89,6 +89,11 @@ for (const [name, setup] of Object.entries(SETUPS)) {
       const b = analyse(setup, deg, { fps, seed });
       if (!b) continue;
       assert.equal(Math.sign(b.angleDeg), Math.sign(deg), `${shot} (${deg}°) at ${fps} fps read as ${b.shot} (${Math.round(b.angleDeg)}°)`);
+      // The run projection is drawn on the same side as the shot.
+      const proj = b.runDetail?.projection;
+      assert.ok(proj, `${shot}: no run projection`);
+      assert.equal(Math.sign(proj.landing.x), Math.sign(deg), `${shot}: projection on the wrong side`);
+      assert.equal(proj.runs, b.runs);
     }
   });
 
@@ -149,4 +154,36 @@ test("field report: phone at the umpire's spot, delivery hidden by the bowler �
       assert.notEqual(b.camera.source, "clip", "camera end must not be read from the shot");
     }
   }
+});
+
+/* Camera fixed in front of the batter (phone behind the bowler's stumps). */
+test("fixed camera in front of the batter: mid-off stays mid-off and mid-on stays mid-on", () => {
+  let n = 0;
+  for (const setup of [{ back: 6 }, { back: 1.5, W: 720, H: 1280 }]) {
+    for (const [deg, name] of [[18, "mid-off"], [-18, "mid-on"], [45, "cover"], [-45, "square leg"]]) {
+      for (const split of [null, "shot-first", "delivery-first", "shot-only"]) for (const seed of [1, 2, 3]) for (const fps of [30, 60]) {
+        const b = analyse(setup, deg, { split, seed, fps, cameraEnd: "front", noise: 0.12 });
+        if (!b) continue;
+        n++;
+        assert.equal(b.camera.end, "bowler");
+        assert.equal(b.camera.source, "fixed");
+        assert.equal(Math.sign(b.angleDeg), Math.sign(deg), `${name} (${split || "continuous"}, seed ${seed}, ${fps} fps) read as ${b.shot} (${Math.round(b.angleDeg)}°)`);
+        if (name === "mid-off") assert.doesNotMatch(b.shot, /on|leg/i);
+        if (name === "mid-on") assert.doesNotMatch(b.shot, /off|cover|point/i);
+      }
+    }
+  }
+  assert.ok(n >= 40, `only ${n} shots analysed`);
+});
+
+test("fixed camera in front of a left-hander: off and leg follow the batter", () => {
+  let n = 0;
+  for (const [deg, name] of [[18, "mid-off"], [-18, "mid-on"]]) for (const seed of [1, 2, 3]) {
+    // A left-hander's off side is the other way round on the ground.
+    const b = analyse({ back: 6 }, -deg, { seed, cameraEnd: "front", hand: "left" });
+    if (!b) continue;
+    n++;
+    assert.equal(Math.sign(b.angleDeg), Math.sign(deg), `LH ${name} read as ${b.shot} (${Math.round(b.angleDeg)}°)`);
+  }
+  assert.ok(n >= 4, `only ${n} left-hand shots analysed`);
 });

@@ -1,0 +1,2 @@
+train windows 1080, val windows 360, real labelled frames 0, device mps
+current detector: {"recall": 0.5941043083900227, "falsePerFrame": 138.045, "bySize": {"large 6px+": 0.789, "small 3-6px": 0.513, "tiny <3px": 0.36}}

@@ -14,6 +14,7 @@ export const CAMERA_ENDS = {
 
 /** Camera position for an end: 4 m behind the stumps at that end, looking down the pitch. */
 export function camForEnd(end, base = {}, pitchLen = PITCH_M) {
+  if (base.calibrated === "stumps") return base;   // measured, not assumed
   return end === "batter"
     ? { ...base, facing: 1, z0: -4 }
     : { ...base, facing: -1, z0: pitchLen + 4 };
@@ -51,6 +52,9 @@ export function detectCameraEnd(pixelPts = [], { firstHalf = true } = {}) {
  * otherwise the setting (default: behind the bowler) is used.
  */
 export function resolveCameraEnd(setting = "auto", detected = {}) {
+  // "front": the phone is always in front of the batter (behind the bowler's
+  // stumps). Fixed by the user, so the clip never switches it.
+  if (setting === "front") return { end: "bowler", source: "fixed", overridden: false };
   const fallback = setting === "batter" ? "batter" : "bowler";
   if (detected?.end && detected.confidence === "high") {
     return { end: detected.end, source: "clip", overridden: setting !== "auto" && setting !== detected.end };

@@ -107,3 +107,12 @@ test("fitDepth finds the bat-contact kink and ignores outliers", () => {
   assert.ok(fit.knots.some((k) => Math.abs(k - 0.4) < 0.05), `knots ${fit.knots}`);
   assert.ok(Math.abs(fit.predict(ts[10]) - (20 - 30 * ts[10])) < 0.5);
 });
+
+test("a fixed in-front-of-batter camera is never switched by the clip", () => {
+  for (const detected of [{ end: "batter", confidence: "high" }, { end: "batter", confidence: "medium" }, { end: null, confidence: "low" }]) {
+    const r = resolveCameraEnd("front", detected);
+    assert.equal(r.end, "bowler");
+    assert.equal(r.source, "fixed");
+    assert.equal(r.overridden, false);
+  }
+});

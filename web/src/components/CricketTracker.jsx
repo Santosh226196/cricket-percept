@@ -1,3 +1,4 @@
+import { predictFromShot } from "../lib/runPredict";
 import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
 import { PITCH_M, bowlSpeed, focalFromFov, focalFromStumps } from "../lib/cricketMath";
 import { batterPower, bowlReport, findContact, shotReport, trackToWorld, validateBowl, validateShot } from "../lib/pitch";
@@ -75,6 +76,7 @@ export default function CricketTracker() {
     return validateShot(report).ok ? report : null;
   }, [mode, world, hand, rope, pitchLen]);
   const power = useMemo(() => (mode === "batter" ? batterPower(shot) : null), [mode, shot]);
+  const projection = useMemo(() => (shot?.launch ? predictFromShot(shot, { hand, ropeM: rope }) : null), [shot, hand, rope]);
 
   /* ───────── batting power session log ───────── */
   const [session, setSession] = useState(() => {
@@ -561,7 +563,7 @@ export default function CricketTracker() {
               {use3d ? (
                 <Suspense fallback={<p className="ct-note">Loading 3D view…</p>}>
                   <Field3D mode={mode} report={mode === "bowler" ? pitch : shot} points={world}
-                    ropeM={rope} hand={hand} power={power} runs={shot?.runs ?? 0} deliveries={[]} />
+                    ropeM={rope} hand={hand} power={power} runs={shot?.runs ?? 0} deliveries={[]} projection={projection} />
                 </Suspense>
               ) : (
                 <PitchMap mode={mode} report={pitch} points={world} hand={hand} speedKmh={bowl?.kmh} />
