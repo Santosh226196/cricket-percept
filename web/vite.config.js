@@ -6,7 +6,7 @@ export default defineConfig({
   plugins: [react(), tailwindcss()],
   server: {
     host: true,
-    port: Number(process.env.PORT) || 5173,
+    port: Number(process.env.PORT) || 3000,
     allowedHosts: [".ngrok-free.app", ".ngrok-free.dev", ".ngrok.io", ".ngrok.app"],
     proxy: {
       "/ws": { target: "http://localhost:8000", ws: true, changeOrigin: true },
@@ -18,7 +18,7 @@ export default defineConfig({
   },
   preview: {
     host: true,
-    port: Number(process.env.PORT) || 5173,
+    port: Number(process.env.PORT) || 3000,
     allowedHosts: [".ngrok-free.app", ".ngrok-free.dev", ".ngrok.io", ".ngrok.app"],
     proxy: {
       "/ws": { target: "http://localhost:8000", ws: true, changeOrigin: true },

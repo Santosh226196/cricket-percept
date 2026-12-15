@@ -169,7 +169,9 @@ export function analyseClipTracks(res, {
     return { ok: false, reason: `Invalid track input: expected res.pts array, got ${rawPts === null ? 'null' : typeof rawPts}.` };
   }
   if (rawPts.length < 4) {
-    return { ok: false, reason: `Not enough ball positions to analyse (${rawPts.length} point${rawPts.length === 1 ? '' : 's'} provided; need at least 4).` };
+    const bad = rawPts.filter((p) => !(p && [p.t, p.u, p.v].every(Number.isFinite))).length;
+    const noise = bad ? `; ${bad} unusable, so the tracker locked onto noise, not a ball` : "";
+    return { ok: false, reason: `Not enough ball positions to analyse (${rawPts.length} point${rawPts.length === 1 ? '' : 's'} provided${noise}; need at least 4).` };
   }
   const main = cleanPixelTrack(rawPts, { width: w, height: h });
   if (main.pts.length < 4) {
@@ -270,11 +272,14 @@ export function analyseClipTracks(res, {
     const other = camera.end === "batter" ? "bowler" : "batter";
     const alt = runEnd(other, tracks, camC, pitchLen, analysis, calib);
     const canSwitch = alt.result.ok && alt.result.ball.contact && !contactAtWrongEnd(alt.result.ball, pitchLen) && !headingWrong(alt.result.ball);
-    if (canSwitch && cameraEnd === "auto") {
+    if (canSwitch) {
+      // The bat can only meet the ball at the striker's end. A result with the
+      // hit at the bowler's end is impossible and mirrors the shot, so this
+      // overrides even a manual setting (the way a confident clip does), and says so.
+      const manual = cameraEnd !== "auto";
       run = alt;
-      camera = { end: other, source: "contact", overridden: false, confidence: detected.confidence };
-    } else if (canSwitch) {
-      endWarning.push({ id: "camera-end-mismatch", level: "warn", label: "Camera end may be wrong", detail: "Contact location suggests the opposite camera end. Result kept using your selected camera setting." });
+      camera = { end: other, source: "contact", overridden: manual, confidence: detected.confidence };
+      if (manual) endWarning.push({ id: "camera-end-mismatch", level: "warn", label: "Camera end corrected", detail: `Bat contact would be at the bowler's end with the camera behind the ${cameraEnd}; analysed with the camera behind the ${other} instead.` });
     }
   }
 
@@ -283,7 +288,14 @@ export function analyseClipTracks(res, {
     // accept a clear post-contact shot even when delivery was not visible.
     if (side === "batting") {
       const battingRuns = [];
-      for (const end of [endInfo.end, endInfo.end === "batter" ? "bowler" : "batter"]) {
+      // Height does not depend on the camera end: a ball released high that
+      // only comes down is a delivery. Read from the other end it would look
+      // like a "straight drive" leaving the batter, so only the end that sees
+      // it as a delivery may be tried. A shot starts low and rises.
+      const probe = trackToWorld(earliest, camForEnd(endInfo.end, camC, pitchLen)).map((p) => p.y).filter(Number.isFinite);
+      const deliveryShape = probe.length >= 4 && probe[0] > 1.2 && probe[probe.length - 1] < probe[0] - 0.5;
+      const other = endInfo.end === "batter" ? "bowler" : "batter";
+      for (const end of deliveryShape ? [endInfo.end] : [endInfo.end, other]) {
         const camTry = (calib && calibrateFromBatter(calib.players, camForEnd(end, camC, pitchLen), calib.height)) || camForEnd(end, camC, pitchLen);
         const worldsTry = tracks.map((pts) => trackToWorld(pts, camTry)).filter((wl) => wl.length >= 4);
         const r = analyseTracks(worldsTry, { ...analysis, side: "batting", pitchLen });
@@ -292,7 +304,10 @@ export function analyseClipTracks(res, {
       battingRuns.sort((a, b) => (b.result.ball?.path?.length || 0) - (a.result.ball?.path?.length || 0));
       if (battingRuns[0]) {
         run = battingRuns[0];
-        endInfo = { ...endInfo, end: run.end, source: endInfo.source || "batting-shot" };
+        const switched = run.end !== endInfo.end;
+        endInfo = { ...endInfo, end: run.end, source: switched ? "batting-shot" : (endInfo.source || "batting-shot") };
+        // The label must say which end the result was actually computed for.
+        camera = { end: run.end, source: endInfo.source, overridden: endInfo.overridden, confidence: switched ? "low" : detected.confidence };
       }
     }
   }

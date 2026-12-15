@@ -8,9 +8,10 @@ import { compactTrack, fixReversedShot, view3D } from "../lib/track3d";
 import { heightBand } from "../lib/batterMotion";
 import { broadcastChecks, clipKey, switchBallHand, thinWorld } from "../lib/broadcast";
 import { analyseClipWithFallback } from "../lib/serverEngine";
-import { hashBlob, clipCacheGet, clipCacheSet } from "../lib/analysisCache";
+import { analysisCacheKey, clipCacheGet, clipCacheSet, hashBlob } from "../lib/analysisCache";
 import { issue } from "../lib/trackGuard";
 import { analyseClipTracks } from "../lib/clipAnalysis";
+import { canonicalResult } from "../lib/canonical";
 import { applyWicket, resolveWicket, wicketOnlyBall } from "../lib/clipEvents";
 import { clipSegmentsFromTracks } from "../lib/clipSegments";
 import BroadcastChecks from "./BroadcastChecks";
@@ -78,6 +79,11 @@ const fmtClipTime = (seconds) => {
   const minutes = Math.floor(seconds / 60);
   return `${String(minutes).padStart(2, "0")}:${(seconds % 60).toFixed(1).padStart(4, "0")}`;
 };
+/** Clock label from milliseconds (holds/candidate rows store ms). */
+const fmtClock = (ms) => fmtClipTime((Number(ms) || 0) / 1000);
+/** Remove duplicate warnings by id/label/detail (stable order). */
+const uniqueIssues = (items) => [...new Map((items || []).filter(Boolean)
+  .map((w) => [`${w.id || ""}|${w.label || ""}|${w.detail || ""}`, w])).values()];
 /** Live in-page camera only works on https / localhost; native capture works everywhere. */
 const liveCameraAvailable = () => typeof window !== "undefined" && window.isSecureContext && !!navigator.mediaDevices?.getUserMedia;
 
@@ -97,7 +103,6 @@ export default function MatchCentre() {
   const [clipDuration, setClipDuration] = useState(0);
   const [analysisStart, setAnalysisStart] = useState(0);
   const [analysisEnd, setAnalysisEnd] = useState(0);
-  const [timestampText, setTimestampText] = useState("");
   const [clipSegments, setClipSegments] = useState([]);
   const analysisStartRef = useRef(0);
   const analysisEndRef = useRef(0);
@@ -350,10 +355,7 @@ export default function MatchCentre() {
       setValidation(`Range too long (${maxSeconds.toFixed(1)}s): scanning for candidate windows only. Select one 2-4s delivery, then analyze that window.`);
     }
     setAnalysisMeta({ start: startSeconds, end: startSeconds + maxSeconds, requestedAt: new Date().toISOString() });
-    if (Number.isFinite(dur) && dur > 0 && (startSeconds > 0.05 || selectedEnd < dur - 0.05)) {
-      const detail = `Only the selected section ${startSeconds.toFixed(1)}–${selectedEnd.toFixed(1)} s was analysed. Set start/end to include one full delivery.`;
-      fallbacks.push(issue("client-window", "info", "Selected section requested", detail));
-    }
+    // User-selected range is intentional; the UI already shows the exact analyzed range.
     const browserScan = () => scanVideo(videoRef.current, {
       fps, rate, maxSeconds, startSeconds,
       maxFrames: Math.ceil(maxSeconds * 75),
@@ -369,7 +371,12 @@ export default function MatchCentre() {
       // Reuse the exact pixel track from an earlier upload of the same bytes,
       // so the same clip always gives the same report (no re-scan, no drift).
       const clipHash = await hashBlob(srcBlobRef.current).catch(() => null);
-      const cacheKey = clipHash ? `${clipHash}:${startSeconds.toFixed(3)}:${maxSeconds.toFixed(3)}` : null;
+      const cacheKey = analysisCacheKey({
+        hash: clipHash,
+        start: startSeconds,
+        end: startSeconds + maxSeconds,
+        cameraEnd, hand: handRef.current, side, mode: engine, cam,
+      });
       const cachedTrack = clipCacheGet(cacheKey);
       if (engine === "browser" && cachedTrack && !cancelled && analysisAttempt === 0) {
         setPct(1);
@@ -383,6 +390,9 @@ export default function MatchCentre() {
         useServer: engine !== "browser",
         startSeconds,
         endSeconds,
+        // Explicit ranges longer than ~20 s take proportionally longer on the
+        // Python engine; do not abort a correct analysis at the 90 s default.
+        timeoutMs: Math.max(90000, Math.round(maxSeconds * 5000) + 30000),
         cameraEnd,
         hand: handRef.current,
         side,
@@ -398,7 +408,7 @@ export default function MatchCentre() {
         },
       });
       if (res?.serverError) {
-        fallbacks.push(issue("engine", "warn", "Python engine failed, browser scan used", `${res.serverError}. Browser tracking samples fewer frames.`));
+        fallbacks.push(issue("engine", "warn", "Python engine failed, browser scan used", `${String(res.serverError).replace(/\.+$/, "")}. Browser tracking samples fewer frames.`));
       }
       for (const w of res?.warnings || []) {
         fallbacks.push(issue(w.id, w.level || "warn", w.label || "Analysis warning", w.detail || ""));
@@ -416,12 +426,20 @@ export default function MatchCentre() {
       const uniqueWarnings = [...new Map(warningItems.map((w) => [`${w.id || ""}|${w.label}|${w.detail}`, w])).values()]
         .filter((w, _, arr) => !(w?.id === 'server-truncated' && arr.some((x) => x?.id === 'server-window')));
       setAnalysisWarnings(uniqueWarnings);
-      setClipSegments(res && !res.error ? clipSegmentsFromTracks(res, { startSeconds, endSeconds: startSeconds + maxSeconds }) : []);
+      const trackSegments = res ? clipSegmentsFromTracks(res, { startSeconds, endSeconds: startSeconds + maxSeconds }) : [];
+      // A long range on a distant ball often yields no dense web track, but the
+      // engine still reports the delivery windows it saw. Use them so the
+      // operator can pick one instead of getting an empty panel.
+      const serverSegments = (res?.candidates || [])
+        .map((c, i) => ({ id: `server-candidate-${i + 1}`, start: Number(c.start), end: Number(c.end), trackCount: 1, pointCount: Number(c.points?.length) || 0, source: c.source || "server" }))
+        .filter((s) => Number.isFinite(s.start) && Number.isFinite(s.end) && s.end > s.start)
+        .filter((s) => !(Number.isFinite(startSeconds) && (s.start < startSeconds - 0.25 || s.end > startSeconds + maxSeconds + 0.25)));
+      setClipSegments(trackSegments.length ? trackSegments : serverSegments);
       if (rangeTooLong) {
         const warnings = uniqueIssues([...(res?.warnings || []), ...uniqueWarnings, issue("range-too-long", "warn", "Range too long: select one delivery", `Selected range is ${maxSeconds.toFixed(1)}s. Select a delivery window (about 2-4s) from the candidate list, then analyse that window.`)]);
         const selMs = Math.round(startSeconds * 1000);
         setAnalysisMeta({ start: startSeconds, end: startSeconds + maxSeconds, requestedAt: new Date().toISOString(), diagnostics: { ok: false, held: true, rangeTooLong: true, warnings, analysisWindow: res?.analysisWindow || { startSeconds, endSeconds: startSeconds + maxSeconds }, reason: 'Range too long: select one delivery' } });
-        setCurrent({ id: crypto.randomUUID(), n: deliveries.length + 1, t: fmtClock(selMs), ms: selMs, untrusted: true, trustReason: 'Range too long: select one delivery', rangeTooLong: true, shot: 'Select one delivery', contact: false, speed: null, carry: null, angleDeg: null, runs: 0, dot: false, broadcast: `Range too long (${maxSeconds.toFixed(1)}s) - select one delivery`, lengthZone: '–', lengthM: null, line: '–', shotDir: '–' });
+        setCurrent({ id: crypto.randomUUID(), n: deliveries.length + 1, t: fmtClock(selMs), ms, untrusted: true, trustReason: 'Range too long: select one delivery', rangeTooLong: true, shot: 'Select one delivery', contact: false, speed: null, carry: null, angleDeg: null, runs: 0, dot: false, broadcast: `Range too long (${maxSeconds.toFixed(1)}s) - select one delivery`, lengthZone: '–', lengthM: null, line: '–', shotDir: '–' });
         setStatus('done');
         setValidation(`Range too long (${maxSeconds.toFixed(1)}s): select one delivery (about 2-4s). Candidate windows are listed below; no single delivery was logged.`);
         setBusy(false); setAnalysisRequested(false); setRemoteState('idle');
@@ -474,7 +492,6 @@ export default function MatchCentre() {
         setCurrent({
           id: Date.now(), n: deliveries.length + 1, side, hand, ms, engine: res.engine,
           partialSwingOnly: true, untrusted: true, trustReason: res.reason || 'Ball not tracked',
-          broadcast: `Swing detected${Number.isFinite(swingT) ? ` at ${swingT.toFixed(2)}s` : ''}. Ball not tracked — speed/direction held.`,
           runDetail: { reason: res.reason || 'Ball not tracked' },
           players: res.players || null, analysisWindow: res.analysisWindow || null,
           shot: 'Swing detected', contact: false, speed: null, carry: null, angleDeg: null, runs: 0, dot: false, broadcast: 'Swing detected - not logged',
@@ -508,13 +525,15 @@ export default function MatchCentre() {
             const times = track.map((point) => point.t).filter(Number.isFinite);
             return { count: times.length, span: times.length ? Math.max(...times) - Math.min(...times) : 0 };
           }).sort((a, b) => b.span - a.span || b.count - a.count)[0];
+          const noContact = res?.players?.ballReachedBatter === false || !res?.players?.contact;
           const trackDetail = evidence
-            ? ` Best candidate: ${evidence.count} positions over ${evidence.span.toFixed(2)} s; no complete delivery was validated.`
+            ? ` Ball fragment tracked (${evidence.count} positions over ${evidence.span.toFixed(2)} s) but it is not enough confirmed evidence for a delivery result${noContact ? " (no confirmed bat contact / pre+post-contact path)" : ""}.`
             : "";
           const browserDetail = res.warnings?.find((warning) => warning.id === "browser-supplement");
           const browserMessage = browserDetail ? ` ${browserDetail.label}: ${browserDetail.detail}` : "";
           const serverDetail = res.serverError ? ` The analysis API was attempted but could not provide a track: ${res.serverError}.` : "";
-          setStatus("invalid"); setValidation(`${out.reason}${trackDetail}${browserMessage}${serverDetail}`); setBusy(false); setAnalysisRequested(false);
+          const reason = evidence ? "Ball tracked, but not a measurable delivery." : out.reason;
+          setStatus("invalid"); setValidation(`${reason}${trackDetail}${browserMessage}${serverDetail}`); setBusy(false); setAnalysisRequested(false);
           return;
         }
         ball = { ...ball, engine: res.engine, clipKey: clipKey(srcBlobRef.current, dur, startSeconds, startSeconds + maxSeconds), players: res.players || null, ...events };
@@ -543,10 +562,13 @@ export default function MatchCentre() {
       const fatal = (checks.checks || []).filter((c) => c.level === "error" && fatalIds.has(c.id));
       const weakTrack = (ball.path?.length || 0) < 10 || (ball.sampleFps || 0) < 20;
       const cameraMoving = (ball.cameraMotion?.moving === true) || (ball.fallbacks || []).some((f) => f.id === "server-camera-moving");
-      const untrusted = checks.status === "hold" || cameraMoving || weakTrack || fatal.length > 0;
+      let untrusted = checks.status === "hold" || cameraMoving || weakTrack || fatal.length > 0;
       if (untrusted) {
         ball.untrusted = true;
-        ball.trustReason = fatal.map((c) => c.label).join("; ") || (cameraMoving ? "Camera moved/panned" : "Weak tracking");
+        // Name the real reason: any failed check, else motion/weak track.
+        // ("Weak tracking" used to be shown for every other hold.)
+        const errors = (checks.checks || []).filter((c) => c.level === "error").map((c) => c.label);
+        ball.trustReason = fatal.map((c) => c.label).join("; ") || (cameraMoving ? "Camera moved/panned" : weakTrack ? "Weak tracking" : errors.join("; ") || "Result failed broadcast checks");
         ball.broadcast = `Result held: ${ball.trustReason}`;
         ball.directionQuality = { ...(ball.directionQuality || {}), ok: false, reason: ball.trustReason };
         ball.runDetail = { ...(ball.runDetail || {}), reason: `Unreliable result: ${ball.trustReason}. Use fixed camera and exact shot start/end.` };
@@ -554,14 +576,27 @@ export default function MatchCentre() {
         ball.broadcast = broadcastCall(ball);
       }
       // Central plausibility gate (same object used by all panels).
-      ball = applyPlausibilityGate(ball, { pitchLen, warnings: [...(ball.fallbacks || []), ...(checks.checks || []), ...uniqueWarnings] });
+      ball = canonicalResult(applyPlausibilityGate(ball, { pitchLen, warnings: [...(ball.fallbacks || []), ...(checks.checks || []), ...uniqueWarnings] }));
       checks = broadcastChecks(ball, { pitchLen, ropeM: rope, duplicate: deliveries.some((d) => d.clipKey && d.clipKey === ball.clipKey) });
-      setAnalysisMeta((m) => ({ ...(m || { start: startSeconds, end: startSeconds + maxSeconds, requestedAt: new Date().toISOString() }), start: startSeconds, end: startSeconds + maxSeconds, diagnostics: { ok: !untrusted, held: untrusted, engine: ball.engine, detector: res.detector, fps: res.fps, sampleFps: res.sampleFps, frames: res.frames, width: res.width ?? null, height: res.height ?? null, tracksFound: res.tracksFound ?? null, analysisWindow: res.analysisWindow || { startSeconds, endSeconds: startSeconds + maxSeconds }, scene: res.scene || null, cameraMotion: res.cameraMotion || null, wicket: res.wicket || null, players: res.players || null, warnings: uniqueWarnings, ms, trustReason: ball.trustReason || null, candidate: { shot: ball.shot, speed: ball.speed, carry: ball.carry, angleDeg: ball.angleDeg, pathPoints: ball.path?.length || 0 } } }));
+      const suggested = (trackSegments.length ? trackSegments : serverSegments)[0];
+      const suggestedHint = suggested ? ` Try "Use this window" (${fmtClipTime(suggested.start)}–${fmtClipTime(suggested.end)}) or set Start/End to that range.` : '';
+      const brb = ball.players?.ballReachedBatter ?? res?.players?.ballReachedBatter;
+      const contactT = ball.players?.contact?.t ?? res?.players?.contact?.t;
+      const confirmedContact = brb === true || (Number.isFinite(contactT) && brb !== false);
+      // The analysis and the plausibility gate can hold a result on their own
+      // (e.g. "post-contact track is short/uncertain"). That hold must stop the
+      // ball being logged, not just be printed as a reason under an OK status.
+      if (ball.untrusted === true && !untrusted) {
+        untrusted = true;
+        ball.trustReason = ball.trustReason || "Result not trustworthy";
+        ball.broadcast = `Result held: ${ball.trustReason}`;
+      }
+      setAnalysisMeta((m) => ({ ...(m || { start: startSeconds, end: startSeconds + maxSeconds, requestedAt: new Date().toISOString() }), start: startSeconds, end: startSeconds + maxSeconds, diagnostics: { ok: !untrusted, held: untrusted, engine: ball.engine, detector: res.detector, fps: res.fps, sampleFps: res.sampleFps, frames: res.frames, width: res.width ?? null, height: res.height ?? null, tracksFound: res.tracksFound ?? null, analysisWindow: res.analysisWindow || { startSeconds, endSeconds: startSeconds + maxSeconds }, scene: res.scene || null, cameraMotion: res.cameraMotion || null, wicket: res.wicket || null, players: res.players || null, warnings: uniqueWarnings, ms, trustReason: ball.trustReason || null, candidate: { shot: confirmedContact ? ball.shot : null, speed: ball.speed, carry: ball.carry, angleDeg: confirmedContact ? ball.angleDeg : null, pathPoints: ball.path?.length || 0 } } }));
       if (untrusted) {
         setCurrent(null);
         setSelId(null);
         setStatus("invalid");
-        setValidation(`Analysis held (unreliable): ${ball.trustReason}. Camera must be fixed and ball clearly visible. Selected section was analyzed, but result is not trustworthy.`);
+        setValidation(`Analysis held (unreliable): ${ball.trustReason}.${suggestedHint} Camera must be fixed and ball clearly visible. Selected section was analyzed, but result is not trustworthy.`);
         setBusy(false); setAnalysisRequested(false);
         setRemoteState("idle");
         return;
@@ -589,7 +624,9 @@ export default function MatchCentre() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [src, ready, analysisAttempt, analysisRequested]);
 
-  const latest = current || (deliveries.length ? deliveries[deliveries.length - 1] : null);
+  const latestRaw = current || (deliveries.length ? deliveries[deliveries.length - 1] : null);
+  // Every panel reads the same canonical object (aliases normalised once).
+  const latest = useMemo(() => canonicalResult(latestRaw), [latestRaw]);
 
   const setRuns = (runs) => {
     const source = current || latest;
@@ -658,7 +695,8 @@ export default function MatchCentre() {
     overs.forEach((o) => o.balls.forEach((b) => m.set(b.d.id, b.label)));
     return m;
   }, [overs]);
-  const selected = (selId && (current?.id === selId ? current : deliveries.find((d) => d.id === selId))) || latest;
+  const selectedRaw = (selId && (current?.id === selId ? current : deliveries.find((d) => d.id === selId))) || latestRaw;
+  const selected = useMemo(() => canonicalResult(selectedRaw), [selectedRaw]);
   const scene3d = useMemo(() => view3D(selected, { hand: selected?.hand || hand, want: view3dMode }), [selected, hand, view3dMode]);
   const anyBounce = deliveries.some((d) => d.bounce);
   const openBall = (id, nextTab) => { setSelId(id); setView3dMode("auto"); if (nextTab) setTab(nextTab); };
@@ -815,45 +853,15 @@ export default function MatchCentre() {
           const start = analysisStartRef.current || 0;
           const end = Math.min(clipDuration || (start + ANALYSIS_WINDOW_SECONDS), start + ANALYSIS_WINDOW_SECONDS);
           analysisEndRef.current = end; setAnalysisEnd(end);
-        }}>Use 20s</button>
+        }}>Set range: 20s</button>
         <button type="button" disabled={busy} onClick={() => {
           const d = clipDuration || videoRef.current?.duration || 0;
           analysisStartRef.current = 0; setAnalysisStart(0);
           analysisEndRef.current = d; setAnalysisEnd(d);
-        }}>Full clip</button>
+        }}>Set range: full clip</button>
       </div>
-      <div className="mc-window-times">
-        <label className="mc-timecode-input">Timestamp input
-          <input type="text" placeholder="e.g. 17.4-19.8 or 00:17.4-00:19.8" value={timestampText}
-            onChange={(e)=>setTimestampText(e.target.value)} disabled={busy} />
-        </label>
-        <button type="button" disabled={busy} onClick={() => {
-          const raw = (timestampText || "").trim();
-          const parts = raw.split(/[-–to,\s]+/).filter(Boolean);
-          const parseTs = (v) => {
-            if (!v) return NaN;
-            if (v.includes(":")) {
-              const p = v.split(":").map(Number);
-              if (p.some((n)=>!Number.isFinite(n))) return NaN;
-              if (p.length === 2) return p[0] * 60 + p[1];
-              if (p.length === 3) return p[0] * 3600 + p[1] * 60 + p[2];
-            }
-            return Number(v);
-          };
-          let s = parseTs(parts[0]);
-          let en = parseTs(parts[1]);
-          if (!Number.isFinite(s)) return;
-          if (!Number.isFinite(en)) en = Math.min(clipDuration || (s + ANALYSIS_WINDOW_SECONDS), s + ANALYSIS_WINDOW_SECONDS);
-          const maxDur = clipDuration || Math.max(en, s + 0.5);
-          s = Math.max(0, Math.min(s, Math.max(0, maxDur - 0.5)));
-          en = Math.max(s + 0.5, Math.min(en, maxDur));
-          analysisStartRef.current = s; setAnalysisStart(s);
-          analysisEndRef.current = en; setAnalysisEnd(en);
-          const player = videoRef.current;
-          if (player) player.currentTime = s;
-        }}>Apply timestamp</button>
-      </div>
-      <p>Set <b>start/end</b> around <b>one shot only</b> (release to after contact), or paste timestamps (e.g. <code>17.4-19.8</code>). Selected: <b>{analysisStart.toFixed(1)}–{(analysisEnd || Math.min(clipDuration, analysisStart + ANALYSIS_WINDOW_SECONDS)).toFixed(1)} s</b>. The Analyze request uses this exact range.</p>
+
+      <p>Set <b>Start/End</b> to the one delivery you want (release to after contact). <b>Set range: 20s / full clip</b> only changes the range; then click <b>Analyze selected section</b>. Selected: <b>{analysisStart.toFixed(1)}–{(analysisEnd || Math.min(clipDuration, analysisStart + ANALYSIS_WINDOW_SECONDS)).toFixed(1)} s</b>.</p>
       {selectionChangedSinceAnalysis && <p className="mc-note mc-note-warn">Selection changed after last analysis. Click <b>Analyze selected section</b> to run <b>{analysisStart.toFixed(1)}–{(analysisEnd || 0).toFixed(1)} s</b> (last analyzed: {Number(analyzedWindow.startSeconds).toFixed(1)}–{Number(analyzedWindow.endSeconds).toFixed(1)} s).</p>}
       <button type="button" disabled={busy || !src} onClick={() => {
         setCurrent(null);
@@ -886,6 +894,12 @@ export default function MatchCentre() {
               analysisStartRef.current = padStart; analysisEndRef.current = padEnd;
               setAnalysisStart(padStart); setAnalysisEnd(padEnd);
               reviewClipSegment({ start: padStart, end: padEnd });
+              setCurrent(null);
+              setValidation("");
+              setAnalysisWarnings([]);
+              setStatus("idle");
+              setAnalysisRequested(true);
+              setAnalysisAttempt((attempt) => attempt + 1);
             }}>Use this window</button>
           </li>
         ))}
@@ -966,7 +980,7 @@ export default function MatchCentre() {
               {diag.analysisWindow && <div><b>Analysis window:</b> {Number(diag.analysisWindow.startSeconds ?? 0).toFixed(2)}–{Number(diag.analysisWindow.endSeconds ?? 0).toFixed(2)} s</div>}
               {diag.cameraMotion && <div><b>Camera motion:</b> {diag.cameraMotion.moving ? `moving (zoom ${diag.cameraMotion.zoomPct ?? "?"}%, pan ${diag.cameraMotion.panPct ?? "?"}%)` : "stable"}</div>}
               {diag.wicket?.kind && <div><b>Wicket signal:</b> {diag.wicket.kind}</div>}
-              {diag.candidate && <div><b>Candidate (not trusted):</b> {diag.candidate.shot || "—"} · {diag.candidate.speed ?? "—"} km/h · {diag.candidate.carry ?? "—"} m · {diag.candidate.pathPoints ?? 0} pts</div>}
+              {diag.candidate && (diag.candidate.shot || Number.isFinite(diag.candidate.speed) || Number.isFinite(diag.candidate.carry)) && <div><b>Candidate (not trusted):</b> {diag.candidate.shot || "—"} · {diag.candidate.speed ?? "—"} km/h · {diag.candidate.carry ?? "—"} m · {diag.candidate.pathPoints ?? 0} pts</div>}
             </div>
             <pre className="mt-2 max-h-56 overflow-auto whitespace-pre-wrap break-words rounded bg-[#081018] p-2 text-[0.72rem] text-[#cfe0ee]">{JSON.stringify(diag, null, 2)}</pre>
           </details>

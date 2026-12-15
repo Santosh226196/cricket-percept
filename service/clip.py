@@ -6,7 +6,9 @@ frames on slower phones. Here every decoded frame is used, and a YOLO ball model
 same pixel track the browser builds ({t, u, v, d} in the clip's own pixels), so
 the web app runs the identical maths on it and nothing is duplicated.
 """
+import logging
 import math
+import os
 
 import cv2
 import numpy as np
@@ -21,6 +23,12 @@ MAX_SECONDS = 20.0  # legacy default; explicit end_seconds/windows must not be c
 # picture is moving (TV camera zoom/pan): blobs there are noise, not a ball.
 MAX_CANDIDATES = 200
 WORK_WIDTH = 640
+# The ball model costs ~50-300 ms a frame on a laptop CPU. It runs at this rate
+# over the whole window, then on every frame around the flight it found, so a
+# 60 fps clip is not 60 inferences a second of footage.
+BALL_SAMPLE_FPS = float(os.getenv('BALL_SAMPLE_FPS', '15'))
+
+log = logging.getLogger('cricket.clip')
 
 
 def read_clip(path, width=WORK_WIDTH, max_seconds=MAX_SECONDS, start_seconds=0.0, end_seconds=None):
@@ -111,7 +119,9 @@ def read_clip(path, width=WORK_WIDTH, max_seconds=MAX_SECONDS, start_seconds=0.0
         base = start_seconds if start_seconds > 0 else 0.0
         times = [base + k / fps for k in range(len(grays))]
     requested = end_seconds is not None
-    windowed = bool(start_seconds > 0.01 or (requested and end_seconds is not None and (end_seconds - start_seconds) < max_seconds - 0.1))
+    # Any explicit end means the caller chose the window; stopping there is not
+    # a truncation. Only the legacy "no end given" path is capped at MAX_SECONDS.
+    windowed = bool(requested or start_seconds > 0.01)
     if windowed:
         truncated = False
     return {'grays': grays, 'colors': colors, 'times': times, 'fps': fps,
@@ -130,18 +140,21 @@ def _track_corridor_ok(track, frame_w, frame_h, camera_end=None, batter_box=None
     u1, v1 = float(p1.get('u', 0)), float(p1.get('v', 0))
     t0 = float(p0.get('t', 0)); t1 = float(p1.get('t', t0))
     dur = max(1e-6, t1 - t0)
-    # Ceiling/net region: very high in frame and not near batter box.
+    # Ceiling/net region: very high in frame and not near batter box. Only for
+    # front-on views, where a real delivery is released from the bowler's hand
+    # lower in the frame; a synthetic/aboarded track may legitimately start high.
     ceiling_y = frame_h * 0.33
-    if v0 < ceiling_y:
+    if camera_end == 'bowler' and v0 < ceiling_y:
         near_batter_start = False
         if batter_box and len(batter_box) >= 4:
             bx1,by1,bx2,by2 = [float(v) for v in batter_box[:4]]
             near_batter_start = (bx1-140 <= u0 <= bx2+140 and by1-140 <= v0 <= by2+220)
         if not near_batter_start:
             return False, f'starts in ceiling/net region (y={v0:.0f} < {ceiling_y:.0f})'
-    # Also reject tracks that mostly live above pitch/ground area.
+    # Also reject tracks that mostly live above pitch/ground area for front-on
+    # views (ceiling/net), but never a ball struck up into the sky.
     ys = [float(p.get('v', 0)) for p in track]
-    if sum(1 for y in ys if y < frame_h * 0.28) >= max(2, int(len(ys) * 0.6)):
+    if camera_end == 'bowler' and sum(1 for y in ys if y < frame_h * 0.28) >= max(2, int(len(ys) * 0.6)):
         return False, 'mostly above pitch/ground area'
     # Cross >50% frame width in <0.3s = impossible/noise.
     width_span = abs(u1-u0)
@@ -166,11 +179,54 @@ def _score(track, w):
     return best['score'] * (1 + 2 * seen)
 
 
+def _candidate_windows(points, alternatives, start, end, limit=6, max_window=1.6):
+    """Group ball-track times into candidate delivery windows inside the range.
+
+    A long selected range must never be reduced to one delivery, but the app
+    still needs reviewable windows. Each window comes from real track points
+    (never invented), is at most ~1.6 s long and stays inside the selection.
+    """
+    raw = []
+    for track in [points] + list(alternatives or []):
+        ts = sorted({round(float(p['t']), 3) for p in (track or [])
+                     if isinstance(p, dict) and isinstance(p.get('t'), (int, float))})
+        ts = [t for t in ts if start - 0.05 <= t <= end + 0.05]
+        if len(ts) < 2:
+            continue
+        # A track already shorter than one delivery is one candidate, even when
+        # it was sampled sparsely (two points 0.6 s apart are still one flight).
+        if ts[-1] - ts[0] <= max_window:
+            if ts[-1] - ts[0] >= 0.05:
+                raw.append([ts[0], ts[-1]])
+            continue
+        cur = [ts[0]]
+        for t in ts[1:]:
+            if t - cur[-1] > 0.45 or t - cur[0] > max_window:
+                if cur[-1] - cur[0] >= 0.05:
+                    raw.append([cur[0], cur[-1]])
+                cur = [t]
+            else:
+                cur.append(t)
+        if cur[-1] - cur[0] >= 0.05:
+            raw.append([cur[0], cur[-1]])
+    raw.sort()
+    merged = []
+    for s, e in raw:
+        if merged and s <= merged[-1][1] + 0.85 and max(merged[-1][1], e) - merged[-1][0] <= max_window:
+            merged[-1][1] = max(merged[-1][1], e)
+        else:
+            merged.append([s, e])
+    return [{'start': round(max(start, s), 2), 'end': round(min(end, e), 2),
+             't': round((s + e) / 2, 2), 'source': 'ball-track',
+             'label': 'Candidate delivery window'}
+            for s, e in merged[:limit] if e > s + 0.02]
+
+
 def ranked_tracks(frames, times, w, min_points=5, limit=6):
     return [t for _, t, _ in scored_tracks(frames, times, w, min_points=min_points, limit=limit)]
 
 
-def scored_tracks(frames, times, w, min_points=5, limit=6, segs=None, single_gap=None, frame_h=None, camera_end=None, batter_box=None):
+def scored_tracks(frames, times, w, min_points=5, limit=6, segs=None, single_gap=None, frame_h=None, camera_end=None, batter_box=None, max_gap=5):
     """[(score, track, scene index)], best first. A track never crosses a camera cut."""
     segs = segs or [{'i0': 0, 'i1': len(frames)}]
     scored = []
@@ -178,7 +234,10 @@ def scored_tracks(frames, times, w, min_points=5, limit=6, segs=None, single_gap
         if sg['i1'] - sg['i0'] < 5:
             continue
         for t in build_tracks(frames[sg['i0']:sg['i1']], times[sg['i0']:sg['i1']], w, min_points=min_points,
-                              single_gap=single_gap):
+                              single_gap=single_gap, max_gap=max_gap):
+            # build_tracks counts frames from the scene start; keep clip indices.
+            if sg['i0']:
+                t = [{**p, 'i': p['i'] + sg['i0']} for p in t]
             if frame_h is not None:
                 ok_corr, _corr_reason = _track_corridor_ok(t, w, frame_h, camera_end=camera_end, batter_box=batter_box)
                 if not ok_corr:
@@ -267,6 +326,86 @@ def steady_sizes(track):
     return [p if p.get('source') == 'yolo' else {**p, 'd': float(np.interp(p['t'], ts, ds))} for p in track]
 
 
+def _sampled_model_frames(colors, times, detector, target_fps=None):
+    """Run the ball model on every k-th frame so it fires about `target_fps`
+    times a second of footage. Returns (frames, max_gap): one candidate list per
+    source frame (empty where the model did not run, so indices and timestamps
+    stay the clip's own) and the frame gap a track must be allowed to bridge."""
+    n = len(colors)
+    target_fps = BALL_SAMPLE_FPS if target_fps is None else float(target_fps)
+    span = (times[-1] - times[0]) if n > 1 else 0.0
+    src_fps = (n - 1) / span if span > 0 else 30.0
+    step = 1 if target_fps <= 0 else max(1, int(round(src_fps / target_fps)))
+    frames = [detector.detect(c) if i % step == 0 else [] for i, c in enumerate(colors)]
+    return frames, max(5, 2 * step)
+
+
+def _densify_model_frames(frames, colors, times, detector, track, pad=0.12):
+    """Fill in the frames the sampled pass skipped, but only across the time the
+    found track was in the air (plus `pad` s), where extra points matter."""
+    if not track:
+        return frames, 0
+    t0, t1 = track[0]['t'] - pad, track[-1]['t'] + pad
+    out, ran = list(frames), 0
+    for i, t in enumerate(times):
+        if t0 <= t <= t1 and not out[i]:
+            out[i] = detector.detect(colors[i])
+            ran += 1
+    return out, ran
+
+
+def live_ball_track(grays, times, w, colors=None, detector=None, assist=None):
+    """Ball track for frames already in memory (the live camera), found the
+    same way as an uploaded clip: sampled ball model densified over the flight,
+    else colour+motion blobs with flicker suppression and camera-cut splits.
+    Returns the track.analyze() shape ({pts, score, rms, coverage, detector})
+    or None. Never invents points: every point is a detection."""
+    if len(grays) < 5:
+        return None
+    h = grays[0].shape[0]
+    try:
+        cuts = scene_cuts(colors) if colors else []
+    except Exception:  # noqa: BLE001 - a cut detector must not lose the ball
+        log.exception('scene cuts failed on live frames')
+        cuts = []
+    segs = split_scenes(len(grays), cuts, times)
+    model_track, model_kind = None, None
+    if colors and detector is not None and getattr(detector, 'available', False):
+        try:
+            frames, gap = _sampled_model_frames(colors, times, detector)
+            sc = scored_tracks(frames, times, w, min_points=3, segs=segs, frame_h=h, max_gap=gap)
+            if sc:
+                frames, _ = _densify_model_frames(frames, colors, times, detector, sc[0][1])
+                sc = scored_tracks(frames, times, w, min_points=3, segs=segs, frame_h=h, max_gap=gap)
+            if sc:
+                model_track, model_kind = sc[0][1], getattr(detector, 'kind', 'yolo')
+        except Exception:  # noqa: BLE001 - fall back to blobs
+            log.exception('ball model failed on live frames')
+    track, used = model_track, model_kind
+    # A short model track (< 8 points) is kept only if blobs find nothing better.
+    if track is None or len(track) < 8:
+        try:
+            if colors:
+                blob, blob_used, _ = _blob_pass({'colors': colors}, grays, times, w, segs)
+            else:
+                cands = [[]] + [candidates(grays[i - 1], grays[i], grays[i + 1]) for i in range(1, len(grays) - 1)] + [[]]
+                cands = suppress_flicker(cands, w, h)
+                blob = scored_tracks([c if len(c) <= MAX_CANDIDATES else [] for c in cands], times, w, segs=segs, frame_h=h)
+                blob_used = 'motion'
+        except Exception:  # noqa: BLE001
+            log.exception('blob pass failed on live frames')
+            blob, blob_used = [], 'motion'
+        if blob and (track is None or len(blob[0][1]) > len(track)):
+            track, used = blob[0][1], blob_used
+    if not track:
+        return None
+    best = pick_ball_track([steady_sizes(track)], w)
+    if not best:
+        return None
+    best['detector'] = used
+    return best
+
+
 def _frame_at(times, t):
     return min(range(len(times)), key=lambda i: abs(times[i] - t))
 
@@ -352,14 +491,18 @@ def _blob_pass(clip, grays, times, w, segs, assisted=None, camera_end=None, batt
         ccands = [mix(k, c if len(c) <= MAX_CANDIDATES else []) for k, c in enumerate(ccands)]
         scored = scored_tracks(ccands, times, w, min_points=4, segs=segs, single_gap=1, frame_h=h, camera_end=camera_end, batter_box=batter_box)
     except Exception:  # noqa: BLE001 - fall back to motion blobs
+        log.exception('colour pass failed; using motion blobs')
         scored = []
-    if scored:
-        return scored, 'colour+model' if assisted else 'colour', 0
     cands = [[]] + [candidates(grays[i - 1], grays[i], grays[i + 1]) for i in range(1, len(grays) - 1)] + [[]]
     cands = suppress_flicker(cands, w, h)
     swamped = sum(1 for c in cands if len(c) > MAX_CANDIDATES)
     cands = [mix(k, c if len(c) <= MAX_CANDIDATES else []) for k, c in enumerate(cands)]
-    return scored_tracks(cands, times, w, segs=segs, frame_h=h, camera_end=camera_end, batter_box=batter_box), 'motion+model' if assisted else 'motion', swamped
+    motion = scored_tracks(cands, times, w, segs=segs, frame_h=h, camera_end=camera_end, batter_box=batter_box)
+    # Colour+motion blobs are cleaner, so they win a tie; but a short colour
+    # fleck (kit, a shoe) must not hide a clearly better motion track.
+    if scored and (not motion or scored[0][0] >= motion[0][0]):
+        return scored, 'colour+model' if assisted else 'colour', 0
+    return motion, 'motion+model' if assisted else 'motion', swamped
 
 
 def analyse_clip(path, detector=None, assist=None, start_seconds=0.0, end_seconds=None, camera_end=None):
@@ -392,9 +535,14 @@ def analyse_clip(path, detector=None, assist=None, start_seconds=0.0, end_second
     custom_frames = None
     if detector is not None and getattr(detector, 'available', False):
         try:
-            custom_frames = [detector.detect(c) for c in clip['colors']]
-            scored = scored_tracks(custom_frames, times, w, min_points=3, segs=segs, frame_h=grays[0].shape[0], camera_end=camera_end, batter_box=((_players_hint or {}).get('batter')))
+            custom_frames, model_gap = _sampled_model_frames(clip['colors'], times, detector)
+            scored = scored_tracks(custom_frames, times, w, min_points=3, segs=segs, frame_h=grays[0].shape[0], camera_end=camera_end, max_gap=model_gap)
+            if scored:
+                # Every frame across the flight the sparse pass found.
+                custom_frames, _ = _densify_model_frames(custom_frames, clip['colors'], times, detector, scored[0][1])
+                scored = scored_tracks(custom_frames, times, w, min_points=3, segs=segs, frame_h=grays[0].shape[0], camera_end=camera_end, max_gap=model_gap)
         except Exception as exc:  # noqa: BLE001 - fall back, but say so
+            log.exception('ball model pass failed')
             scored, custom_frames, model_fallback = [], None, f'ball model failed: {exc}'
         if scored:
             used = getattr(detector, 'kind', 'yolo')
@@ -434,7 +582,7 @@ def analyse_clip(path, detector=None, assist=None, start_seconds=0.0, end_second
     # Merge YOLO detections into the selected blob track when they agree in time/space.
     if custom_frames is not None and scored:
         try:
-            yolo_scored = scored_tracks(custom_frames, times, w, min_points=3, segs=segs, frame_h=grays[0].shape[0], camera_end=camera_end, batter_box=((_players_hint or {}).get('batter')))
+            yolo_scored = scored_tracks(custom_frames, times, w, min_points=3, segs=segs, frame_h=grays[0].shape[0], camera_end=camera_end, max_gap=model_gap)
         except Exception:  # noqa: BLE001
             yolo_scored = []
         if yolo_scored:
@@ -596,7 +744,12 @@ def analyse_clip(path, detector=None, assist=None, start_seconds=0.0, end_second
                 cc = candidates(up_grays[i-1], up_grays[i], up_grays[i+1])
                 cands_up.append(cc)
             cands_up.append([])
-            scored_up = scored_tracks(cands_up, times, up_w, min_points=4, segs=segs, frame_h=up_grays[0].shape[0], camera_end=camera_end, batter_box=(players.get('batter') if isinstance(players, dict) else None))
+            hint_box = (_players_hint or {}).get('batter') if isinstance(_players_hint, dict) else None
+            if hint_box and len(hint_box) >= 4:
+                # Batter box is in source pixels; map it into the upscaled crop.
+                hint_box = [(float(hint_box[0]) / s - x0) * 2, (float(hint_box[1]) / s - y0) * 2,
+                            (float(hint_box[2]) / s - x0) * 2, (float(hint_box[3]) / s - y0) * 2]
+            scored_up = scored_tracks(cands_up, times, up_w, min_points=4, segs=segs, frame_h=up_grays[0].shape[0], camera_end=camera_end, batter_box=hint_box)
             if scored_up:
                 # map points back to original coordinates
                 remapped=[]
@@ -611,8 +764,8 @@ def analyse_clip(path, detector=None, assist=None, start_seconds=0.0, end_second
                     remapped.append((sc,tr2,si))
                 tracks = [t for _, t, _ in remapped]
                 used = used + '+crop-upscaled'
-        except Exception:
-            pass
+        except Exception:  # noqa: BLE001 - last-chance pass, must not lose the result
+            log.exception('upscaled corridor pass failed')
     if not tracks:
         players = None
         try:
@@ -624,7 +777,7 @@ def analyse_clip(path, detector=None, assist=None, start_seconds=0.0, end_second
             det = players.get('detector')
             if det == 'motion' or not players.get('batter'):
                 base['batterUnreliable'] = True
-            if players.get('contact', {}).get('t') is None:
+            if isinstance(players, dict) and (players.get('contact') or {}).get('t') is None:
                 base['contactConfirmed'] = False
         if wicket:
             return {'ok': True, **base}
@@ -760,7 +913,11 @@ def analyse_clip(path, detector=None, assist=None, start_seconds=0.0, end_second
                 p0 = pts[0]
                 bx1,by1,bx2,by2 = [float(v) for v in batter[:4]]
                 starts_after_swing = (p0.get('t', 0) >= float(swing_t) - 0.10)
-                near_box = (bx1-90 <= p0.get('u', 1e9) <= bx2+140 and by1-120 <= p0.get('v', 1e9) <= by2+260)
+                # Margins scale with the batter (the bat reaches about a body
+                # width out); fixed pixels were ~3x too tight on 4K source.
+                bw, bh = max(1.0, bx2 - bx1), max(1.0, by2 - by1)
+                near_box = (bx1 - max(90, 0.75 * bw) <= p0.get('u', 1e9) <= bx2 + max(140, 0.75 * bw) and
+                            by1 - max(120, 0.3 * bh) <= p0.get('v', 1e9) <= by2 + max(260, 0.4 * bh))
                 if starts_after_swing and not near_box:
                     return 'Post-swing ball track does not start near batter box'
                 if starts_after_swing and len(pts) < 8:
@@ -772,18 +929,10 @@ def analyse_clip(path, detector=None, assist=None, start_seconds=0.0, end_second
     track_reason = _track_unreliable(points)
     if track_reason:
         swing_t = (players or {}).get('swingT') if isinstance(players, dict) else None
+        cand_windows = _candidate_windows(points, alternatives, aw_start, aw_end) if window_dur > 4.2 else []
         if window_dur > 4.2:
             # Do not report a single swing time for a long multi-delivery range.
-            swings = (players or {}).get('swings') if isinstance(players, dict) else None
-            cand_windows = []
-            if isinstance(swings, list):
-                for sw in swings[:8]:
-                    t = sw.get('t') if isinstance(sw, dict) else None
-                    if isinstance(t, (int, float)):
-                        cand_windows.append({'t': round(float(t),2), 'start': round(max(0.0, float(t)-1.0),2), 'end': round(float(t)+1.5,2)})
             reason = f'Range too long ({window_dur:.1f}s): select one delivery. Ball not tracked ({track_reason.lower()}).'
-            if cand_windows:
-                reason += f' Candidate swing windows: ' + ', '.join([f"{w['start']:.1f}-{w['end']:.1f}s" for w in cand_windows])
             reason += ' No single delivery selected.'
         elif swing_t is not None:
             reason = f'Ball not tracked ({track_reason.lower()}); swing detected at {swing_t:.2f}s (swing-only, no ball speed/direction).'
@@ -812,7 +961,7 @@ def analyse_clip(path, detector=None, assist=None, start_seconds=0.0, end_second
             'points': points,
             'alternatives': alternatives,
             'players': players,
-            'candidates': [{'start': round(max(aw_start, float(w['start'])),2), 'end': round(min(aw_end, float(w['end'])),2), 't': w['t'], 'source':'swing-window', 'label':'Candidate delivery window'} for w in (cand_windows if window_dur > 4.2 else [])],
+            'candidates': cand_windows,
             'warnings': warn2 + _player_warnings(players),
             'contactConfirmed': bool((players or {}).get('contact')) if isinstance(players, dict) else False,
         }
@@ -851,6 +1000,18 @@ def analyse_clip(path, detector=None, assist=None, start_seconds=0.0, end_second
             out['held'] = True
     except Exception:
         pass
+    # A long range is never one delivery even when a track validated: hold it
+    # and offer the candidate windows so the operator can pick one.
+    if window_dur > 4.2:
+        held_reason = out.get('reason') if str(out.get('reason') or '').startswith('Held:') else None
+        out['ok'] = False
+        out['held'] = True
+        out['partialSwingOnly'] = False
+        out['swingT'] = None
+        out['candidates'] = _candidate_windows(points, alternatives, aw_start, aw_end)
+        out['reason'] = f'Range too long ({window_dur:.1f}s): select one delivery. No single delivery selected.'
+        if held_reason:
+            out['reason'] += ' ' + held_reason
     return out
 
 

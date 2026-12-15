@@ -66,6 +66,17 @@ function bounceShape(pts) {
   return ys[0] > 1.2 && lo < 0.35 && iLo > 0 && Math.max(...ys.slice(iLo)) > lo + 0.15;
 }
 
+/**
+ * Starts at release height and only comes down: a delivery, whatever the
+ * depth says. Height does not depend on depth from ball size, which is noise
+ * for a far, few-pixel ball; a batted ball starts low or rises.
+ */
+function descendsFromRelease(pts) {
+  const ys = (pts || []).map((p) => p?.y).filter(Number.isFinite);
+  if (ys.length < 4) return false;
+  return ys[0] > 1.2 && ys[ys.length - 1] < ys[0] - 0.5 && Math.max(...ys) < ys[0] + 0.15;
+}
+
 const base = ({ id, n, ms, side, hand = "right" }) => ({
   id: id ?? `${Date.now()}-${Math.random()}`,
   n,
@@ -171,8 +182,10 @@ export function analyseDelivery(world, {
   // delivery seems to run away from the batter, from passing as a shot.
   if (contact != null && contact >= 2 && headingZ(world.slice(0, contact + 1)) > -8 &&
     headingZ(world.slice(contact, contact + 7)) > -8 &&
-    !bounceShape(world.slice(0, contact + 1)) && !sharpDeflection(world, contact)) contact = 0;
-  if (contact == null && !bowlCheck.ok && headingZ(world.slice(0, 8)) > -8 && !bounceShape(world)) contact = 0;
+    !bounceShape(world.slice(0, contact + 1)) && !sharpDeflection(world, contact) &&
+    !descendsFromRelease(world.slice(0, contact + 1))) contact = 0;
+  if (contact == null && !bowlCheck.ok && headingZ(world.slice(0, 8)) > -8 && !bounceShape(world) &&
+    !descendsFromRelease(world)) contact = 0;
   // Only the bounce of a valid delivery gates the contact (a frame or two of
   // slack for projected bounces); a low point inside a shot is not a bounce.
   const gateT = bowlCheck.ok ? bounceT : null;
@@ -204,7 +217,12 @@ export function analyseDelivery(world, {
     // Shot-only batting window (common when user selects around contact): if we have
     // a plausible post-contact segment, return it as a batting result.
     if (!bowlCheck.ok) {
-      const salvagePost = post.length >= 4 ? post : (world.length >= 4 ? world : []);
+      // Without a contact, the whole track may be read as a shot only when it
+      // is not the delivery itself still coming down the pitch. Otherwise a
+      // delivery cut short after the bounce is logged as a "straight drive".
+      const leavesBatter = world.length >= 4 && headingZ(world) > -8 &&
+        !deliveryContinuation(world.slice(0, 14)) && !descendsFromRelease(world);
+      const salvagePost = post.length >= 4 ? post : (leavesBatter ? world : []);
       const salvage = salvagePost.length >= 4 ? shotReport(salvagePost, { hand, ropeM }) : null;
       const salvageCheck = validateShot(salvage);
       if (salvage && salvageCheck.ok) {
@@ -221,7 +239,7 @@ export function analyseDelivery(world, {
           return { ok: true, ball: {
             ...shotBall(world, rough, { side, hand, contact: contactUsed ?? 0, bowlAngles: null, id, n, ms, pitchLen, bowlData: null }),
             untrusted: true,
-            trustReason: "Batting post-contact track is short/uncertain",
+            trustReason: "Only a short piece of ball flight was tracked and no bat contact was confirmed",
           }};
         }
       }

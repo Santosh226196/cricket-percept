@@ -78,9 +78,13 @@ export function batterMotion(players, { cam, pixelPts = [], contactT = null, han
     if (!(h > 0) || !(medH > 0)) return true;
     return h >= medH * 0.72 && h <= medH * 1.45; // drop partial/noisy boxes (bat-only/torso jumps)
   });
+  // zcRef is the depth at contact (ball size or the contact-time box), so box
+  // heights scale against the contact-time box, not the clip median: the
+  // median frame is mid-stride and would shift every position by the stride.
+  const scaleH = refH > 0 ? refH : medH;
   let path = stableTrack.map((b) => {
     const h = b.box[3] - b.box[1];
-    const k = medH > 0 && !motionBox ? Math.max(0.75, Math.min(1.35, medH / h)) : 1;
+    const k = scaleH > 0 && !motionBox ? Math.max(0.75, Math.min(1.35, scaleH / h)) : 1;
     const p = world((b.box[0] + b.box[2]) / 2, b.box[3], zcRef * k, b.t);
     return { t: b.t, x: p.x, z: p.z };
   }).filter(onPitch);
@@ -94,7 +98,10 @@ export function batterMotion(players, { cam, pixelPts = [], contactT = null, han
   // contact = median of frames near contact/impact time. This avoids using a
   // noisy first frame or a wrong early "motion peak" as the contact point.
   const early = path.slice(0, Math.max(3, Math.floor(path.length * 0.25)));
-  const contactWin = path.filter((p) => Math.abs(p.t - centreT) <= 0.35);
+  // Frames right at contact first: a ±0.35 s window takes in the stride itself
+  // and reads a 0.7 m step as ~0.4 m. The wide window is only a fallback.
+  const nearContact = path.filter((p) => Math.abs(p.t - centreT) <= 0.12);
+  const contactWin = nearContact.length >= 2 ? nearContact : path.filter((p) => Math.abs(p.t - centreT) <= 0.35);
   const lateWin = contactWin.length >= 2 ? contactWin : path.slice(-Math.max(3, Math.floor(path.length * 0.2)));
   const medPoint = (arr) => arr.length ? { t: median(arr.map((p) => p.t)), x: median(arr.map((p) => p.x)), z: median(arr.map((p) => p.z)) } : null;
   const before = path.filter((p) => p.t <= centreT + 0.02);

@@ -30,13 +30,13 @@ This document analyzes the three directional options, current implementation, th
 
 ```bash
 # One command starts everything locally
-bash run-all.sh          # Mac/Linux: service (8000) + web app (5173)
+bash run-all.sh          # Mac/Linux: service (8000) + web app (3000)
 # Or Windows:
 run-all.bat
 
 # Or separately:
 bash run-service.sh      # Python service on 8000
-bash run-web.sh          # React app on 5173
+bash run-web.sh          # React app on 3000
 ```
 
 ### 1.3 Key Files Governing the Model Choice

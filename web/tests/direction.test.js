@@ -84,7 +84,9 @@ for (const end of ["bowler", "batter"]) {
   test(`camera behind the ${end}: same shot by a left-hander is leg side`, () => {
     const { result } = analyseFrom(end, { shotDeg: 45 }, { hand: "left" });
     assert.ok(result.ball.angleDeg < -20, `angle ${result.ball.angleDeg}`);
-    assert.match(result.ball.shot, /Mid-wicket/);
+    // `shot` is the shot type (e.g. "Flick"); the fielding region is separate.
+    assert.match(result.ball.shotRegion, /Mid-wicket/);
+    assert.doesNotMatch(result.ball.shot, /cover|off|cut/i);
   });
 
   test(`camera behind the ${end}: straight drive stays in front of square`, () => {

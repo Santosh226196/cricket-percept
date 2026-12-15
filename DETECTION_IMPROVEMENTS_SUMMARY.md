@@ -1,5 +1,7 @@
 # Cricket Percept: Ball Detection & Analysis Improvements
 
+> **Note (2026-12-15):** several changes listed below are not in the code (BALL_IMGSZ 1280, thresholds 14/12, diameter/length/smoothness scoring, min_hits 3). See `DETECTION_AUDIT.md` for what the code actually does and what was fixed.
+
 **Summary of changes to improve accuracy of ball tracking, analysis, and detection across all ball types.**
 
 ---

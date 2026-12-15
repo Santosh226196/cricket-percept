@@ -1,8 +1,8 @@
 """Frame-by-frame ball and event analysis for the live service."""
 from broadcast_video import camera_motion, detect_wicket
 from metrics import pace, shot_from_track
+from clip import live_ball_track as analyze
 from players import analyse_players
-from track import analyze
 
 
 def analyse_live_frames(grays, times, colors, detector=None):

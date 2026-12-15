@@ -151,6 +151,9 @@ function player({ batting, hand, batRef }) {
 /** 3D cricket ground in the style of a textured, game-ready street pitch. */
 export default function Field3D({ mode, report, points = [], ropeM = 65, hand = "right", power = null, score = null, runs = 0, deliveries = [], batterMove = null, hitHeight = null, hitBand = null, pathSource = "3D path estimate" }) {
   const hit = Number.isFinite(hitHeight) ? { height: hitHeight, band: hitBand } : null;
+  // Carry is only known when the analysis measured it; otherwise the 3D view
+  // must show the launch direction only, never a landing at a 20 m default.
+  const carryKnown = report?.carryKnown !== false && Number.isFinite(report?.distance);
   const mountRef = useRef(null);
   const controlsRef = useRef(null);
   const batRef = useRef(null);
@@ -435,9 +438,12 @@ export default function Field3D({ mode, report, points = [], ropeM = 65, hand = 
     }
     if (mode === "batter" && battingDeliveries.length) {
       battingDeliveries.slice(-6).forEach((d) => {
+        // A wagon line needs a measured carry; without it the 20 m default
+        // would invent a landing spot.
+        if (!Number.isFinite(d.carry) || d.carry <= 0) return;
         const deg = d.angleDeg ?? d.shotResult?.direction?.angleDeg ?? 0;
         const a = (deg * Math.PI) / 180;
-        const len = Math.min(ropeM * .85, Math.max(10, Number.isFinite(d.carry) ? d.carry : 20));
+        const len = Math.min(ropeM * .85, Math.max(10, d.carry));
         const col = d.runs >= 6 ? "#e5383b" : d.runs >= 4 ? "#ffd166" : d.runs > 0 ? "#7bd389" : "#5da9e9";
         const x = -handSign * Math.sin(a) * len;
         const pts = [new THREE.Vector3(0, .12, .6), new THREE.Vector3(x, .12, Math.cos(a) * len)];
@@ -569,7 +575,7 @@ export default function Field3D({ mode, report, points = [], ropeM = 65, hand = 
       scene.add(shadow);
     }
     if (mode === "bowler" && report?.bounce) marker(report.bounce, "#ff3b3b");
-    if (mode === "batter" && report?.path?.length) {
+    if (mode === "batter" && carryKnown && report?.path?.length) {
       const land = report.path[report.path.length - 1];
       const ring = new THREE.Mesh(new THREE.TorusGeometry(.9, .06, 6, 32), new THREE.MeshBasicMaterial({ color: "#ffd166" }));
       ring.rotation.x = -Math.PI / 2; ring.position.set(pathX(land.x), .08, land.z); scene.add(ring);
@@ -579,15 +585,16 @@ export default function Field3D({ mode, report, points = [], ropeM = 65, hand = 
       const deg = report.direction.angleDeg;
       const a = (deg * Math.PI) / 180;
       const land = report.path?.[report.path.length - 1];
-      const dist = Math.min(ropeM * .9, Math.max(8, report.distance || 25));
+      const dist = carryKnown ? Math.min(ropeM * .9, Math.max(8, report.distance || 25)) : 6;
       // Arrow starts at the measured contact point (always at the striker's end).
       const c0 = report.path?.[0];
       const from = c0 && Number.isFinite(c0.x) && Number.isFinite(c0.z) && c0.z < PITCH_M / 2
         ? new THREE.Vector3(pathX(c0.x), .2, c0.z)
         : new THREE.Vector3(0, .2, .6);
       // Direction comes from the shot angle only (same rule as the wagon lines
-      // and the region label); the landing point only sets the length.
-      const reach = land && Number.isFinite(land.x)
+      // and the region label); the landing point only sets the length. Without
+      // a measured carry, keep it a short direction indicator, not a landing.
+      const reach = carryKnown && land && Number.isFinite(land.x)
         ? Math.hypot(pathX(land.x) - from.x, land.z - from.z) : dist;
       const to = Number.isFinite(a)
         ? from.clone().add(new THREE.Vector3(-handSign * Math.sin(a), 0, Math.cos(a)).multiplyScalar(Math.max(4, reach)))
@@ -623,23 +630,26 @@ export default function Field3D({ mode, report, points = [], ropeM = 65, hand = 
       }
 
       // Highlight the fielder nearest the landing point (angle fallback).
-      let target, hx, hz;
-      if (land && Number.isFinite(land.x)) {
-        const lx = pathX(land.x);
-        const nearest = GROUND_FIELDERS
-          .map((f) => ({ ...f, sx: fieldX(f.x), d: Math.hypot(lx - fieldX(f.x), land.z - f.z) }))
-          .sort((p, q) => p.d - q.d)[0];
-        target = nearest.n; hx = nearest.sx; hz = nearest.z;
-      } else {
-        target = fielderForAngle(deg);
-        const fp = GROUND_FIELDERS.find((f) => f.n === target);
-        if (fp) { hx = fieldX(fp.x); hz = fp.z; }
-        else { hx = -handSign * Math.sin(a) * len * .7; hz = Math.cos(a) * len * .7; }
+      // Without a known carry there is no landing, so no fielder claim either.
+      if (carryKnown) {
+        let target, hx, hz;
+        if (land && Number.isFinite(land.x)) {
+          const lx = pathX(land.x);
+          const nearest = GROUND_FIELDERS
+            .map((f) => ({ ...f, sx: fieldX(f.x), d: Math.hypot(lx - fieldX(f.x), land.z - f.z) }))
+            .sort((p, q) => p.d - q.d)[0];
+          target = nearest.n; hx = nearest.sx; hz = nearest.z;
+        } else {
+          target = fielderForAngle(deg);
+          const fp = GROUND_FIELDERS.find((f) => f.n === target);
+          if (fp) { hx = fieldX(fp.x); hz = fp.z; }
+          else { hx = -handSign * Math.sin(a) * len * .7; hz = Math.cos(a) * len * .7; }
+        }
+        const ring = new THREE.Mesh(new THREE.RingGeometry(1.1, 1.45, 36), new THREE.MeshBasicMaterial({ color: "#ffd166", side: THREE.DoubleSide }));
+        ring.rotation.x = -Math.PI / 2; ring.position.set(hx, .09, hz); scene.add(ring);
+        const tag = labelSprite(`${target} fields`, "#ffd166", 34, 5.5);
+        tag.position.set(hx, 2.2, hz); scene.add(tag);
       }
-      const ring = new THREE.Mesh(new THREE.RingGeometry(1.1, 1.45, 36), new THREE.MeshBasicMaterial({ color: "#ffd166", side: THREE.DoubleSide }));
-      ring.rotation.x = -Math.PI / 2; ring.position.set(hx, .09, hz); scene.add(ring);
-      const tag = labelSprite(`${target} fields`, "#ffd166", 34, 5.5);
-      tag.position.set(hx, 2.2, hz); scene.add(tag);
     } else if (mode === "bowler" && report?.bounce && valid.length) {
       const from = new THREE.Vector3(pathX(valid[0].x), .35, valid[0].z);
       const to = new THREE.Vector3(pathX(report.bounce.x), .35, report.bounce.z);
@@ -785,7 +795,7 @@ export default function Field3D({ mode, report, points = [], ropeM = 65, hand = 
             <b>{power.score}<small>/100</small></b>
             <span>{power.label}</span>
             <span>{power.quality.label}</span>
-            <span>{report?.direction?.region ?? "–"} · {Math.round(report?.distance ?? 0)} m</span>
+            <span>{report?.direction?.region ?? "–"}{carryKnown ? ` · ${Math.round(report.distance)} m` : " · carry unavailable"}</span>
             {Number.isFinite(hit?.height) && <span>Hit at {hit.height.toFixed(2)} m{hit.band ? ` · ${hit.band}` : ""}</span>}
             {batterMove?.footwork && <span>{batterMove.footwork}</span>}
             {batterMove?.batKmh ? <span>Bat ~{batterMove.batKmh} km/h{batterMove.swingDir ? ` · ${batterMove.swingDir.toLowerCase()}` : ""}</span> : null}
@@ -799,7 +809,7 @@ export default function Field3D({ mode, report, points = [], ropeM = 65, hand = 
           {batting && <span><i style={{ background: "#f7fbff" }} /> ball at hit</span>}
           {batting && batterMove?.track?.length > 1 && <span><i style={{ background: "#5da9e9" }} /> footwork</span>}
           {batting && batterMove?.swing?.length > 1 && <span><i style={{ background: "#ffd166" }} /> bat swing</span>}
-          {batting ? <span><i style={{ background: "#ffd166" }} /> landing</span>
+          {batting ? (carryKnown ? <span><i style={{ background: "#ffd166" }} /> landing</span> : null)
             : <span><i style={{ background: "#ffd166" }} /> after bounce</span>}
           {!batting && <span><i style={{ background: "#5da9e9" }} /> swing path / dashed = straight</span>}
           {runs > 0 && <span><i style={{ background: "#e5383b", borderRadius: 2 }} /> {runs} run ground line</span>}

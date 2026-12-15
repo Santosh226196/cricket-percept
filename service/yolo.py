@@ -4,7 +4,8 @@ No cloud, no API key. Point ``BALL_MODEL`` at custom cricket-ball weights:
 
     BALL_MODEL=/path/to/best.pt       # Ultralytics YOLO11 / YOLO26
     BALL_MODEL=/path/to/best.onnx     # exported YOLO11 / YOLO26
-    BALL_IMGSZ=1280                   # 1280 for best detail; reduce to 640 on low-powered devices
+    BALL_IMGSZ=960                    # default; 1280 for more detail, 640 on slow CPUs
+    BALL_DEVICE=mps                   # Apple-silicon GPU (opt-in); default is the CPU
 
 A custom single-class ball model is strongly preferred. A generic COCO model
 only knows "sports ball" and will miss a small, motion-blurred cricket ball.
@@ -29,6 +30,9 @@ class YoloBallDetector:
         self.imgsz = int(os.getenv('BALL_IMGSZ', '960')) if imgsz is None else int(imgsz)
         names = os.getenv('BALL_CLASSES', 'ball,sports ball')
         self.classes = {c.strip().lower() for c in names.split(',') if c.strip()} if classes is None else set(classes)
+        # Ultralytics device: '' = its default (CPU here), 'mps' on Apple
+        # silicon, 'cuda:0' on NVIDIA. Opt-in: results can differ slightly by device.
+        self.device = os.getenv('BALL_DEVICE', '').strip()
         self.model = None
         self.net = None
         self.kind = 'motion'
@@ -81,8 +85,9 @@ class YoloBallDetector:
         long_side = max(self.imgsz, h, w)
         scale = long_side / max(h, w)
         inference_size = tuple(max(32, int(np.ceil(d * scale / 32)) * 32) for d in (h, w))
+        extra = {'device': self.device} if self.device else {}
         results = self.model.predict(frame, conf=self.conf, imgsz=inference_size, verbose=False,
-                                     classes=getattr(self, '_ids', None))
+                                     classes=getattr(self, '_ids', None), **extra)
         for res in results:
             names = getattr(res, 'names', {}) or {}
             boxes = getattr(res, 'boxes', None)

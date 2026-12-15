@@ -186,10 +186,19 @@ export function view3D(ball, { hand = "right", want = "auto" } = {}) {
   const shot = alignShotToAngle(fixShot(track.shot || synthShot(ball, hand)), hand);
   const preferBat = want === "batter" || (want === "auto" && ball.side === "batting");
   const synthetic = !ball.track && !(ball.report && ball.path);
+  // Carry/distance is only known when a measured carry survived the plausibility
+  // gate. Without it the 3D view may show the launch direction, but must never
+  // draw a landing arrow at an invented 20 m default.
+  const carryKnown = Number.isFinite(ball.carry) && ball.carry > 0;
   if (shot && (preferBat || !bowl)) {
     return {
       mode: "batter", synthetic,
-      report: { path: shot.path, direction: { angleDeg: shot.angleDeg, region: shot.region }, distance: shot.distance },
+      report: {
+        path: shot.path,
+        direction: { angleDeg: shot.angleDeg, region: shot.region },
+        distance: carryKnown ? shot.distance : null,
+        carryKnown,
+      },
       points: shot.flight?.length ? shot.flight : shot.path.slice(0, 2),
       has: { bowl: Boolean(bowl), shot: true },
     };

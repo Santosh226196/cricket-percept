@@ -48,13 +48,31 @@ def candidates(prev, cur, nxt, thr=10):
 BALL_COLOURS = {
     'tennis': ((24, 50), 45, 110),
     'red': ((0, 8), 110, 70),
+    # Synthetic / practice balls. Green is opt-in only (BALL_COLOURS env):
+    # on a grass outfield every wind-blown blade would qualify.
+    'yellow': ((18, 32), 90, 120),
+    'green': ((50, 80), 80, 80),
+    'pink': ((150, 171), 70, 110),
 }
+DEFAULT_KINDS = ('tennis', 'red', 'yellow')
 
 
-def colour_candidates(prev, cur_bgr, cur, nxt, thr=10, kinds=('tennis', 'red', 'yellow', 'green')):
+def colour_kinds():
+    """Colours to look for: BALL_COLOURS=red,pink (env) or the defaults.
+    Unknown names are ignored instead of crashing the colour pass."""
+    import os
+    raw = os.getenv('BALL_COLOURS', '').strip()
+    if not raw:
+        return DEFAULT_KINDS
+    kinds = tuple(k for k in (s.strip().lower() for s in raw.split(',')) if k in BALL_COLOURS)
+    return kinds or DEFAULT_KINDS
+
+
+def colour_candidates(prev, cur_bgr, cur, nxt, thr=10, kinds=None):
     """Ball-coloured pixels that also moved (3-frame difference). Leaves, signs
     and kit share the colour but stand still; gravel and leaves flicker but have
     the wrong colour. Motion streaks are allowed: a hit ball blurs."""
+    kinds = colour_kinds() if kinds is None else tuple(k for k in kinds if k in BALL_COLOURS)
     hsv = cv2.cvtColor(cur_bgr, cv2.COLOR_BGR2HSV)
     c = cur.astype(np.int16)
     moved = (np.abs(c - prev.astype(np.int16)) > thr) & (np.abs(c - nxt.astype(np.int16)) > thr)

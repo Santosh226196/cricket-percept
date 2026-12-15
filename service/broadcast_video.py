@@ -86,7 +86,12 @@ def scene_cuts(colors):
             # hist~0.71 mean~0.79 changed~0.43 edge~0.36 ncc~0.46.
             # Teams exposure/zoom jumps in same continuous shot can be hist~0.81 mean~0.64 changed~0.34 edge~0.19 ncc~0.62,
             # so require stronger structural replacement (edge/mean/changed) and lower NCC.
-            if hist_dist > 0.55 and mean_diff > 0.72 and edge_diff > 0.25 and changed_frac > 0.35 and ncc < 0.60:
+            structural = hist_dist > 0.55 and mean_diff > 0.72 and edge_diff > 0.25 and changed_frac > 0.35 and ncc < 0.60
+            # Cut to (or from) a flat graphic / colour card: nothing in common
+            # in colour or structure, but too few edges for the edge test.
+            # Exposure flicker never moves the hue histogram this far.
+            card = hist_dist > 0.85 and ncc < 0.30 and mean_diff > 0.70
+            if structural or card:
                 cuts.append(i)
         prev = h
         prev_g = g

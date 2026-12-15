@@ -55,10 +55,14 @@ export function clipSegmentsFromTracks(res, { mergeGapSeconds = MERGE_GAP_SECOND
     .sort((a, b) => a.start - b.start || a.end - b.end);
 
   const groups = [];
+  // Never let nearby tracks merge into a multi-delivery blob: a candidate
+  // window is one delivery, ~1.5 s at most.
+  const maxGroupSeconds = 1.6;
   for (const candidate of candidates) {
     const previous = groups[groups.length - 1];
-    if (previous && candidate.start <= previous.end + mergeGapSeconds) {
-      previous.end = Math.max(previous.end, candidate.end);
+    const mergedEnd = previous ? Math.max(previous.end, candidate.end) : 0;
+    if (previous && candidate.start <= previous.end + mergeGapSeconds && mergedEnd - previous.start <= maxGroupSeconds) {
+      previous.end = mergedEnd;
       previous.trackCount += 1;
       for (const time of candidate.pointTimes) previous.pointTimes.add(time);
     } else groups.push(candidate);

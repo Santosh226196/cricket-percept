@@ -335,42 +335,290 @@ def _expand(box, k=0.35):
     return [x1 - dw, y1 - dh, x2 + dw, y2 + dh]
 
 
+def _is_near_camera_bowler(box, frame_h, frame_w):
+    """True for a person standing between the camera and the pitch (the bowler's
+    end on a front-on view): large, bottom-anchored and running out of frame.
+
+    Used to keep a ball track from being scored along the bowler's body, which
+    is the loudest moving object in a net clip."""
+    if not box or len(box) < 4:
+        return False
+    x1, y1, x2, y2 = [float(v) for v in box[:4]]
+    bw, bh = max(1.0, x2 - x1), max(1.0, y2 - y1)
+    bottom = y2 / max(1.0, frame_h)
+    height = bh / max(1.0, frame_h)
+    return bottom >= 0.62 and height >= 0.28 and bw / max(1.0, frame_w) >= 0.10
+
+
 def _inside(p, box):
     return box[0] <= p['u'] <= box[2] and box[1] <= p['v'] <= box[3]
 
 
+def _box_iou(a, b):
+    ix1, iy1 = max(a[0], b[0]), max(a[1], b[1])
+    ix2, iy2 = min(a[2], b[2]), min(a[3], b[3])
+    inter = max(0.0, ix2 - ix1) * max(0.0, iy2 - iy1)
+    aa = max(1e-6, (a[2] - a[0]) * (a[3] - a[1]))
+    bb = max(1e-6, (b[2] - b[0]) * (b[3] - b[1]))
+    return inter / (aa + bb - inter + 1e-6)
+
+
+def _box_center(box):
+    return (box[0] + box[2]) / 2.0, (box[1] + box[3]) / 2.0
+
+
+def _box_dist_to_point(box, u, v):
+    """Distance from a point to a box; 0 when the point is inside."""
+    du = max(box[0] - u, 0.0, u - box[2])
+    dv = max(box[1] - v, 0.0, v - box[3])
+    return math.hypot(du, dv)
+
+
+def _dedupe_boxes(boxes):
+    """One model pass can put two near-identical boxes on the same person."""
+    out = []
+    for b in sorted((b for b in boxes if len(b) >= 4), key=lambda x: -(x[4] if len(x) > 4 else 0.0)):
+        if all(_box_iou(b, o) < 0.6 for o in out):
+            out.append(b)
+    return out
+
+
+def _cluster_people(people_by_time):
+    """Group detections of the same person across frames into tracks.
+
+    A person is matched to a cluster by box overlap, or by centre distance when
+    the model's box jitters between frames (a printed poster does exactly this).
+    """
+    clusters = []
+    for t, boxes in people_by_time:
+        for b in _dedupe_boxes(boxes):
+            best, best_s = None, -1.0
+            for cl in clusters:
+                mb = cl['box']
+                o = _box_iou(b, mb)
+                d = math.hypot(_box_center(b)[0] - _box_center(mb)[0], _box_center(b)[1] - _box_center(mb)[1])
+                h = max(16.0, min(mb[3] - mb[1], b[3] - b[1]))
+                if o < 0.2 and d > 0.6 * h:
+                    continue
+                s = o + max(0.0, 1.0 - d / (1.5 * h)) + 0.001 * float(b[4] if len(b) > 4 else 0.0)
+                if s > best_s:
+                    best_s, best = s, cl
+            if best is None:
+                clusters.append({'box': [float(v) for v in b[:4]], 'det': [(t, b)]})
+            else:
+                best['det'].append((t, b))
+                arr = np.array([d[1][:4] for d in best['det']], dtype=float)
+                best['box'] = [float(v) for v in np.median(arr, axis=0)]
+    return clusters
+
+
+def _person_like(box, frame_w, frame_h):
+    """Reject merged blobs, tiny specks and boxes wider than a standing person."""
+    if not box or len(box) < 4:
+        return False
+    bw, bh = max(1e-6, box[2] - box[0]), max(1e-6, box[3] - box[1])
+    if bh < frame_h * 0.035 or bw < 8:
+        return False
+    if bw / bh > 1.15:                       # wider than tall: two people merged / not a standee
+        return False
+    if bw * bh > frame_w * frame_h * 0.6:
+        return False
+    return True
+
+
+def _normalised_frames(colors, idx):
+    """CLAHE + zero-mean/unit-std grey frames, so exposure flicker is not motion."""
+    clahe = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8, 8))
+    out = {}
+    for i in idx:
+        g = clahe.apply(_gray(colors[i]))
+        f = g.astype(np.float32)
+        out[i] = (f - f.mean()) / (f.std() + 1e-6)
+    return out
+
+
+def _box_visual_motion(norm_frames, idx, box, frame_w, frame_h):
+    """How much the picture inside a fixed box changes over the clip.
+
+    A real person moves (bat, limbs) so consecutive crops differ; a printed
+    poster/standee is nearly identical frame to frame even while the camera
+    flickers. Returns NCC (1.0 = identical) and mean absolute difference.
+    """
+    x1, y1, x2, y2 = [int(round(v)) for v in box[:4]]
+    x1, y1 = max(0, x1), max(0, y1)
+    x2, y2 = min(frame_w, x2), min(frame_h, y2)
+    if x2 - x1 < 8 or y2 - y1 < 8 or not idx:
+        return None
+    crops = [norm_frames[i][y1:y2, x1:x2] for i in idx if i in norm_frames]
+    crops = [c for c in crops if c.size]
+    if len(crops) < 2:
+        return None
+    nccs, diffs = [], []
+    first = crops[0]
+    fa = first - first.mean()
+    for c in crops[1:]:
+        ca = c - c.mean()
+        den = math.sqrt(float((fa * fa).sum()) * float((ca * ca).sum())) + 1e-6
+        nccs.append(float((fa * ca).sum()) / den)
+        diffs.append(float(np.mean(np.abs(c - first))) / 2.0)
+    return {'nccMean': round(float(np.mean(nccs)), 3), 'nccMin': round(float(np.min(nccs)), 3),
+            'meanAbs': round(float(np.mean(diffs)), 3)}
+
+
+def _bat_near_box(colors, frame_i, box, frame_w, frame_h):
+    """True when the bat model finds a bat inside/overlapping this person's box.
+
+    The crop is enlarged around the person, so a nearby *other* person's bat can
+    also show up; keep only a box that actually overlaps the person's own box.
+    """
+    try:
+        bats = detect_bat_near(colors[frame_i], box)
+    except Exception:  # noqa: BLE001 - bat evidence is optional
+        return False
+    x1, y1, x2, y2 = box[:4]
+    area = max(1e-6, (x2 - x1) * (y2 - y1))
+    for b in bats:
+        ix1, iy1 = max(x1, b[0]), max(y1, b[1])
+        ix2, iy2 = min(x2, b[2]), min(y2, b[3])
+        inter = max(0.0, ix2 - ix1) * max(0.0, iy2 - iy1)
+        if inter >= 0.25 * max(1e-6, (b[2] - b[0]) * (b[3] - b[1])):
+            return True
+    return False
+
+
+def _candidate_scores(clusters, norm_frames, idx, ball_pts, frame_w, frame_h, camera_end,
+                      colors=None, bats_allowed=False):
+    """Score each person track as "the batter", with an explicit reason.
+
+    Evidence, strongest first:
+      * the ball's late points land in the box while its early points do not
+        (the bowler is where the ball starts, the batter where it ends),
+      * the box centre is close to the ball's last point,
+      * the person actually moves (a poster is static),
+      * the person's box is stable and person-sized.
+    """
+    cands = []
+    total = max(1, len(idx))
+    for cl in clusters:
+        box = cl['box']
+        if not _person_like(box, frame_w, frame_h):
+            continue
+        det = cl['det']
+        hits = len(det)
+        freq = hits / total
+        conf = float(np.mean([d[1][4] if len(d[1]) > 4 else 0.0 for d in det]))
+        bw, bh = box[2] - box[0], box[3] - box[1]
+        aspect = bw / max(1e-6, bh)
+        bottom = box[3] / max(1.0, frame_h)
+        vis = _box_visual_motion(norm_frames, idx, box, frame_w, frame_h) if norm_frames else None
+        # jitter of the box centre between detections (px)
+        cs = [_box_center(d[1]) for d in det]
+        motion_px = float(np.median([math.hypot(b[0] - a[0], b[1] - a[1]) for a, b in zip(cs, cs[1:])])) if len(cs) > 1 else 0.0
+        reasons = []
+        score = 8.0 * freq + 4.0 * min(1.0, conf)
+
+        if ball_pts and len(ball_pts) >= 3:
+            zone = _expand(box, 0.18)
+            half = max(1, len(ball_pts) // 2)
+            late = ball_pts[half:]
+            early = ball_pts[:half]
+            hr = sum(1 for p in late if _inside(p, zone)) / max(1, len(late))
+            er = sum(1 for p in early if _inside(p, zone)) / max(1, len(early))
+            score += 50.0 * hr - 15.0 * er
+            start, end = ball_pts[0], ball_pts[-1]
+            if _inside(start, box):
+                # The ball is released at this person: the bowler's end, not the batter.
+                score -= 5.0 if camera_end == 'batter' else 40.0
+            cx, cy = _box_center(box)
+            dc = math.hypot(cx - end['u'], cy - end['v'])
+            score += 25.0 - 0.1 * dc
+            score -= 8.0 * min(1.0, bh / (0.35 * frame_h))
+            if camera_end == 'bowler' and bh > 0.30 * frame_h:
+                score -= 10.0                         # front view: the batter is the far, smaller figure
+            reasons.append(f'late-hits={hr:.2f} early-hits={er:.2f} end-dist={dc:.0f}px')
+        else:
+            motion = 0.0 if vis is None else max(0.0, min(1.0, (0.95 - vis['nccMean']) / 0.5))
+            score += 45.0 * motion + 8.0 * bottom
+            if motion_px < 40:
+                score += 6.0 * motion_px
+            reasons.append(f'visual-motion={motion:.2f} ncc={vis["nccMean"] if vis else None}')
+            if camera_end == 'bowler':
+                score += 6.0 * (1.0 - bottom)       # front view: the batter is the far figure
+            elif camera_end == 'batter':
+                score += 6.0 * bottom + 5.0 * min(1.0, bh / (0.4 * frame_h))
+
+        bat_seen = False
+        if bats_allowed and colors and hits >= 3:
+            frame_i = idx[len(idx) // 2]
+            bat_seen = _bat_near_box(colors, frame_i, box, frame_w, frame_h)
+            if bat_seen:
+                score += 25.0
+                reasons.append('bat box overlaps this person')
+
+        static = False
+        # A printed figure on a board/advert is pixel-identical frame to frame
+        # (very high NCC) and, crucially, the detector rarely calls it a person
+        # (freq well below 1). A real batter is detected most frames.
+        if vis is not None and (vis['nccMean'] >= 0.95 or
+                                (vis['nccMean'] >= 0.88 and (aspect >= 0.55 or freq < 0.5))):
+            static = True
+            reasons.append(f'printed/static figure (ncc={vis["nccMean"]}, aspect={aspect:.2f}, freq={freq:.2f})')
+
+        cands.append({
+            'box': box, 'score': round(score, 2), 'source': 'yolo', 'conf': round(conf, 2),
+            'hits': hits, 'freq': round(freq, 2), 'motionPx': round(motion_px, 1),
+            'visualMotion': vis, 'aspect': round(aspect, 2), 'bottom': round(bottom, 2),
+            'bat': bat_seen, 'static': static, 'reason': '; '.join(reasons),
+        })
+    return cands
+
+
+def _pick_batter(people_by_time, ball_pts, norm_frames, idx, frame_w, frame_h, camera_end=None,
+                 colors=None, bats_allowed=False):
+    """Choose the batter, returning (median box in working px, debug dict)."""
+    clusters = _cluster_people(people_by_time)
+    cands = _candidate_scores(clusters, norm_frames, idx, ball_pts, frame_w, frame_h, camera_end,
+                              colors=colors, bats_allowed=bats_allowed)
+    if not cands:
+        return None, {'chosen': None, 'candidates': [], 'rejected': []}
+    accepted = [c for c in cands if not c['static']]
+    # A detection in 1-2 frames out of dozens is a flicker (a bicycle, a
+    # shadow), not the batter. While someone is seen consistently, a flicker
+    # may not win on ball-position evidence alone: a shot flying away ends
+    # far from the batter, so "near the track end" can point anywhere.
+    if any(c['freq'] >= 0.3 for c in accepted):
+        flickers = [c for c in accepted if c['freq'] < 0.15]
+        for c in flickers:
+            c['reason'] = (c['reason'] + '; ' if c['reason'] else '') + f"flicker: seen in {c['freq']:.0%} of frames"
+        accepted = [c for c in accepted if c['freq'] >= 0.15]
+    else:
+        flickers = []
+    pool = accepted or cands
+    pool.sort(key=lambda c: -c['score'])
+    best = pool[0]
+    debug = {
+        'cameraEnd': camera_end,
+        'chosen': {'box': best['box'], 'medianBox': best['box'], 'score': best['score'],
+                   'source': best['source'], 'reason': best['reason']},
+        'candidates': pool,
+        'rejected': [c for c in cands if c['static']] + flickers,
+    }
+    return best['box'], debug
+
+
 def pick_batter(people_by_time, ball_pts):
-    """The batter is the person whose (widened) box the ball reaches last.
+    """The batter is the person the ball reaches (kept for the unit tests).
 
     people_by_time: [(t, [boxes])]; ball_pts: [{t, u, v}] in the same pixels.
     Returns the median batter box over time, or None.
     """
     if not people_by_time or not ball_pts:
         return None
-    late = ball_pts[len(ball_pts) // 2:]
-    best, best_hits = None, 0
-    chosen = []
-    for t, boxes in people_by_time:
-        for b in boxes:
-            zone = _expand(b)
-            hits = sum(1 for p in late if _inside(p, zone))
-            if hits > best_hits:
-                best_hits, best = hits, b
-    if best is None:
-        # No overlap: take the person nearest to where the ball ends up.
-        end = ball_pts[-1]
-        cands = [b for _, boxes in people_by_time for b in boxes]
-        if not cands:
-            return None
-        best = min(cands, key=lambda b: math.hypot((b[0] + b[2]) / 2 - end['u'], (b[1] + b[3]) / 2 - end['v']))
-    # Keep the boxes that overlap the chosen one over time and take the median: steadier.
-    cx, cy = (best[0] + best[2]) / 2, (best[1] + best[3]) / 2
-    for _, boxes in people_by_time:
-        for b in boxes:
-            if abs((b[0] + b[2]) / 2 - cx) < (best[2] - best[0]) and abs((b[1] + b[3]) / 2 - cy) < (best[3] - best[1]):
-                chosen.append(b[:4])
-    arr = np.array(chosen or [best[:4]], dtype=float)
-    return [float(v) for v in np.median(arr, axis=0)]
+    frame_h = max([b[3] for _, boxes in people_by_time for b in boxes] or [360.0]) * 1.1
+    frame_w = max([b[2] for _, boxes in people_by_time for b in boxes] or [640.0]) * 1.1
+    idx = list(range(len(people_by_time)))
+    box, _debug = _pick_batter(people_by_time, ball_pts, None, idx, frame_w, frame_h, None)
+    return box
 
 
 def find_contact(ball_pts, batter_box, min_turn_deg=35.0, min_gain=1.4):
@@ -503,22 +751,26 @@ def peak_motion_time(stab, times, batter_box, t0, t1):
     return round(t, 4) if e >= (zx2 - zx1) * (zy2 - zy1) * 0.01 else None
 
 
-def analyse_players(colors, times, ball_pts, scale=1.0, max_frames=40):
+def analyse_players(colors, times, ball_pts, scale=1.0, max_frames=40, camera_end=None):
     """Detect people around the delivery, pick the batter, confirm contact.
 
     colors/times: working-size frames; ball_pts: track in working pixels.
     Returned boxes and points are in clip pixels (multiplied by `scale`).
     """
-    if not ball_pts:
+    if not colors or not times:
         return None
-    t0, t1 = ball_pts[0]['t'] - 0.3, ball_pts[-1]['t'] + 0.3
+    if ball_pts:
+        t0, t1 = ball_pts[0]['t'] - 0.3, ball_pts[-1]['t'] + 0.3
+    else:
+        t0, t1 = times[0], times[-1]
     idx = [i for i, t in enumerate(times) if t0 <= t <= t1]
     if not idx:
         return None
     step = max(1, len(idx) // max_frames)
+    sample_idx = idx[::step]
     people, kind, bats_by_time = [], 'hog', []
     stab = Stabiliser(colors)
-    for i in idx[::step]:
+    for i in sample_idx:
         bats = []
         boxes, kind = detect_people(colors[i], bats)
         if bats:
@@ -530,14 +782,20 @@ def analyse_players(colors, times, ball_pts, scale=1.0, max_frames=40):
             boxes, kind = stabilised_people(stab, i), 'motion'
         if boxes:
             people.append((times[i], boxes))
-    batter = pick_batter(people, ball_pts)
-    contact = find_contact(ball_pts, batter) if batter else {'reached': False}
+    frame_h, frame_w = colors[0].shape[:2]
+    norm = _normalised_frames(colors, sample_idx) if (kind == 'yolo' and people) else None
+    batter, pick = _pick_batter(people, ball_pts, norm, sample_idx, frame_w, frame_h, camera_end,
+                                colors=colors, bats_allowed=(kind == 'yolo'))
+    if ball_pts:
+        contact = find_contact(ball_pts, batter) if batter else {'reached': False}
+    else:
+        contact = {'reached': None}
     sc = lambda b: [round(v * scale, 1) for v in b]  # noqa: E731
     # Footwork and bat swing around the moment of contact (or the ball's
     # arrival at the batter when no contact was confirmed).
     track = batter_track(people, batter) if batter else []
     centre_t = contact.get('t')
-    if centre_t is None and batter:
+    if ball_pts and centre_t is None and batter:
         zone = _expand(batter)
         inside = [p['t'] for p in ball_pts if _inside(p, zone)]
         # A track that STARTS at the batter is the shot leaving the bat: the hit
@@ -546,8 +804,13 @@ def analyse_players(colors, times, ball_pts, scale=1.0, max_frames=40):
     swing_centre = 'contact' if contact.get('t') is not None else 'ball' if centre_t is not None else None
     if centre_t is None and batter:
         # The ball was not seen reaching the batter (a track that starts with
-        # the shot): the swing is the batter's biggest movement around the ball.
-        centre_t = peak_motion_time(stab, times, batter, ball_pts[0]['t'] - 0.6, ball_pts[0]['t'])
+        # the shot, or no ball at all): the swing is the batter's biggest
+        # movement. With a ball, look just before it; without, search the window.
+        if ball_pts:
+            m0, m1 = ball_pts[0]['t'] - 0.6, ball_pts[0]['t']
+        else:
+            m0, m1 = times[idx[0]], times[idx[-1]]
+        centre_t = peak_motion_time(stab, times, batter, m0, m1)
         swing_centre = 'motion' if centre_t is not None else None
     if kind == 'yolo' and batter and centre_t is not None:
         # Bat boxes from close-ups of the batter, every frame of the swing window.
@@ -562,13 +825,34 @@ def analyse_players(colors, times, ball_pts, scale=1.0, max_frames=40):
                             use_pose=kind == 'yolo' and _pose_model() is not None) if batter else []
     except Exception:  # noqa: BLE001 - swing is extra; never lose the batter
         swing = []
+    pick_debug = {
+        'chosen': ({**pick['chosen'], 'box': sc(pick['chosen']['box']), 'medianBox': sc(pick['chosen']['medianBox'])}
+                   if pick.get('chosen') else None),
+        'candidates': [{**c, 'box': sc(c['box'])} for c in (pick.get('candidates') or [])],
+        'rejected': [{**c, 'box': sc(c['box'])} for c in (pick.get('rejected') or [])],
+        'cameraEnd': camera_end,
+    }
+    if pick_debug['chosen']:
+        # The chosen box must be the exact object in candidates (same values).
+        chosen_box = pick_debug['chosen']['box']
+        for c in pick_debug['candidates']:
+            if c['box'] == chosen_box:
+                c['chosen'] = True
+                break
+        else:
+            pick_debug['candidates'].insert(0, {**pick_debug['chosen'], 'chosen': True})
+    if ball_pts:
+        ball_reached = bool(contact.get('reached'))
+    else:
+        ball_reached = None
     out = {
         'detector': kind,
-        'framesChecked': len(idx[::step]),
+        'framesChecked': len(sample_idx),
         'peopleSeen': max((len(b) for _, b in people), default=0),
         'batter': sc(batter) if batter else None,
+        'batterPick': pick_debug,
         'contact': None,
-        'ballReachedBatter': bool(contact.get('reached')),
+        'ballReachedBatter': ball_reached,
         'batterTrack': [{'t': b['t'], 'box': sc(b['box'])} for b in track],
         'swingCentre': swing_centre,
         'swingT': centre_t,

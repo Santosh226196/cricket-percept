@@ -92,6 +92,9 @@ async def run_ball():
             ball['track'] = [{'u': q['u'], 'v': q['v'], 't': q['t']} for q in track['pts']]
             ball['detector'] = track.get('detector', 'motion')
         call = build_call(ball)
+        if result is None and getattr(source, 'error', ''):
+            ball['error'] = source.error
+            call = f"Camera unavailable: {source.error}."
         if ball['wicket']:
             call = f"Possible bowled wicket detected; confirm. {call}"
         ball['call'] = call
@@ -124,6 +127,7 @@ def health():
         'model': detector.path or None,
         'modelError': detector.error or None,
         'ballAssist': getattr(assist, 'path', None),
+        'sourceError': getattr(source, 'error', '') or None,
         'localIp': lan_ip(),
         'clipEngine': True,
     }

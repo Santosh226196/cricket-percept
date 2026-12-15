@@ -31,10 +31,13 @@ export function evaluatePlausibility(ball, { pitchLen = 20.12, warnings = [] } =
   if (preContactCount == null && contactT != null && path.length > 0) {
     preContactCount = path.filter((p) => Number.isFinite(p?.t) && p.t < contactT - 0.02).length;
   }
+  // A measured zero is never a real cricket measurement (a ball does not leave
+  // the bat at 0 km/h or carry 0 m): treat it as unavailable, not as a result.
+  const nonPositiveMetric = (exit != null && exit <= 0) || (carry != null && carry <= 0);
   const hasPreContact = (preContactCount != null ? preContactCount > 0 : null);
   // Unknown pre-contact count is NOT treated as absent evidence. Only explicit zero/false means absent.
   const noPreContactEvidence = hasPreContact === false;
-  const speedCarryUnavailable = trackShort || noPreContactEvidence;
+  const speedCarryUnavailable = trackShort || noPreContactEvidence || nonPositiveMetric;
   const quality = String(b.quality || '').toLowerCase();
   const timing = String(b.timing || '').toLowerCase();
   const footwork = String(b.footwork || b.batterMove?.footwork || '').toLowerCase();
@@ -63,10 +66,19 @@ export function evaluatePlausibility(ball, { pitchLen = 20.12, warnings = [] } =
   }
   // explicit world distance field: only trust as implausibility when contact location is evidenced.
   // On post-contact-only / no-pre-contact tracks, world depth is unreliable.
+  const reachedBatter = b.players?.ballReachedBatter;
+  const contactConfirmed = reachedBatter === true || (b.players?.contact && typeof b.players.contact.t === 'number');
   const contactFromStumps = n(b.contactFromStumpsM ?? b.angles?.bat?.contactFromStumpsM);
-  if (contactLocEvidenced && contactFromStumps != null && contactFromStumps > 2.0) {
-    if (!issues.includes('contact_far_from_batter')) reasons.push(`Contact ${contactFromStumps.toFixed(1)}m from stumps (implausible)`);
-    issues.push('contact_far_from_batter_stumps');
+  if (contactFromStumps != null && contactFromStumps > 2.0) {
+    if (reachedBatter === false && !contactConfirmed) {
+      // Track fragment never reached the batter; don't report a fake contact point.
+      b.contactFromStumpsM = null;
+      if (b.angles?.bat) b.angles.bat.contactFromStumpsM = null;
+      issues.push('no_confirmed_contact');
+    } else if (contactLocEvidenced) {
+      if (!issues.includes('contact_far_from_batter')) reasons.push(`Contact ${contactFromStumps.toFixed(1)}m from stumps (implausible)`);
+      issues.push('contact_far_from_batter_stumps');
+    }
   }
 
   // launch/max height/carry disagree
@@ -155,9 +167,21 @@ export function applyPlausibilityGate(ball, { pitchLen = 20.12, warnings = [] } 
     out.carry = null;
     out.distance = null;
     out.power = null;
+    // The power breakdown was derived from the same untrusted speed/carry, so a
+    // per-metric bar must not keep showing the numbers the gate just withdrew.
+    out.powerInfo = null;
     if (out.angles) out.angles = { ...out.angles, bat: { ...(out.angles.bat || {}), speedMps: null, exitKmh: null, carryM: null, speedUnavailable: true, carryUnavailable: true } };
     out.speedUnavailableReason = gate.noPreContactEvidence ? 'No pre-contact track evidence' : (gate.sizeDepthArtifact ? 'Size/depth artifact (high launch, low carry/speed)' : 'Track too short for speed/carry');
     out.carryUnavailableReason = out.speedUnavailableReason;
+    // Timing/quality and the run call were derived from the now-untrusted
+    // carry/speed. Retract those labels rather than leave a "mistimed" reason
+    // contradicting a "clean timing" badge (or inventing runs from bad numbers).
+    if (String(out.quality || '').trim()) out.quality = null;
+    if (String(out.timing || '').trim()) out.timing = null;
+    const runReason = String(out.runDetail?.reason || '');
+    if (/mistimed|carry|km\/h/i.test(runReason)) {
+      out.runDetail = { ...(out.runDetail || {}), reason: `Run estimate unverified — ${out.speedUnavailableReason}`, unverified: true };
+    }
   }
   if (gate.confidenceCap) {
     const cap = gate.confidenceCap;

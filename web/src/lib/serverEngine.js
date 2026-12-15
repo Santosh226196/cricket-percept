@@ -26,7 +26,7 @@ export async function serverEngineInfo({ signal } = {}) {
  * Upload the clip and get the ball's pixel track.
  * @returns {Promise<{pts, alternatives, detector, sampleFps, width, height, players, warnings} | {error:string}>}
  */
-export async function analyseOnServer(blob, { signal, timeoutMs = SERVER_ANALYSIS_TIMEOUT_MS, startSeconds = 0, endSeconds = null, cameraEnd = null, hand = null, side = null } = {}) {
+export async function analyseOnServer(blob, { signal, timeoutMs = SERVER_ANALYSIS_TIMEOUT_MS, startSeconds = 0, endSeconds = null, cameraEnd = null, hand = null, side = null, noCache = false } = {}) {
   if (!blob) return { error: "no video file to upload" };
   const ctl = new AbortController();
   const timer = setTimeout(() => ctl.abort(), timeoutMs);
@@ -40,9 +40,11 @@ export async function analyseOnServer(blob, { signal, timeoutMs = SERVER_ANALYSI
     if (cameraEnd) params.set("camera_end", String(cameraEnd));
     if (hand) params.set("hand", String(hand));
     if (side) params.set("side", String(side));
-    params.set("nocache", "1");
+    // The server caches by clip bytes + settings + engine version, so the same
+    // upload gives the same track instantly. Bypass only when asked to.
+    if (noCache) params.set("nocache", "1");
     const qs = params.toString();
-    const url = qs ? `/analyse-clip?${qs}` : "/analyse-clip?nocache=1";
+    const url = qs ? `/analyse-clip?${qs}` : "/analyse-clip";
     const r = await fetch(url, {
       method: "POST",
       headers: { "Content-Type": blob.type || "application/octet-stream" },
@@ -50,7 +52,18 @@ export async function analyseOnServer(blob, { signal, timeoutMs = SERVER_ANALYSI
       signal: ctl.signal,
     });
     const res = await r.json().catch(() => null);
-    if (!res) return { error: `engine answered ${r.status} without a result` };
+    if (!res) {
+      // The dev server's proxy answers 500/502/503/504 with no JSON when
+      // nothing listens on port 8000: say that, not "engine failed".
+      const down = [500, 502, 503, 504].includes(r.status);
+      return {
+        error: down
+          ? `Python service is not running (HTTP ${r.status} from the web server's proxy to port 8000). Start it with: bash run-service.sh`
+          : `Python engine did not return a valid result${r.ok ? "" : ` (HTTP ${r.status})`}. Restart the Python service, then analyze again`,
+        warnings: [],
+        serverWarnings: [],
+      };
+    }
     const meta = {
       warnings: Array.isArray(res.warnings) ? res.warnings : [],
       serverWarnings: Array.isArray(res.warnings) ? res.warnings : [],
@@ -59,6 +72,8 @@ export async function analyseOnServer(blob, { signal, timeoutMs = SERVER_ANALYSI
       cameraMotion: res.cameraMotion || null, wicket: res.wicket || null,
       players: res.players && !res.players.error ? res.players : null,
       analysisWindow: res.analysisWindow || null, tracksFound: res.tracksFound ?? null,
+      // Candidate delivery windows from a long selected range (no single swing).
+      candidates: Array.isArray(res.candidates) ? res.candidates : [],
     };
     if (res.partialSwingOnly) {
       return {
@@ -73,13 +88,21 @@ export async function analyseOnServer(blob, { signal, timeoutMs = SERVER_ANALYSI
     if (!r.ok || !res.ok) return {
       error: res.reason || `engine error ${r.status}`,
       ...meta,
+      // Keep whatever tracks the engine did see: a long range still needs its
+      // candidate windows even when no single delivery was validated.
+      pts: Array.isArray(res.points) ? res.points : [],
+      points: Array.isArray(res.points) ? res.points : [],
+      alternatives: (res.alternatives || []).map((pts) => ({ pts })),
     };
     const events = { wicket: meta.wicket, scenes: meta.scenes, scene: meta.scene, cameraMotion: meta.cameraMotion };
     const warnings = meta.warnings;
     if (!Array.isArray(res.points) || res.points.length < 4) {
       // No flight, but the stumps were seen being hit: the wicket is still a result.
       if (res.wicket) return { wicketOnly: true, ...events, ...meta, warnings };
-      return { error: "engine found fewer than 4 ball positions", ...meta, warnings };
+      return { error: "engine found fewer than 4 ball positions", ...meta,
+        pts: Array.isArray(res.points) ? res.points : [],
+        points: Array.isArray(res.points) ? res.points : [],
+        alternatives: (res.alternatives || []).map((pts) => ({ pts })), warnings };
     }
     if (!(res.width > 0 && res.height > 0)) return { error: "engine did not report the video size", ...meta };
     return {
@@ -96,13 +119,14 @@ export async function analyseOnServer(blob, { signal, timeoutMs = SERVER_ANALYSI
 
 /** Use the browser scanner when the API fails or its track cannot form a delivery. */
 export async function analyseClipWithFallback(blob, browserScan, {
-  signal, timeoutMs = SERVER_ANALYSIS_TIMEOUT_MS, useServer = true, shouldSupplement, startSeconds = 0, endSeconds = null, cameraEnd = null, hand = null, side = null,
+  signal, timeoutMs = SERVER_ANALYSIS_TIMEOUT_MS, useServer = true, shouldSupplement, startSeconds = 0, endSeconds = null, cameraEnd = null, hand = null, side = null, noCache = false,
 } = {}) {
   let serverError = null;
-  let serverResult = null;
+  let serverResult = null;   // a server track worth keeping (supplemented by the browser)
+  let serverDiag = null;     // what a failed server run still saw: scene, camera, players
   let serverWarnings = [];
   if (useServer) {
-    const server = await analyseOnServer(blob, { signal, timeoutMs, startSeconds, endSeconds, cameraEnd, hand, side });
+    const server = await analyseOnServer(blob, { signal, timeoutMs, startSeconds, endSeconds, cameraEnd, hand, side, noCache });
     if (!server.error) {
       let supplement = false;
       try { supplement = shouldSupplement?.(server) === true; } catch { supplement = true; }
@@ -111,8 +135,7 @@ export async function analyseClipWithFallback(blob, browserScan, {
     } else {
       serverError = server.error;
       serverWarnings = server.serverWarnings || server.warnings || [];
-      // Keep server diagnostics (scene/camera/warnings) even when no ball track was found.
-      serverResult = { ...server, engine: `python-${server.detector || 'server'}`, serverError, serverWarnings };
+      serverDiag = serverDiagnostics(server);
     }
   }
   if (signal?.aborted) throw new DOMException("cancelled", "AbortError");
@@ -121,6 +144,7 @@ export async function analyseClipWithFallback(blob, browserScan, {
   catch (error) {
     if (signal?.aborted) throw new DOMException("cancelled", "AbortError");
     if (!serverResult) return {
+      ...(serverDiag || {}),
       error: serverError || error.message || "browser scan failed",
       serverError,
       warnings: serverWarnings,
@@ -172,12 +196,27 @@ export async function analyseClipWithFallback(blob, browserScan, {
       engine: `${serverResult.engine}+browser`,
     };
   }
-  if (!local) return serverError ? {
+  // Server failed (or was not used): the browser track, when there is one, is
+  // the result. The server's error must not ride along and hide it.
+  if (!local?.pts?.length) return serverError ? {
+    ...(serverDiag || {}),
     error: serverError, serverError, warnings: serverWarnings, serverWarnings, engine: "browser",
-  } : null;
+  } : local;
   return {
+    // Scene/camera/player facts from the server still describe this clip.
+    ...(serverDiag || {}),
     ...local,
     engine: "browser",
     ...(serverError ? { serverError, serverWarnings, warnings: [...serverWarnings, ...(local.warnings || [])] } : {}),
   };
+}
+
+/** The parts of a failed server answer that are still true about the clip. */
+function serverDiagnostics(server) {
+  const keep = ["scene", "scenes", "cameraMotion", "wicket", "players", "analysisWindow", "candidates", "tracksFound", "fps", "frames"];
+  const out = {};
+  for (const k of keep) if (server?.[k] != null) out[k] = server[k];
+  // A long range is held on the server: its candidate windows must survive.
+  if (Array.isArray(server?.candidates) && !server.candidates.length) delete out.candidates;
+  return out;
 }

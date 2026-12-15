@@ -1,8 +1,11 @@
 """Frame sources: a video file (demo / replay) or a live camera."""
+import os
 import time
 import cv2
 
-WIDTH = 360
+# Same working width as uploaded clips (clip.WORK_WIDTH): at 360 px a cricket
+# ball 20 m away is 1-2 px and neither the model nor the blob finder sees it.
+WIDTH = int(os.getenv('LIVE_WIDTH', '640'))
 
 
 def _fit(frame):
@@ -17,6 +20,7 @@ def _prep(frame):
 class VideoFileSource:
     def __init__(self, path):
         self.path = path
+        self.error = '' if os.path.exists(path) else f'video not found: {path}'
 
     def grab(self, color=False):
         cap = cv2.VideoCapture(self.path)
@@ -40,15 +44,37 @@ class VideoFileSource:
 class CameraSource:
     """Records `seconds` of frames from a camera index when asked."""
 
-    def __init__(self, index=0, seconds=4.0, fps=0, size=None):
-        self.index, self.seconds = index, seconds
+    def __init__(self, index=0, seconds=None, fps=None, size=None):
+        self.index = index
+        self.seconds = float(os.getenv('LIVE_SECONDS', '4')) if seconds is None else seconds
+        fps = int(os.getenv('LIVE_FPS', '0')) if fps is None else fps
         self.cap = cv2.VideoCapture(index)
+        self.error = '' if self.cap.isOpened() else f'camera {index} could not be opened (in use, missing or no permission)'
         if fps:
             self.cap.set(cv2.CAP_PROP_FPS, fps)
         if size:
             self.cap.set(cv2.CAP_PROP_FRAME_WIDTH, size[0]); self.cap.set(cv2.CAP_PROP_FRAME_HEIGHT, size[1])
+        # Keep the driver queue short so a recording starts at "now".
+        self.cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
+
+    def _flush(self, limit=0.25):
+        """Drop frames queued while the camera sat idle: they are from before
+        BOWL NOW was pressed and would put a stale start on the track."""
+        t0 = time.perf_counter()
+        while time.perf_counter() - t0 < limit:
+            s = time.perf_counter()
+            if not self.cap.grab():
+                break
+            if time.perf_counter() - s > 0.012:   # waited for a fresh frame: queue empty
+                break
 
     def grab(self, color=False):
+        if not self.cap.isOpened():
+            self.cap.open(self.index)               # camera unplugged / busy earlier: retry
+            self.error = '' if self.cap.isOpened() else f'camera {self.index} could not be opened'
+            if not self.cap.isOpened():
+                return ([], [], []) if color else ([], [])
+        self._flush()
         grays, times, colors, t0 = [], [], [], time.perf_counter()
         while time.perf_counter() - t0 < self.seconds:
             ok, f = self.cap.read()

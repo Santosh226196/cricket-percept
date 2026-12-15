@@ -13,7 +13,9 @@ def build_call(b):
     if b.get('length') and b.get('line'):
         out.append(b['length'] + ', ' + b['line'].lower())
     if b.get('pace_kmh'):
-        out.append(str(round(b['pace_kmh'])) + ' kilometres per hour')
+        # Uncalibrated live pace is an estimate and is spoken as one.
+        about = '' if (b.get('quality') or {}).get('calibrated') else 'about '
+        out.append(about + str(round(b['pace_kmh'])) + ' kilometres per hour')
     if s:
         if s.get('elevation') and s['elevation'] != 'no lift':
             out.append(s['elevation'])

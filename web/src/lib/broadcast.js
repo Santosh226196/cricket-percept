@@ -159,10 +159,11 @@ export function broadcastChecks(ball, { pitchLen = 20.12, ropeM = 65, duplicate 
     checks.push(check("merge", "ok", "Delivery and shot joined from two tracks", Number.isFinite(ball.merge?.gapS) ? `Gap ${Math.round(ball.merge.gapS * 1000)} ms.` : ""));
   }
 
-  // Tracking quality
+  // Tracking quality. A 20 fps track still gives a usable direction/launch;
+  // only a genuinely sparse track (<15 fps) is too weak to report numbers.
   if (ball.sampleFps) {
     checks.push(ball.sampleFps >= 40 ? check("fps", "ok", `${Math.round(ball.sampleFps)} frames/s tracked`, "Enough for pace and angles.")
-      : ball.sampleFps >= 22 ? check("fps", "warn", `Only ${Math.round(ball.sampleFps)} frames/s tracked`, "Pace and angles are less precise. Record at 60 fps if the phone allows.")
+      : ball.sampleFps >= 15 ? check("fps", "warn", `Only ${Math.round(ball.sampleFps)} frames/s tracked`, "Pace and angles are less precise. Record at 60 fps if the phone allows.")
         : check("fps", "error", `Only ${Math.round(ball.sampleFps)} frames/s tracked`, "Too few frames for reliable numbers."));
   }
   if (frames) {

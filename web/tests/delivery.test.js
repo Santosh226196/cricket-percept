@@ -106,3 +106,16 @@ test("a slow throw hit sharply sideways keeps its bat contact (depth poorly read
   assert.ok(r.ball.path.length < world.length, "the shot starts at contact, not at release");
   assert.ok(r.ball.angleDeg > 0, "off side for a right-hander");
 });
+
+test("far, few-pixel delivery with flat noisy depth is not read as a shot", async () => {
+  // Field report (720x1280, batter 40 px wide): depth from ball size is noise,
+  // so the track does not seem to come down the pitch. Its height still falls
+  // from release (1.6 m) to the ground: that is a delivery, never a "Defensive"
+  // shot with bat contact.
+  const { analyseDelivery } = await import("../src/lib/delivery.js");
+  const world = Array.from({ length: 13 }, (_, i) => ({
+    t: 0.2 + i / 60, x: 0.1 + 0.01 * Math.sin(i), y: 1.6 - i * 0.11, z: 9 + 0.4 * Math.sin(i * 1.7),
+  }));
+  const out = analyseDelivery(world, { side: "batting", hand: "left" });
+  assert.ok(!out.ok || out.ball.contact !== true, `delivery logged as a shot: ${out.ball?.shot}`);
+});

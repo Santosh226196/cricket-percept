@@ -518,6 +518,24 @@ process.stdout.write(JSON.stringify({held: out.untrusted===true, trustReason: ou
 
 
 
+def candidate_windows_unit():
+    """Long-range candidate windows: real times, inside the range, one delivery each."""
+    print("\n== Candidate window unit test ==")
+    from clip import _candidate_windows
+    pts = [{'t': 34.03}, {'t': 34.10}, {'t': 34.13}, {'t': 34.20}, {'t': 34.30}]
+    alts = [[{'t': 36.0}, {'t': 36.4}, {'t': 37.5}], [{'t': 29.0}, {'t': 29.6}]]
+    wins = _candidate_windows(pts, alts, 28.0, 38.0)
+    all_ok = True
+    all_ok &= ok('candidate windows found for long range', len(wins) >= 2, f"windows={wins}")
+    all_ok &= ok('candidate windows inside selected range',
+                 all(28.0 <= w['start'] <= w['end'] <= 38.0 for w in wins), f"windows={wins}")
+    all_ok &= ok('candidate windows <= 1.6 s',
+                 all(w['end'] - w['start'] <= 1.6 for w in wins), f"windows={wins}")
+    all_ok &= ok('candidate windows come from track times',
+                 all(w.get('source') == 'ball-track' for w in wins), f"windows={wins}")
+    return all_ok
+
+
 def _teams_window_case(path, start, end, *, expect_long=False, label=''):
     from clip import analyse_clip
     from yolo import make_detector, make_assist
@@ -663,11 +681,13 @@ def teams_clip_checks(path):
     all_ok &= ok3
     ok4,res28 = _teams_window_case(path, 28.0, 38.0, expect_long=True, label='28.0-38.0 long range')
     all_ok &= ok4
-    # 28-38 long range should expose no single-delivery result and candidate windows if present must be sane
+    # 28-38 long range must expose candidate windows and no single-delivery result
     cands_res = (res28 or {}).get('candidates') or []
-    if cands_res:
-        badw = [c for c in cands_res if not (28.0 <= float(c.get('start',-1)) <= 38.1 and 28.0 <= float(c.get('end',-1)) <= 38.5)]
-        all_ok &= ok('teams 28.0-38.0 candidate windows inside selected range', len(badw)==0, f"bad={badw[:3]}")
+    all_ok &= ok('teams 28.0-38.0 long range returns candidate windows', len(cands_res) > 0, f"candidates={cands_res[:4]}")
+    badw = [c for c in cands_res if not (28.0 <= float(c.get('start',-1)) <= 38.1 and 28.0 <= float(c.get('end',-1)) <= 38.5)]
+    all_ok &= ok('teams 28.0-38.0 candidate windows inside selected range', len(badw)==0, f"bad={badw[:3]}")
+    badlen = [c for c in cands_res if float(c.get('end',0)) - float(c.get('start',0)) > 1.65]
+    all_ok &= ok('teams 28.0-38.0 candidate windows <=1.65s', len(badlen)==0, f"bad={badlen[:3]}")
     return all_ok
 
 def main():
@@ -678,7 +698,7 @@ def main():
     ap.add_argument("--json", action="store_true")
     args = ap.parse_args()
 
-    results = {"plausibility": plausibility_negative_test(), "cameraMotionSynthetic": synthetic_camera_motion_regression(), "realCut": None, "clipA": None, "clipB": None, "teams": None}
+    results = {"plausibility": plausibility_negative_test(), "candidateWindows": candidate_windows_unit(), "cameraMotionSynthetic": synthetic_camera_motion_regression(), "realCut": None, "clipA": None, "clipB": None, "teams": None}
     if args.clip_a and Path(args.clip_a).exists():
         results["clipA"] = clip_a_checks(args.clip_a)
     else:

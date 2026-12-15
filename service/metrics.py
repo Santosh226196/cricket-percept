@@ -65,9 +65,16 @@ def pace(track, pitch_m=PITCH_M, width=None, height=None, mode=None):
         trusted = 30 <= kmh <= 190 and len(pts) >= 8 and coverage >= 0.6
     else:
         trusted = 30 <= kmh <= 190 and len(pts) >= min_points and coverage >= 0.4
+    # No camera calibration reaches this function: the pitch length is mapped
+    # onto the frame (or onto the tracked time) by assumption. The number is an
+    # estimate and is labelled as one; it is never a measured speed.
+    assumption = ('the tracked flight covers the whole 20.12 m pitch' if method == 'full-pitch'
+                  else 'the camera frame spans the 20.12 m pitch')
     return {'kmh': round(kmh, 1), 'dt': round(dt, 3), 'full_dt': round(full_dt, 3),
             'points': len(pts), 'coverage': round(coverage, 2),
-            'method': f'{method}-{axis}', 'trusted': bool(trusted)}
+            'method': f'{method}-{axis}', 'trusted': bool(trusted),
+            'status': 'estimated', 'calibrated': False, 'assumption': assumption,
+            'pxPerSecond': round(abs(slope), 1), 'pxAxis': axis}
 
 
 def _direction_label(du, dv, rise, reach):

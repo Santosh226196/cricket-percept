@@ -24,7 +24,7 @@ bash run-web.sh    & WEB_PID=$!
 cat <<'MSG'
 
   Ready:
-    Web app   http://localhost:5173   (tablet: http://YOUR-COMPUTER-IP:5173)
+    Web app   http://localhost:3000   (tablet: http://YOUR-COMPUTER-IP:3000)
     Service   http://localhost:8000   (health: http://localhost:8000/health)
 
   Drop a video in the "Analyse a video" tab. Ctrl+C stops both.

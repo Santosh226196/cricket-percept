@@ -168,6 +168,16 @@ function ShotTracker({ ball, hand, ropeM }) {
   const shot = scene?.mode === "batter" ? scene.report : null;
   const path = shot?.path || [];
   const start = path[0], land = path[path.length - 1];
+  // A landing spot only exists when the analysis measured the carry. Without it
+  // the map shows the launch direction, never a synthetic 20 m landing.
+  const carryKnown = shot?.carryKnown !== false && Number.isFinite(shot?.distance);
+  // Direction-only aim point for the no-carry case: a short arrow, not a 20 m
+  // line to a synthetic landing.
+  const aim = start && land ? (() => {
+    const dx = land.x - start.x, dz = land.z - start.z, L = Math.hypot(dx, dz) || 1;
+    const len = Math.min(6, L);
+    return { x: start.x + (dx / L) * len, z: start.z + (dz / L) * len };
+  })() : null;
   const boundary = ball?.runs >= 4;
   let rope = null;
   if (start && land && boundary) {
@@ -189,13 +199,22 @@ function ShotTracker({ ball, hand, ropeM }) {
         <text x={cx + R * 0.62 * sgn(hand)} y={cy - R * 0.62} className="fo-side" textAnchor="middle">LEG</text>
         <line x1={X(0)} y1={Y(0)} x2={X(0)} y2={Y(mid + ropeM)} className="st-straight" />
         {start && land ? (
-          <>
-            {rope && <line x1={X(land.x)} y1={Y(land.z)} x2={X(rope.x)} y2={Y(rope.z)} className="st-roll" />}
-            <polyline points={path.map((p) => `${X(p.x).toFixed(1)},${Y(p.z).toFixed(1)}`).join(" ")} className="st-shot" />
-            <circle cx={X(start.x)} cy={Y(start.z)} r="4" className="st-contact" />
-            <circle cx={X(land.x)} cy={Y(land.z)} r="6" fill={runColor(ball)} className="st-land" />
-            <text x={X(land.x)} y={Y(land.z) - 10} className="st-lbl" textAnchor="middle">{Math.round(shot.distance || 0)} m</text>
-          </>
+          carryKnown ? (
+            <>
+              {rope && <line x1={X(land.x)} y1={Y(land.z)} x2={X(rope.x)} y2={Y(rope.z)} className="st-roll" />}
+              <polyline points={path.map((p) => `${X(p.x).toFixed(1)},${Y(p.z).toFixed(1)}`).join(" ")} className="st-shot" />
+              <circle cx={X(start.x)} cy={Y(start.z)} r="4" className="st-contact" />
+              <circle cx={X(land.x)} cy={Y(land.z)} r="6" fill={runColor(ball)} className="st-land" />
+              <text x={X(land.x)} y={Y(land.z) - 10} className="st-lbl" textAnchor="middle">{Math.round(shot.distance)} m</text>
+            </>
+          ) : (
+            <>
+              <circle cx={X(start.x)} cy={Y(start.z)} r="4" className="st-contact" />
+              {/* Direction only: no measured carry, so no landing claim. */}
+              <line x1={X(start.x)} y1={Y(start.z)} x2={X(aim.x)} y2={Y(aim.z)} className="st-shot" strokeDasharray="6 5" />
+              <text x={cx} y={cy + R * 0.62} className="fo-empty" textAnchor="middle">Carry unavailable — direction only</text>
+            </>
+          )
         ) : <text x={cx} y={cy + R * 0.5} className="fo-empty" textAnchor="middle">No shot measured for this ball</text>}
       </svg>
       {shot && (

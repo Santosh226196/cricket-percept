@@ -7,13 +7,69 @@
 // "same video in, same report out" a guarantee, even when the Python engine is
 // unavailable or a scan starts late.
 //
-// The cache is keyed only by the bytes. Batter hand, camera end, batting/bowling
-// side and the other settings are applied *after* the pixel track, so changing
-// them still re-labels the ball without a second scan.
+// The cache is keyed by the video content plus the analysis configuration
+// (window, camera end/angle, mode, hand, detector/model/pipeline versions), so
+// changing any setting or upgrading a model asks for a fresh run.
 
-const KEY_PREFIX = "cricket-clip-track:v2:";
-const INDEX_KEY = "cricket-clip-track:v2:index";
+// The cache key must describe everything that changes the report, not only the
+// bytes: the selected window, camera end/angle, batting/bowling mode, batter
+// hand, and the detector/model/pipeline versions. A new model or pipeline must
+// never silently reuse an old track.
+const KEY_PREFIX = "cricket-clip-track:v3:";
+const INDEX_KEY = "cricket-clip-track:v3:index";
 const MAX_ENTRIES = 8;
+
+// Bump these when the maths or the shipped models change.
+export const PIPELINE_VERSION = "clip-pipeline-v4";
+export const DETECTOR_VERSION = "yolo11n-people-v1";
+export const BALL_MODEL_VERSION = "cricket-ball-yolov8-v1";
+
+let BYPASS = false;
+/** Turn the memo off for this session (tests and "fresh analysis" debugging). */
+export function setClipCacheBypass(on) { BYPASS = Boolean(on); }
+/** True when the page asked for a fresh run via ?nocache=1. */
+export function clipCacheBypassed() {
+  if (BYPASS) return true;
+  try { return new URLSearchParams(globalThis.location?.search || "").get("nocache") === "1"; }
+  catch { return false; }
+}
+
+const num = (v, d = 3) => (Number.isFinite(Number(v)) ? Number(v).toFixed(d) : "na");
+
+/**
+ * Content-and-configuration cache key. Returns null when the video hash is
+ * unknown, in which case nothing is cached.
+ * @param {object} o
+ * @param {string} o.hash  video content hash
+ * @param {number} o.start  selected start (s)
+ * @param {number} o.end    selected end (s)
+ * @param {string} o.cameraEnd "bowler" | "batter" | "auto"
+ * @param {string} o.hand   "right" | "left"
+ * @param {string} o.side   "batting" | "bowling"
+ * @param {string} o.mode   engine/mode (e.g. "auto" | "server" | "browser")
+ * @param {object} o.cam    camera {f,height,tiltDeg,cx,cy}
+ * @param {string} [o.detector]
+ * @param {string} [o.model]
+ */
+export function analysisCacheKey({ hash, start, end, cameraEnd, hand, side, mode, cam, detector, model } = {}) {
+  if (!hash) return null;
+  const angle = cam
+    ? [num(cam.f, 1), num(cam.height, 2), num(cam.tiltDeg, 2), num(cam.cx, 1), num(cam.cy, 1)].join(",")
+    : "na";
+  return [
+    hash,
+    `range=${num(start)}-${num(end)}`,
+    `camEnd=${cameraEnd || "auto"}`,
+    `hand=${hand || "right"}`,
+    `side=${side || "batting"}`,
+    `mode=${mode || "auto"}`,
+    `angle=${angle}`,
+    `det=${detector || DETECTOR_VERSION}`,
+    `model=${model || BALL_MODEL_VERSION}`,
+    `pipe=${PIPELINE_VERSION}`,
+  ].join(":");
+}
+
 // Hashing a huge clip byte-by-byte on a phone is slow. Above this size we hash a
 // fixed sample (head, middle, tail + size): the *same* file always hashes to the
 // same value, which is all a cache key needs.
@@ -108,13 +164,14 @@ function slim(res) {
     scene: res.scene || null,
     cameraMotion: res.cameraMotion || null,
     players: res.players || null,
+    candidates: res.candidates || [],
     warnings: res.warnings || [],
   };
 }
 
 /** Reuse the exact pixel track from an earlier upload of the same bytes. */
 export function clipCacheGet(hash) {
-  if (!hash) return null;
+  if (!hash || clipCacheBypassed()) return null;
   const mem = memory.get(hash);
   if (mem) return mem;
   const store = storage();
@@ -133,6 +190,7 @@ export function clipCacheGet(hash) {
 
 /** Remember a completed track so the next upload of the same clip is identical. */
 export function clipCacheSet(hash, res) {
+  if (clipCacheBypassed()) return;
   const value = slim(res);
   if (!hash || !value || !Array.isArray(value.pts) || value.pts.length < 4) return;
   memory.set(hash, value);

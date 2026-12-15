@@ -7,7 +7,7 @@ Runs fully on your own computer. No cloud, no API keys.
 - Node.js 18+ (npm)
 
 ## One command to start everything
-    bash run-all.sh            # Mac / Linux: starts service (8000) + web app (5173); Ctrl+C stops both
+    bash run-all.sh            # Mac / Linux: starts service (8000) + web app (3000); Ctrl+C stops both
     run-all.bat                # Windows
 
 Or one at a time, in two terminals:
@@ -18,7 +18,7 @@ Or one at a time, in two terminals:
 ## Run it (Windows)
     run-all.bat                # or run-service.bat and run-web.bat in two windows
 
-Open http://localhost:5173 (from a tablet on the same Wi-Fi: http://YOUR-COMPUTER-IP:5173).
+Open http://localhost:3000 (from a tablet on the same Wi-Fi: http://YOUR-COMPUTER-IP:3000).
 
 **Paste this into your terminal to start everything:**
 ```bash
@@ -29,7 +29,7 @@ Tab "Live tablet": press BOWL NOW. The service projects pace from the tracked se
 Tab "Analyse a video": **drop any video** or **open the browser camera** — both options are on the same screen. With the camera, press **Record one ball** (6 s by default, adjustable 1–15 s); the clip is scanned at **4× playback** through the full delivery (release, bounce and shot), and **all calculations start automatically**. The app finds the ball in your browser (no service needed) and draws a **3D pitch and boundary** (Three.js — orbit/zoom, broadcast/batting/top views, ball flight, bounce point, direction arrow) with a **2D toggle**, plus line/length/swing and — in batting mode — the shot direction on a field fan and a **0–100 batsman power rating** with a shot-by-shot session log. Use ◀ Frame / Frame ▶ to inspect the ball frame by frame and trim the detected flight if needed.
 
 ## Phone or tablet on its own (no remote, no pairing)
-Open the app on the phone/tablet itself (same Wi-Fi: `http://YOUR-COMPUTER-IP:5173`).
+Open the app on the phone/tablet itself (same Wi-Fi: `http://YOUR-COMPUTER-IP:3000`).
 Phones and tablets get a single-column layout built around one action:
 
 1. Pick **Bowling / Batting** and **RH / LH bat**.
@@ -147,6 +147,19 @@ token, and the download is SHA-256 verified. Set `BALL_MODEL=/absolute/path/best
 to use other weights, or `BALL_MODEL=off` to disable the model; if download or
 inference fails, motion tracking remains available and `/health` reports why.
 `BALL_CONF` tunes confidence. `BALL_IMGSZ` defaults to 960 for more detail on small balls; set it to 640 on a slower CPU for faster analysis. `BALL_SAMPLE_FPS` defaults to 15 model inferences per second to keep CPU analysis responsive while retaining the original frame timestamps; increase it for denser tracks or lower it on slower machines.
+After the sampled pass finds a flight, the model also runs on every frame across that flight, so the track stays dense where it matters.
+
+Other detection settings (all optional):
+
+| Setting | Default | What it does |
+|---|---|---|
+| `BALL_DEVICE` | CPU | `mps` runs the ball model on the Apple-silicon GPU (faster; results can differ slightly from CPU) |
+| `BALL_COLOURS` | `tennis,red,yellow` | Ball colours the colour+motion finder looks for. Also `pink`, `green` (green is off by default: grass) |
+| `LIVE_WIDTH` | `640` | Working width of live-camera frames (same as uploads) |
+| `LIVE_SECONDS` | `4` | Seconds recorded per BOWL NOW press |
+| `LIVE_FPS` | camera default | Ask the live camera for this frame rate (60+ recommended) |
+
+Live-tablet pace is an **estimate**: without camera calibration the service assumes the camera frame spans the 20.12 m pitch, so the app shows it as "≈ N km/h est." and says the assumption. See `DETECTION_AUDIT.md` for what is measured, what is estimated and what is not detected.
 
 **License note (YOLO):** This project can use **Ultralytics YOLO** for ball/person/pose detection. **Ultralytics YOLO is AGPL-3.0 licensed**. If you use/distribute/host this project with Ultralytics YOLO, ensure you comply with AGPL-3.0 obligations (including source-code availability requirements where applicable). The default cricket-ball checkpoint referenced above is noted as MIT-licensed by its source; verify third-party model/license terms before production/commercial use.
 

@@ -39,6 +39,9 @@ export default function LiveTablet() {
 
   const send = (cmd, extra = {}) => ws.current?.readyState === 1 && ws.current.send(JSON.stringify({ cmd, ...extra }));
   const last = balls[0];
+  // Live pace is projected from pixels without camera calibration: show it as
+  // an estimate ("≈ … est."), never as a measured speed.
+  const paceText = (b) => (b?.pace_kmh ? `${b.quality?.calibrated ? "" : "≈"}${Math.round(b.pace_kmh)}` : "–");
   const players = last?.players;
   const contact = players?.contact;
   const swing = players?.swing || [];
@@ -61,10 +64,12 @@ export default function LiveTablet() {
       </div>
 
       <div className="lt-card">
-        <div className="lt-big">{last?.pace_kmh ? Math.round(last.pace_kmh) : "–"}<small> km/h</small></div>
+        <div className="lt-big">{paceText(last)}<small> km/h{last?.pace_kmh && !last.quality?.calibrated ? " est." : ""}</small></div>
         <div className="lt-runs">{last && last.shot ? (last.runs === 0 ? "DOT" : `${last.runs} RUN${last.runs === 1 ? "" : "S"}`) : "–"}</div>
         <div className="lt-call">{last ? last.call : "Press BOWL NOW"}</div>
         {last?.quality && !last.quality.trusted && <div className="lt-warn">Low confidence: camera movement or limited tracking; verify the clip.</div>}
+        {last?.quality && !last.quality.calibrated && last.quality.assumption && <div className="lt-warn">Uncalibrated estimate: assumes {last.quality.assumption}.</div>}
+        {last?.error && <div className="lt-warn">{last.error}</div>}
       </div>
 
       {last && <section className="lt-evidence" aria-label="Delivery analysis evidence">
@@ -91,7 +96,7 @@ export default function LiveTablet() {
       <table className="lt-hist">
         <thead><tr><th>#</th><th>Speed</th><th>Runs</th><th>Call</th></tr></thead>
         <tbody>{balls.map((b) => (
-          <tr key={b.id}><td>{b.id}</td><td>{b.pace_kmh ? Math.round(b.pace_kmh) + " km/h" : "–"}</td>
+          <tr key={b.id}><td>{b.id}</td><td>{b.pace_kmh ? `${paceText(b)} km/h` : "–"}</td>
             <td>{b.shot ? (b.runs === 0 ? "DOT" : b.runs) : "–"}</td><td>{b.call}</td></tr>
         ))}</tbody>
       </table>
