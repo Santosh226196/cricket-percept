@@ -123,8 +123,19 @@ export default function ShotProjection({
         {airLine && <polyline points={airLine} className="sp-air" style={{ stroke: color }} />}
         {ground.length > 1 && <polyline points={line(ground)} className="sp-roll" style={{ stroke: color }} />}
         {!p.rope && ground.length > 0 && <circle cx={lx} cy={lz} r="1.4" className="sp-land" style={{ stroke: color }} />}
-        {end && (() => { const [ex, ey] = to(end.x, end.z); return <circle cx={ex} cy={ey} r="2" className="sp-end" style={{ fill: color }} />; })()}
+        {!p.rope && ground.length > 0 && <text x={lx + 2} y={lz - 2} className="sp-mark">Landing</text>}
+        {end && (() => {
+          const [ex, ey] = to(end.x, end.z);
+          const label = p.rope ? "Boundary" : p.fielder ? `Fielded (${p.fielder.name})` : "Stops";
+          return (
+            <g>
+              <circle cx={ex} cy={ey} r="2" className="sp-end" style={{ fill: color }} />
+              <text x={ex + 2.2} y={ey - 2.2} className="sp-mark">{label}</text>
+            </g>
+          );
+        })()}
         <circle cx="0" cy="0" r="1.6" className="sp-bat" />
+        <text x={side * 8} y="-2" className="sp-mark">Batter</text>
       </svg>
 
       <div className="sp-legend"><span><i className="dash" style={{ borderColor: color }} />in the air</span><span><i style={{ background: color }} />along the ground</span><span><i className="run" />fielder's run</span></div>

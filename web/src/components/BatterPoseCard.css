@@ -1,0 +1,6 @@
+.bp-card{display:flex;gap:10px;align-items:flex-start;margin-top:8px;padding:8px;border-radius:8px;background:rgba(255,255,255,.04);font-size:.8rem;width:100%}
+.bp-card img{width:120px;height:auto;border-radius:6px;flex:none}
+.bp-facts{display:flex;flex-direction:column;gap:3px;min-width:0}
+.bp-facts ul{margin:4px 0 0;padding-left:16px}
+.bp-dim,.bp-wait,.bp-none{color:var(--dim,#8fa3b5)}
+.bp-switch{margin-top:6px;align-self:flex-start;background:#ffd166;border-color:#ffd166;color:#1a1400;font-weight:700;padding:4px 10px}

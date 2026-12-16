@@ -9,6 +9,7 @@ import { camForEnd, detectCameraEnd, resolveCameraEnd } from "./cameraEnd.js";
 import { cleanPixelTrack, contactTimeOf, stitchTracks } from "./trackGuard.js";
 import { batterMotion } from "./batterMotion.js";
 import { calibForClip } from "./stumpCalib.js";
+import { gravityTrack } from "./gravityFit.js";
 import { shortShot } from "./shortShot.js";
 import { applyShotDirection } from "./shotFix.js";
 
@@ -166,6 +167,28 @@ function runEnd(end, tracks, cam, pitchLen, opts, calib = null) {
     : (calib && calibrateFromBatter(calib.players, camC0, calib.height)) || camC0;
   const worlds = tracks.map((pts) => trackToWorld(pts, camC)).filter((wl) => wl.length >= 4);
   let run = { end, worlds, cam: camC, result: analyseTracks(worlds, { ...opts, pitchLen }) };
+  // Measured stumps: depth from gravity (gravityFit.js) instead of from the
+  // size of a ball a few pixels wide. Size depth is kept when it reads a sane
+  // delivery; gravity takes over when it found nothing, no bounce, or a "hit"
+  // before the ball had even bounced (it latched onto the wrong piece).
+  if (camC.calibrated === "stumps") {
+    // Every track: in a long clip the delivery is often not the longest one.
+    for (const pts of [...tracks].sort((a, b) => b.length - a.length).slice(0, 8)) {
+      const g = gravityTrack(pts, camC, { pitchLen });
+      if (!g.ok) continue;
+      const sb = run.result.ok ? run.result.ball : null;
+      const sizeWrong = !sb || !Number.isFinite(sb.lengthM)
+        || (sb.contact && Number.isFinite(contactTimeOf(sb).t) && contactTimeOf(sb).t < g.bounce.t);
+      if (!sizeWrong) break;
+      const gw = g.world.filter((p) => p.part !== "contact");
+      const gr = analyseTracks([gw], { ...opts, pitchLen });
+      if (gr.ok && Number.isFinite(gr.ball.lengthM)) {
+        gr.ball.depthFrom = "gravity";
+        gr.ball.gravityFit = { bounce: g.bounce, contactT: g.contactT, parts: g.parts };
+        return { end, worlds: [gw], cam: camC, result: gr };
+      }
+    }
+  }
   // A low shot of a ball too small to size: place it on the ground plane from
   // the hit on. Size-depth noise otherwise swings the direction toward the
   // camera (a square shot reads as nearly straight). Needs the calibrated camera.

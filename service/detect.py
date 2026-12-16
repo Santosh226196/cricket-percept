@@ -30,16 +30,34 @@ def candidates(prev, cur, nxt, thr=22):
 BALL_COLOURS = {
     'tennis': ((24, 50), 45, 110),
     'red': ((0, 8), 110, 70),
+    # Green balls (rubber / plastic / green tennis): the same hue as grass, so
+    # only strongly coloured pixels that also MOVED count; still grass never does.
+    'green': ((50, 85), 100, 80),
 }
 
 
-def colour_candidates(prev, cur_bgr, cur, nxt, thr=18, kinds=('tennis', 'red')):
+def _colour_diff(a, b):
+    """Largest per-channel change: a yellow ball over a beige pitch barely
+    changes brightness, but its blue channel changes a lot."""
+    d = cv2.absdiff(a, b)
+    if d.ndim < 3:
+        return d
+    c0, c1, c2 = cv2.split(d)
+    return cv2.max(cv2.max(c0, c1), c2)   # ~10x faster than numpy .max(axis=2)
+
+
+def colour_candidates(prev, cur_bgr, cur, nxt, thr=18, kinds=('tennis', 'red', 'green'), prev_bgr=None, nxt_bgr=None):
     """Ball-coloured pixels that also moved (3-frame difference). Leaves, signs
     and kit share the colour but stand still; gravel and leaves flicker but have
-    the wrong colour. Motion streaks are allowed: a hit ball blurs."""
+    the wrong colour. Motion streaks are allowed: a hit ball blurs.
+    With the colour frames before and after, motion is read per colour channel,
+    so a small ball with the same brightness as the pitch is still seen."""
     hsv = cv2.cvtColor(cur_bgr, cv2.COLOR_BGR2HSV)
-    c = cur.astype(np.int16)
-    moved = (np.abs(c - prev.astype(np.int16)) > thr) & (np.abs(c - nxt.astype(np.int16)) > thr)
+    if prev_bgr is not None and nxt_bgr is not None:
+        moved = (_colour_diff(cur_bgr, prev_bgr) > thr) & (_colour_diff(cur_bgr, nxt_bgr) > thr)
+    else:
+        c = cur.astype(np.int16)
+        moved = (np.abs(c - prev.astype(np.int16)) > thr) & (np.abs(c - nxt.astype(np.int16)) > thr)
     h, w = cur.shape
     max_area = max(60, w * h * 0.004)
     out = []

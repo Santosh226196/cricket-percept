@@ -20,3 +20,5 @@ def build_call(b):
         if s.get('direction') and s['direction'] != 'no bat contact':
             out.append(s['direction'])
     return '. '.join(out) + '.' if out else 'No ball found.'
+
+

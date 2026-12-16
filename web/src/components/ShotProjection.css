@@ -27,6 +27,7 @@
 .sp-land{fill:none;stroke-width:.5}
 .sp-end{stroke:#0b1a24;stroke-width:.4}
 .sp-bat{fill:#fff;stroke:#0b1a24;stroke-width:.4}
+.sp-mark{fill:#d9e7f2;font-size:2.4px;font-weight:700;paint-order:stroke;stroke:#0b1a12;stroke-width:.9px;pointer-events:none}
 .sp-legend{display:flex;gap:14px;flex-wrap:wrap;font-size:.78rem;color:var(--dim,#8fa3b5)}
 .sp-legend i{display:inline-block;width:18px;height:3px;margin-right:6px;vertical-align:middle;border-radius:2px}
 .sp-legend i.dash{background:none;border-top:3px dashed}

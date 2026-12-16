@@ -236,9 +236,54 @@ export function predictRuns(launch, { ropeM = 65, fieldKey, level = DEFAULT_LEVE
   };
 }
 
+// A phone tracks a shot for only a few frames, so the fitted speed and launch
+// carry real error. Below this many shot positions the runs are taken from a
+// small spread of nearby launches (most common answer wins), not one guess.
+const SHORT_SHOT_PTS = 10;
+const SPREAD = [[1, 0], [0.85, 0], [1.15, 0], [1, -5], [1, 5]];   // speed ×, launch ±°
+
+/** Keep a fitted launch inside what a bat can produce (noise can't make a 300 km/h shot). */
+function plausible(launch) {
+  if (!launch) return null;
+  const h = Math.hypot(launch.vx, launch.vz), v = Math.hypot(h, launch.vy);
+  if (!(v > 0)) return null;
+  const k = Math.min(1, Math.max(15, Math.min(160, v * 3.6)) / (v * 3.6));
+  // Launch from -10° (chopped down) to 65° (skied).
+  const e = Math.max(rad(-10), Math.min(rad(65), Math.atan2(launch.vy, h)));
+  const vk = v * k;
+  const a = Math.atan2(launch.vx, launch.vz);
+  return { ...launch, vx: vk * Math.cos(e) * Math.sin(a), vy: vk * Math.sin(e), vz: vk * Math.cos(e) * Math.cos(a) };
+}
+
+function nudge(launch, speedK, launchDeltaDeg) {
+  const h = Math.hypot(launch.vx, launch.vz), v = Math.hypot(h, launch.vy) * speedK;
+  const e = Math.atan2(launch.vy, h) + rad(launchDeltaDeg);
+  const a = Math.atan2(launch.vx, launch.vz);
+  return { ...launch, vx: v * Math.cos(e) * Math.sin(a), vy: v * Math.sin(e), vz: v * Math.cos(e) * Math.cos(a) };
+}
+
 /** Predict straight from a tracked shot (shotReport result). */
 export function predictFromShot(shot, { hand = "right", ...opts } = {}) {
-  return predictRuns(launchFromShot(shot, hand), opts);
+  const launch = plausible(launchFromShot(shot, hand));
+  if (!launch) return null;
+  const pts = Array.isArray(shot?.path) ? shot.path.length : 0;
+  const main = predictRuns(launch, opts);
+  if (!main || pts >= SHORT_SHOT_PTS) return main;
+  const all = SPREAD.map(([k, d]) => predictRuns(nudge(launch, k, d), opts)).filter(Boolean);
+  const runsOf = (p) => (p.label === "CAUGHT?" ? -1 : p.runs);
+  const votes = new Map();
+  for (const p of all) votes.set(runsOf(p), (votes.get(runsOf(p)) || 0) + 1);
+  // Most votes wins; ties go to the measured launch's own answer.
+  const best = [...votes.entries()].sort((a, b) => b[1] - a[1] || (a[0] === runsOf(main) ? -1 : b[0] === runsOf(main) ? 1 : 0))[0];
+  const pick = runsOf(main) === best[0] ? main : all.find((p) => runsOf(p) === best[0]);
+  const runs = all.map((p) => p.runs);
+  const agree = best[1] / all.length;
+  return {
+    ...pick,
+    runsRange: [Math.min(...runs), Math.max(...runs)],
+    confidence: Math.round(Math.min(pick.confidence, 0.4 + 0.45 * agree) * 100) / 100,
+    reason: agree < 1 ? `${pick.reason} · short track: ${Math.min(...runs)}–${Math.max(...runs)} possible` : pick.reason,
+  };
 }
 
 /* ── calculator: drag a target on the ground ── */

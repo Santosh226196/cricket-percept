@@ -25,8 +25,14 @@ export async function serverEngineInfo({ signal } = {}) {
  * Upload the clip and get the ball's pixel track.
  * @returns {Promise<{pts, alternatives, detector, sampleFps, width, height, players, warnings} | {error:string}>}
  */
-export async function analyseOnServer(blob, { signal, timeoutMs = 45000 } = {}) {
+/** How long to wait for the engine: big 4K files take longer to upload and decode. */
+export function engineTimeoutMs(bytes = 0) {
+  return Math.min(240000, 45000 + Math.round((bytes || 0) / 1e6) * 1000);
+}
+
+export async function analyseOnServer(blob, { signal, timeoutMs } = {}) {
   if (!blob) return { error: "no video file to upload" };
+  timeoutMs = timeoutMs ?? engineTimeoutMs(blob.size);
   const ctl = new AbortController();
   const timer = setTimeout(() => ctl.abort(), timeoutMs);
   signal?.addEventListener("abort", () => ctl.abort(), { once: true });
@@ -39,13 +45,15 @@ export async function analyseOnServer(blob, { signal, timeoutMs = 45000 } = {}) 
     });
     const res = await r.json().catch(() => null);
     if (!res) return { error: `engine answered ${r.status} without a result` };
-    if (!r.ok || !res.ok) return { error: res.reason || `engine error ${r.status}`, warnings: res.warnings || [] };
+    // The engine read the clip and found no ball: that is its answer. Re-scanning
+    // in the browser is slower and sees less, so the app shows this at once.
+    if (!r.ok || !res.ok) return { error: res.reason || `engine error ${r.status}`, verdict: r.ok && !/could not read/i.test(res.reason || ""), warnings: res.warnings || [] };
     const events = { wicket: res.wicket || null, scenes: res.scenes || null, scene: res.scene || null, cameraMotion: res.cameraMotion || null };
     const warnings = Array.isArray(res.warnings) ? res.warnings : [];
     if (!Array.isArray(res.points) || res.points.length < 4) {
       // No flight, but the stumps were seen being hit: the wicket is still a result.
       if (res.wicket) return { wicketOnly: true, ...events, warnings, detector: res.detector, fps: res.fps, width: res.width, height: res.height };
-      return { error: "engine found fewer than 4 ball positions", warnings };
+      return { error: "No ball flight found in this clip. Film from release to the shot, with the ball visible.", verdict: true, warnings };
     }
     if (!(res.width > 0 && res.height > 0)) return { error: "engine did not report the video size" };
     return {

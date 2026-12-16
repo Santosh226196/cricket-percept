@@ -12,6 +12,13 @@ from fastapi import FastAPI, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
 
+# The service is a flat set of modules (call.py, machines/, ...). Putting this
+# directory on sys.path keeps `from machines import make_machine` working
+# whether the entry point is `uvicorn main:app` from service/ or
+# `uvicorn service.main:app` from the repo root.
+import sys
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
 from call import build_call
 from clip import analyse_clip
 from machines import make_machine

@@ -25,6 +25,8 @@ import RemoteDock from "./RemoteDock";
 import DeliveryInsight from "./DeliveryInsight";
 import BallTracking from "./BallTracking";
 import BattingCharts from "./BattingCharts";
+import BatterPoseCard from "./BatterPoseCard";
+import { analyseBatterPose } from "../lib/poseRunner";
 import "./MatchCentre.css";
 
 const Field3D = lazy(() => import("./Field3D"));
@@ -129,7 +131,10 @@ export default function MatchCentre() {
   const [selId, setSelId] = useState(null);              // ball opened from the per-ball list
   const [view3dMode, setView3dMode] = useState("auto");  // auto | bowler | batter
   const [hand, setHand] = useState("right");
-  const [side, setSide] = useState("bowling");           // bowling | batting
+  // Batting is the primary mode: shot direction, runs and the wagon wheel first.
+  const [side, setSide] = useState(() => {
+    try { return localStorage.getItem("cricket-side") === "bowling" ? "bowling" : "batting"; } catch { return "batting"; }
+  });                                                     // batting | bowling
   const [cam, setCam] = useState({ f: 1068, height: 1.6, tiltDeg: 5, z0: PITCH_M + 4, facing: -1 });
   // Stump calibration: measured camera for this tripod position (lib/stumpCalib.js).
   const [stumpCalib, setStumpCalib] = useState(() => {
@@ -180,6 +185,9 @@ export default function MatchCentre() {
   useEffect(() => {
     try { localStorage.setItem("cricket-match-log", JSON.stringify(deliveries)); } catch { /* disabled */ }
   }, [deliveries]);
+  useEffect(() => {
+    try { localStorage.setItem("cricket-side", side); } catch { /* disabled */ }
+  }, [side]);
   useEffect(() => {
     try { localStorage.setItem("cricket-run-settings", JSON.stringify(runSettings)); } catch { /* disabled */ }
   }, [runSettings]);
@@ -390,6 +398,7 @@ export default function MatchCentre() {
             clipCacheSet(clipHash, out);
             return out;
           }
+          if (res?.verdict && !cancelled) return { verdict: res.error };
           // Never a silent switch: the checks say the Python engine was not used and why.
           fallbacks.push(issue("engine", "warn", "Python engine failed, browser scan used", `${res?.error || "no result"}. Browser tracking samples fewer frames.`));
         }
@@ -403,6 +412,7 @@ export default function MatchCentre() {
       if (cancelled) return;
       const ms = Math.round(performance.now() - started);
       if (!res) { setStatus("none"); setBusy(false); return; }
+      if (res.verdict) { setStatus("invalid"); setValidation(res.verdict); setBusy(false); return; }
       setEngineUsed(res.engine);
       const v = videoRef.current;
       // One validated pipeline (lib/clipAnalysis.js): clean → camera end → world →
@@ -448,6 +458,25 @@ export default function MatchCentre() {
       const again = rerunRef.current;
       rerunRef.current = false;
       setDeliveries((log) => (again && log.length && log[log.length - 1].clipKey === ball.clipKey ? [...log.slice(0, -1), row] : [...log, row]));
+      // The batter's body at the shot (MediaPipe Pose, in this browser): stance,
+      // footwork, head and backlift. Runs after the result is shown.
+      if (ball.side === "batting") {
+        const id = ball.id, clipUrl = src;
+        // At the shot; with no contact, when the ball reached the batter (end of the delivery).
+        const lastT = (res.pts || []).reduce((m, p) => (Number.isFinite(p.t) && p.t > m ? p.t : m), -Infinity);
+        const tc = ball.contactT ?? ball.players?.contact?.t ?? (Number.isFinite(lastT) ? lastT + 0.1 : undefined);
+        const near = (res.pts || []).reduce((b, p) => (Number.isFinite(tc) && (!b || Math.abs(p.t - tc) < Math.abs(b.t - tc)) ? p : b), null);
+        const setPose = (pose) => {
+          setDeliveries((log) => log.map((d) => (d.id === id ? { ...d, pose } : d)));
+          setCurrent((c) => (c?.id === id ? { ...c, pose } : c));
+        };
+        setPose({ pending: true });
+        analyseBatterPose(clipUrl, {
+          contactT: tc, hint: near ? { u: near.u, v: near.v } : null, box: ball.players?.batter || null,
+          cameraEnd: ball.camera?.end || "bowler", hand: ball.hand, signal: ctl.signal,
+        }).then((pose) => { if (!cancelled) setPose(pose || { error: "No batter found" }); })
+          .catch((e) => { if (!cancelled && e?.name !== "AbortError") setPose({ error: e?.message || "Pose model unavailable" }); });
+      }
       // Your real batter for the game replay: a small picture at the shot.
       if (ball.side === "batting" && ball.runDetail?.projection) {
         const id = ball.id, clipUrl = src;
@@ -567,6 +596,7 @@ export default function MatchCentre() {
             onClick={() => setBallHand(d.id, h)}>{h === "right" ? "RH" : "LH"}</button>
         ))}
       </div>
+      {d.pose && <BatterPoseCard pose={d.pose} hand={d.hand || "right"} onSwitchHand={(h) => setBallHand(d.id, h)} />}
     </div>
   );
 
@@ -662,8 +692,8 @@ export default function MatchCentre() {
 
   const sideSeg = (
     <div className="mc-seg" role="group" aria-label="What to analyse">
-      <button className={side === "bowling" ? "on" : ""} onClick={() => setSide("bowling")}>Bowling</button>
-      <button className={side === "batting" ? "on" : ""} onClick={() => setSide("batting")}>Batting</button>
+      <button className={`mc-primary-mode${side === "batting" ? " on" : ""}`} aria-pressed={side === "batting"} onClick={() => setSide("batting")}>🏏 Batting</button>
+      <button className={side === "bowling" ? "on" : ""} aria-pressed={side === "bowling"} onClick={() => setSide("bowling")}>Bowling</button>
     </div>
   );
 
@@ -757,7 +787,7 @@ export default function MatchCentre() {
         <BounceHeat deliveries={handBalls} />
       ) : (
         <WagonField shots={handBalls} deliveries={handBalls} hand={hand} ropeM={rope}
-          fieldKey={fieldKey} powerplay={powerplay} />
+          fieldKey={fieldKey} powerplay={powerplay} selectedId={(selected?.hand || hand) === hand ? selected?.id : null} />
       )}
     </>
   );
@@ -929,6 +959,15 @@ export default function MatchCentre() {
                 )}
               </div>
               <p className="mcx-tip">{venueTip} Analysis starts as soon as you tap <b>Use video</b>.</p>
+              <div className="mcx-shoot-guide" aria-label="How to record for best analysis">
+                <b>For best cricket analysis</b>
+                <ul>
+                  <li>Keep the full pitch and both sets of stumps visible.</li>
+                  <li>Record from release to bounce/contact (and landing for batting).</li>
+                  <li>Use a steady phone (tripod/chair) and avoid zooming.</li>
+                  <li>Behind bowler = best for line/length/speed. Behind batter = best for shot direction.</li>
+                </ul>
+              </div>
               {camError && <p className="mc-warn">{camError}</p>}
               {status === "invalid" && <p className="mc-warn">{validation}</p>}
               {!deliveries.length && (
@@ -1105,7 +1144,8 @@ export default function MatchCentre() {
               {!camOpen && (
                 <label className="mc-drop">
                   <input type="file" accept="video/*" onChange={onFile} hidden />
-                  Drop a video, or click to choose
+                  <b>Drop a cricket video, or click to choose</b>
+                  <span>Best: one ball, steady camera, full pitch visible.</span>
                 </label>
               )}
               {!camOpen ? (
@@ -1123,6 +1163,15 @@ export default function MatchCentre() {
               {camOpen && src && <div className="mc-cam-result">{clipPlayer}{analysisState}</div>}
               <div className="mc-bar">{runSettingsBar}</div>
               <p className="mc-note">{venueTip}</p>
+              <details className="mcx-settings">
+                <summary>Recording guide (for better analysis)</summary>
+                <ul className="mc-note" style={{ margin: "8px 0 0", paddingLeft: 18, lineHeight: 1.5 }}>
+                  <li>Behind bowler: best for ball speed, line, length, bounce and swing.</li>
+                  <li>Behind batter: best for shot direction, launch and wagon wheel.</li>
+                  <li>Keep both stumps visible and hold phone steady (no zoom/pan during ball).</li>
+                  <li>Record from release to bounce/contact; for batting include landing/first bounce.</li>
+                </ul>
+              </details>
               {calcToggle}
               {calcBlock}
             </div>

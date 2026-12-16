@@ -87,3 +87,20 @@ test("free flight stops at a net, and nets mode keeps only the first half second
   assert.equal(kept.cut, "time");
   assert.ok(kept.keptS <= 0.5);
 });
+
+test("short phone track: runs come from a spread of launches, with the range shown", async () => {
+  const { predictFromShot } = await import("../src/lib/runPredict.js");
+  const shot = { launch: { x: 0, y: 0.8, z: 1, vx: 8, vy: 4, vz: 18 }, path: Array.from({ length: 6 }, (_, i) => ({ t: i / 30 })) };
+  const p = predictFromShot(shot, { hand: "right", ropeM: 65 });
+  assert.ok(p && Number.isInteger(p.runs));
+  assert.ok(Array.isArray(p.runsRange) && p.runsRange[0] <= p.runs && p.runs <= p.runsRange[1]);
+  // A long, well-measured track keeps the single measured answer.
+  const long = predictFromShot({ ...shot, path: Array.from({ length: 20 }, (_, i) => ({ t: i / 30 })) }, { hand: "right", ropeM: 65 });
+  assert.equal(long.runsRange, undefined);
+});
+
+test("noise cannot make an impossible shot: exit speed is capped at 160 km/h", async () => {
+  const { predictFromShot } = await import("../src/lib/runPredict.js");
+  const p = predictFromShot({ launch: { x: 0, y: 0.8, z: 1, vx: 0, vy: 30, vz: 90 }, path: new Array(20).fill({}) }, { ropeM: 65 });
+  assert.ok(p.exitKmh <= 160.5, `exit ${p.exitKmh}`);
+});

@@ -48,30 +48,60 @@ KINDS = {
     # Fluorescent: far brighter and more saturated than sunlit grass, which
     # shares the hue. Still, a pass that drowns in blobs is given up (below).
     'tennis': {'hue': ((26, 42),), 's': 150, 'v': 200},
+    # Green ball: grass hue, so only a strongly saturated, bright green that
+    # moved counts; a pass that drowns in blobs is given up as for tennis.
+    'green': {'hue': ((50, 85),), 's': 150, 'v': 110},
 }
 
 
-def read_full(path, max_width=MAX_WIDTH, max_seconds=MAX_SECONDS):
+FULL_BUDGET = 1.5e9       # bytes of frames this pass may hold (4K 60 fps for 20 s would be ~24 GB)
+
+
+def read_full(path, max_width=MAX_WIDTH, max_seconds=MAX_SECONDS, window=None, budget=FULL_BUDGET):
+    """Frames at up to 1080p (short side), from `window` = (t0, t1) seconds
+    when given. A long clip keeps every 2nd, 3rd... frame to stay in `budget`."""
     cap = cv2.VideoCapture(path)
     if not cap.isOpened():
         return None
     fps = cap.get(cv2.CAP_PROP_FPS) or 0
     if not (5 <= fps <= 1000):
         fps = 30.0
-    frames, k = [], 0
-    while True:
+    w0 = cap.get(cv2.CAP_PROP_FRAME_WIDTH) or 0
+    h0 = cap.get(cv2.CAP_PROP_FRAME_HEIGHT) or 0
+    count = cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0
+    t0, t1 = (max(0.0, window[0]), window[1]) if window else (0.0, max_seconds)
+    t1 = min(t1, max_seconds, count / fps if count else max_seconds)
+    k0 = int(t0 * fps)
+    if k0 > 0:
+        cap.set(cv2.CAP_PROP_POS_FRAMES, k0)
+    # Short side at most 1080 (portrait 4K -> 1080 x 1920), width at most max_width.
+    s = min(1.0, max_width / w0 if w0 else 1.0, 1080.0 / min(w0, h0) if w0 and h0 else 1.0)
+    per = max(1.0, w0 * h0 * s * s * 3)
+    n = max(1, int((t1 - t0) * fps) + 1)
+    stride = max(1, -(-int(n * per) // int(budget)))
+    frames, times, k, src = [], [], 0, None
+    while (k0 + k) / fps <= t1:
+        if k % stride:
+            if not cap.grab():
+                break
+            k += 1
+            continue
         ok, f = cap.read()
-        if not ok or k / fps > max_seconds:
+        if not ok:
             break
-        if f.shape[1] > max_width:
-            s = max_width / f.shape[1]
-            f = cv2.resize(f, (max_width, int(round(f.shape[0] * s))), interpolation=cv2.INTER_AREA)
+        if src is None:
+            src = f.shape[1]          # decoded width: the phone's rotation already applied
+        if s < 1.0:
+            # Exact size from the frame itself (the reported size ignores rotation).
+            ss = min(max_width / f.shape[1], 1080.0 / min(f.shape[:2]), 1.0)
+            f = cv2.resize(f, (int(round(f.shape[1] * ss)), int(round(f.shape[0] * ss))), interpolation=cv2.INTER_AREA)
         frames.append(f)
+        times.append((k0 + k) / fps)
         k += 1
     cap.release()
     if len(frames) < 5:
         return None
-    return {'frames': frames, 'times': [i / fps for i in range(len(frames))], 'fps': fps}
+    return {'frames': frames, 'times': times, 'fps': fps / stride, 'srcWidth': src}
 
 
 def colour_blobs(prev_g, cur, cur_g, next_g, kind):
@@ -230,21 +260,18 @@ def _contact(delivery, shot):
     return best[1], best[2]
 
 
-def find_shot(path, kinds=('red', 'tennis')):
+def find_shot(path, kinds=('red', 'tennis', 'green'), window=None):
     """Delivery + shot from the batter outward, or None.
 
     Returns points in the clip's own pixels: {'points', 'contact', 'colour',
     'deliveryN', 'shotN'}; `points` is the delivery then the shot.
     """
-    clip = read_full(path)
+    clip = read_full(path, window=window)
     if clip is None:
         return None
     frames, times, fps = clip['frames'], clip['times'], clip['fps']
     w = frames[0].shape[1]
-    cap = cv2.VideoCapture(path)
-    src_w = cap.get(cv2.CAP_PROP_FRAME_WIDTH) or w
-    cap.release()
-    scale = src_w / float(w)
+    scale = (clip.get('srcWidth') or w) / float(w)
     grays = [cv2.cvtColor(f, cv2.COLOR_BGR2GRAY) for f in frames]
     found = None
     h = frames[0].shape[0]
@@ -280,7 +307,7 @@ def find_shot(path, kinds=('red', 'tennis')):
                 continue                     # the two lines meet off the picture: not one ball
             if found is None or len(d) + 2 * len(s) > found['score']:
                 found = {'score': len(d) + 2 * len(s), 'delivery': d, 'shot': s, 'kind': kind,
-                         'contact': {'t': round(ci / fps, 4), 'u': cu, 'v': cv}}
+                         'contact': {'t': round(times[0] + ci / fps, 4), 'u': cu, 'v': cv}}
         if found:
             break
     if found is None:
