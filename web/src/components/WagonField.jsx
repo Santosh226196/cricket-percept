@@ -121,6 +121,8 @@ export default function WagonField({
       const zone = WAGON_ZONES.find((z) => a >= z.lo && a < z.hi)?.key || "Other";
       return {
         id: s.id ?? i,
+        // Bat direction from the player tracker (approximate; see batDirection).
+        tracked: Number.isFinite(s.trackedBat?.angleDeg) ? s.trackedBat.angleDeg : null,
         angle,
         runs,
         carry,
@@ -315,8 +317,18 @@ export default function WagonField({
             if (!s) return null;
             const p = s.end;
             const mid = { x: striker.x + (p.x - striker.x) * 0.52, y: striker.y + (p.y - striker.y) * 0.52 };
+            const tk = s.tracked != null ? shotPoint(s.tracked, 0.9, striker, hand) : null;
             return (
               <g className="wf-shot-focus" aria-hidden="true">
+                {tk && (
+                  <>
+                    <line x1={striker.x} y1={striker.y} x2={tk.x} y2={tk.y} stroke="#22d3ee" strokeWidth="3"
+                          strokeDasharray="6 5" strokeLinecap="round" />
+                    <text x={tk.x} y={tk.y - 6} className="wf-dir-label" textAnchor="middle" fill="#22d3ee">
+                      Tracked bat {s.tracked}°
+                    </text>
+                  </>
+                )}
                 <text x={mid.x} y={mid.y - 6} className="wf-dir-label" textAnchor="middle">
                   {s.zone} · {s.runs} run{s.runs === 1 ? "" : "s"} · {Math.round(s.carry)} m
                 </text>

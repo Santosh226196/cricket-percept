@@ -26,6 +26,7 @@ import DeliveryInsight from "./DeliveryInsight";
 import BallTracking from "./BallTracking";
 import BattingCharts from "./BattingCharts";
 import BatterPoseCard from "./BatterPoseCard";
+import PlayerTracker from "./PlayerTracker";
 import { analyseBatterPose } from "../lib/poseRunner";
 import "./MatchCentre.css";
 
@@ -449,11 +450,23 @@ export default function MatchCentre() {
       }
       const checks = broadcastChecks(ball, { pitchLen, ropeM: rope, duplicate: deliveries.some((d) => d.clipKey && d.clipKey === ball.clipKey) });
       ball.broadcast = broadcastCall(ball);
+      // The player tracker reads the clip and the ball's pixel path from the shown delivery.
+      if (ball.side === "batting") {
+        ball.clipUrl = src;
+        ball.trackPts = (res.pts || []).filter((p) => Number.isFinite(p.t) && Number.isFinite(p.u) && Number.isFinite(p.v))
+          .map((p) => ({ t: p.t, u: p.u, v: p.v }));
+      }
       setCurrent(ball);
       setSelId(null);
       setView3dMode("auto");
       // Keep a small copy of the flight so the 3D ground can replay this ball later.
       const row = { ...ball, track: compactTrack(ball), path: undefined, report: undefined, shotResult: undefined, bowlReport: undefined };
+      // For the player tracker: the clip and the ball's pixel path through it.
+      if (ball.side === "batting") {
+        row.clipUrl = src;
+        row.trackPts = (res.pts || []).filter((p) => Number.isFinite(p.t) && Number.isFinite(p.u) && Number.isFinite(p.v))
+          .map((p) => ({ t: p.t, u: p.u, v: p.v }));
+      }
       // Re-analysed after calibrating on this clip: replace its ball, never log it twice.
       const again = rerunRef.current;
       rerunRef.current = false;
@@ -563,6 +576,14 @@ export default function MatchCentre() {
   const openBall = (id, nextTab) => { setSelId(id); setView3dMode("auto"); if (nextTab) setTab(nextTab); };
 
   /** Correct one ball's batter hand: re-run its analysis so every label follows. */
+  // Bat direction from the player tracker, kept on the delivery for the wagon wheel.
+  const setTrackedBat = (id, info) => {
+    const angleDeg = info?.angleDeg ?? null;
+    const apply = (d) => (d.id === id && (d.trackedBat?.angleDeg ?? null) !== angleDeg
+      ? { ...d, trackedBat: info ? { angleDeg, t: info.t } : null } : d);
+    setDeliveries((log) => log.map(apply));
+    setCurrent((c) => (c && c.id === id ? apply(c) : c));
+  };
   const setBallHand = (id, nextHand) => {
     const src0 = current?.id === id ? current : deliveries.find((d) => d.id === id);
     if (!src0 || (src0.hand || "right") === nextHand) return;
@@ -597,6 +618,10 @@ export default function MatchCentre() {
         ))}
       </div>
       {d.pose && <BatterPoseCard pose={d.pose} hand={d.hand || "right"} onSwitchHand={(h) => setBallHand(d.id, h)} />}
+      {d.clipUrl && d.side === "batting" && (
+        <PlayerTracker src={d.clipUrl} ballPts={d.trackPts || []} contactT={d.contactT ?? d.players?.contact?.t}
+          hand={d.hand || "right"} onBatAngle={(info) => setTrackedBat(d.id, info)} />
+      )}
     </div>
   );
 
