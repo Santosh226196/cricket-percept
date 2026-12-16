@@ -27,9 +27,9 @@ const CLIP_FIELDS = ["id", "n", "ms", "worlds", "camera", "clipKey", "sampleFps"
  * The measured flight is the same; only off/leg and every label built on it change.
  * @returns the updated ball, or null when the ball has no stored flight.
  */
-export function reanalyseBall(ball, { hand = ball?.hand || "right", side = ball?.side, pitchLen, ropeM } = {}) {
+export function reanalyseBall(ball, { hand = ball?.hand || "right", side = ball?.side, pitchLen, ropeM, fieldKey, level, venue } = {}) {
   if (!ball?.worlds?.length) return null;
-  const res = analyseTracks(ball.worlds, { side, hand, pitchLen, ropeM, id: ball.id, n: ball.n, ms: ball.ms });
+  const res = analyseTracks(ball.worlds, { side, hand, pitchLen, ropeM, fieldKey, level, venue, id: ball.id, n: ball.n, ms: ball.ms });
   if (!res.ok) return null;
   // Everything measured from the clip itself (not from the hand) is carried over.
   const next = { ...res.ball };
@@ -72,11 +72,11 @@ function mirrorLabel(text) {
  * hand-relative labels are mirrored, which is exact for the same ground path.
  * @returns {{ ball, how: "same"|"reanalysed"|"mirrored" } | null}
  */
-export function switchBallHand(ball, hand, { pitchLen, ropeM } = {}) {
+export function switchBallHand(ball, hand, { pitchLen, ropeM, fieldKey, level, venue } = {}) {
   if (!ball || (hand !== "right" && hand !== "left")) return null;
   if ((ball.hand || "right") === hand) return { ball, how: "same" };
   if (ball.worlds?.length) {
-    const next = reanalyseBall(ball, { hand, pitchLen, ropeM });
+    const next = reanalyseBall(ball, { hand, pitchLen, ropeM, fieldKey, level, venue });
     if (next) return { ball: next, how: "reanalysed" };
   }
   const a = Number.isFinite(ball.angleDeg) ? -ball.angleDeg : ball.angleDeg;
@@ -127,7 +127,15 @@ export function broadcastChecks(ball, { pitchLen = 20.12, ropeM = 65, duplicate 
   }
   if (ball.camera) {
     const c = ball.camera;
-    checks.push(check("camera", c.overridden || c.source === "default" || c.source === "flight" || c.source === "contact" ? "warn" : "ok",
+    if (c.source === "stumps") {
+      checks.push(check("camera", c.conflict ? "warn" : "ok", "Camera calibrated from the stumps",
+        c.conflict ? "The ball moves as if filmed from the other end. If the phone moved, calibrate again."
+          : `${c.summary || "Measured from the stumps"}. Length, line and carry use this.`));
+    } else if (c.source === "fixed") {
+      checks.push(check("camera", c.conflict ? "warn" : "ok", "Camera in front of the batter (fixed)",
+        c.conflict ? "The ball moves as if filmed from the other end. Check the phone is behind the bowler's stumps, facing the batter."
+          : "Set in Camera & ground settings; the clip is always read from this end."));
+    } else checks.push(check("camera", c.overridden || c.source === "default" || c.source === "flight" || c.source === "contact" ? "warn" : "ok",
       `Camera ${c.end === "batter" ? "behind the batter" : "behind the bowler"}`,
       c.source === "flight" ? "Corrected from the flight: the delivery only travels toward the batter from this end. Check the camera-end setting."
         : c.source === "contact" ? "Corrected from bat contact: the bat only meets the ball at the striker's end from this camera end. Check the camera-end setting."

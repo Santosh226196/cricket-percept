@@ -17,5 +17,5 @@
 .bc-list li.bc-error>i{background:#3a1416;color:#ff8f8f}
 .bc-list li div{display:grid;gap:1px;min-width:0}
 .bc-list li span{color:var(--dim,#8fa3b5);font-size:.72rem;line-height:1.35}
-.mc-handfix{display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:.78rem;color:var(--dim,#8fa3b5);margin-top:8px}
+.mc-handfix{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;font-size:.78rem;color:var(--dim,#8fa3b5);margin-top:8px}
 .mc-handnote{margin:4px 0 8px}

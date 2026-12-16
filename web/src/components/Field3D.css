@@ -31,3 +31,5 @@
   .f3d{height:68vh;min-height:230px}
   .f3d-bar button{flex:0 1 auto}
 }
+.f3d-shotdata b{font-size:1.5rem}
+.f3d-shotdata strong{color:#fff}

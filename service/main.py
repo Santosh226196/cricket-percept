@@ -12,6 +12,13 @@ from fastapi import FastAPI, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
 
+# The service is a flat set of modules (call.py, machines/, ...). Putting this
+# directory on sys.path keeps `from machines import make_machine` working
+# whether the entry point is `uvicorn main:app` from service/ or
+# `uvicorn service.main:app` from the repo root.
+import sys
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
 from call import build_call
 from clip import analyse_clip
 from machines import make_machine
@@ -118,6 +125,8 @@ async def auto_loop():
 def health():
     return {
         'ok': True, 'source': SOURCE, 'machine': type(machine).__name__,
+        'machineReady': machine.ready(),
+        'machineError': getattr(machine, 'error', '') or None,
         'balls': state['count'],
         'detector': detector.kind,
         'model': detector.path or None,
@@ -135,7 +144,7 @@ CLIP_EXT = {'video/mp4': '.mp4', 'video/quicktime': '.mov', 'video/webm': '.webm
 # Same bytes in → same track out. The track is a few KB, so caching it is cheap
 # and makes re-uploading a clip instant *and* byte-for-byte identical. The key
 # includes the detector setup; bump CACHE_VERSION when the engine maths changes.
-CACHE_VERSION = 'clip-v3'
+CACHE_VERSION = 'clip-v4'
 CLIP_CACHE = OrderedDict()
 CLIP_CACHE_MAX = 16
 

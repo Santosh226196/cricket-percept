@@ -1,0 +1,13 @@
+.gv{display:grid;gap:8px;margin:10px 0;padding:10px;border-radius:12px;background:linear-gradient(180deg,#0f1c2b,#0b1520);border:1px solid rgba(255,255,255,.1)}
+.gv-head{display:flex;justify-content:space-between;align-items:baseline;gap:8px}
+.gv-head b{font-size:.95rem;letter-spacing:.02em}
+.gv-head span{color:#ffd166;font-weight:700;font-size:.85rem}
+.gv-stage{position:relative;width:100%}
+.gv-canvas{display:block;width:100%;border-radius:8px;background:#0b2414}
+.gv-clip{position:absolute;width:1px;height:1px;opacity:0;pointer-events:none}
+.gv-stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(110px,1fr));gap:6px}
+.gv-stats span{display:grid;gap:1px;padding:6px 8px;border-radius:6px;background:rgba(255,255,255,.05);font-weight:700;font-size:.85rem}
+.gv-stats small{font-weight:500;font-size:.68rem;color:#8fa3b5;text-transform:uppercase;letter-spacing:.04em}
+.gv-why{margin:0;color:#8fa3b5;font-size:.8rem}
+.gv-bar{display:flex;gap:6px}
+.gv-bar .on{background:#ffd166;color:#111;border-color:#ffd166}

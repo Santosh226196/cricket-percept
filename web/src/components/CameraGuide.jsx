@@ -7,6 +7,19 @@ import { useEffect, useRef, useState } from "react";
 import { GUIDE, frameStats, guideState, motionBetween, rollFromGravity } from "../lib/cameraGuide";
 import "./CameraGuide.css";
 
+const TIPS = {
+  bowler: [
+    "Place the phone behind the bowler/umpire, looking straight down the pitch.",
+    "Keep the batter, both sets of stumps and the ball's full flight in frame.",
+    "Hold steady on a tripod/chair; landscape is best.",
+  ],
+  batter: [
+    "Place the phone behind the batter, looking toward the bowler.",
+    "Keep the bowler's release, the bounce and the bat contact in frame.",
+    "Hold steady and avoid zooming during the ball.",
+  ],
+};
+
 const SAMPLE_W = 96;
 
 export default function CameraGuide({ children, videoRef, active, end = "bowler", onEnd, onGo, autoStart = true, onAutoStart }) {
@@ -14,6 +27,7 @@ export default function CameraGuide({ children, videoRef, active, end = "bowler"
   const [greenSince, setGreenSince] = useState(null);
   const [count, setCount] = useState(null);
   const [dims, setDims] = useState({ w: 16, h: 9 });
+  const [showTips, setShowTips] = useState(true);
   const prevRef = useRef(null);
   const rollRef = useRef(null);
   const canvasRef = useRef(null);
@@ -81,6 +95,12 @@ export default function CameraGuide({ children, videoRef, active, end = "bowler"
         <line x1={0} y1={h * 0.12} x2={w} y2={h * 0.12} className="cg-level" />
         <polygon points={strip} className="cg-strip" />
         <rect x={box.x} y={box.y} width={box.w} height={box.h} rx={w * 0.006} className="cg-stumps" />
+        <text x={cx} y={box.y - h * 0.02} className="cg-target-label" textAnchor="middle">
+          {end === "batter" ? "Bowler's stumps" : "Batter's stumps"}
+        </text>
+        <text x={cx} y={botY - h * 0.03} className="cg-target-label" textAnchor="middle">
+          {end === "batter" ? "Batter / camera end" : "Bowler / camera end"}
+        </text>
         {green && <line x1={w * 0.04} y1={h * 0.985} x2={w * 0.96} y2={h * 0.985} className="cg-goline" />}
       </svg>
       </div>
@@ -93,6 +113,17 @@ export default function CameraGuide({ children, videoRef, active, end = "bowler"
             ))}
           </div>
         </div>
+        <div className="cg-guide-row">
+          <span className="cg-guide-note">Best for analysis: full pitch in frame, ball visible from release to contact/landing.</span>
+          <button type="button" className="cg-guide-toggle" onClick={() => setShowTips((v) => !v)}>
+            {showTips ? "Hide guide" : "Show guide"}
+          </button>
+        </div>
+        {showTips && (
+          <ul className="cg-tips">
+            {(TIPS[end] || TIPS.bowler).map((t) => <li key={t}>• {t}</li>)}
+          </ul>
+        )}
         <ul>
           {state.items.map((i) => (
             <li key={i.id} className={i.ok ? "ok" : i.blocking ? "bad" : "tip"}>{i.ok ? "✓" : i.blocking ? "✕" : "•"} {i.label}</li>

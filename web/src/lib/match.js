@@ -1,6 +1,8 @@
 // match.js — pure match-scoring helpers. No DOM, no React: unit-testable.
 // A dot ball is still a delivery: it is analysed, logged and counted in overs.
 
+import { predictFromShot } from "./runPredict.js";
+
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
 const finite = (v) => (Number.isFinite(v) ? v : null);
 
@@ -66,8 +68,14 @@ export function wagonWheel(deliveries = []) {
  * gap to the nearest fielder — so a mistimed chip is a dot/one and a ball into
  * a gap in the outfield is two or three, instead of always one.
  */
-export function estimateRuns(shot, { ropeM = 65 } = {}) {
+export function estimateRuns(shot, { ropeM = 65, hand = "right", fieldKey, level, pitchLen } = {}) {
   if (!shot) return { runs: 0, label: "DOT BALL", reason: "No bat contact", confidence: 0 };
+  // A tracked shot carries its fitted launch: fly it, field it and run it
+  // (runPredict.js). Summary-only shots (old logs, hand entries) use the rules below.
+  if (shot.launch) {
+    const p = predictFromShot(shot, { hand, ropeM, fieldKey, level, pitchLen });
+    if (p) return { runs: p.runs, label: p.label, reason: p.reason, confidence: p.confidence, nearest: p.fielder?.name ?? "–", projection: p };
+  }
   const carry = Math.max(0, finite(shot.distance) ?? 0);
   const total = Math.max(carry, finite(shot.carryAndRoll) ?? carry);
   const exit = Math.max(0, finite(shot.exitKmh) ?? 0);
@@ -111,8 +119,8 @@ export function estimateRuns(shot, { ropeM = 65 } = {}) {
 }
 
 /** Auto result from the measured shot: boundaries, gaps, dots — not always 1. */
-export function runsFromShot(shot) {
-  return estimateRuns(shot).runs;
+export function runsFromShot(shot, opts) {
+  return estimateRuns(shot, opts).runs;
 }
 
 export const isDot = (runs) => runs === 0;

@@ -2,8 +2,9 @@ import { useEffect, useRef, useState } from "react";
 import * as THREE from "three";
 import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
 import { PITCH_M, STUMP_W } from "../lib/cricketMath";
-import { HALF_PITCH_W } from "../lib/pitch";
+import { HALF_PITCH_W, regionForAngle } from "../lib/pitch";
 import { fielderForAngle } from "../lib/match";
+import { getField, fielderMetres } from "../lib/field";
 import "./Field3D.css";
 
 /* Every view sits on the bowler's side of the pitch, so the striker's end is
@@ -147,7 +148,10 @@ function player({ batting, hand, batRef }) {
 }
 
 /** 3D cricket ground in the style of a textured, game-ready street pitch. */
-export default function Field3D({ mode, report, points = [], ropeM = 65, hand = "right", power = null, score = null, runs = 0, deliveries = [], batterMove = null, hitHeight = null, hitBand = null }) {
+export default function Field3D({ mode, report, points = [], ropeM = 65, hand = "right", power = null, score = null, runs = 0, deliveries = [], batterMove = null, hitHeight = null, hitBand = null, projection = null }) {
+  // Shot view with a run projection: only fielders, direction and the projected
+  // path are drawn. Everything else stays off the ground.
+  const clean = mode === "batter" && Array.isArray(projection?.path) && projection.path.length > 1;
   const hit = Number.isFinite(hitHeight) ? { height: hitHeight, band: hitBand } : null;
   const mountRef = useRef(null);
   const controlsRef = useRef(null);
@@ -156,7 +160,7 @@ export default function Field3D({ mode, report, points = [], ropeM = 65, hand = 
   // Batting balls open on the batter's view of the shot.
   const viewRef = useRef(mode === "batter" ? "shot" : "bowler");
   const [view, setView] = useState(viewRef.current);
-  const [showZones, setShowZones] = useState(mode === "batter");
+  const [showZones, setShowZones] = useState(false);
   const [showFielders, setShowFielders] = useState(true);
   const [placing, setPlacing] = useState(false);
   const [custom, setCustom] = useState([]);
@@ -331,7 +335,7 @@ export default function Field3D({ mode, report, points = [], ropeM = 65, hand = 
     else batter.position.set(hand === "right" ? -.3 : .3, 0, .9);
     scene.add(batter);
 
-    if (mode === "batter" && batterMove) {
+    if (mode === "batter" && batterMove && !clean) {
       /* footwork: where the batter's feet went, first sight → contact */
       const steps = (batterMove.track || []).filter((p) => Number.isFinite(p.x) && Number.isFinite(p.z));
       if (steps.length > 1) {
@@ -382,7 +386,7 @@ export default function Field3D({ mode, report, points = [], ropeM = 65, hand = 
         tag.position.set(zoneSign * r * Math.sin(a), 1.2, r * Math.cos(a)); scene.add(tag);
       });
     }
-    if (mode === "batter" && battingDeliveries.length) {
+    if (mode === "batter" && !clean && battingDeliveries.length) {
       battingDeliveries.slice(-6).forEach((d) => {
         const deg = d.angleDeg ?? d.shotResult?.direction?.angleDeg ?? 0;
         const a = (deg * Math.PI) / 180;
@@ -405,11 +409,20 @@ export default function Field3D({ mode, report, points = [], ropeM = 65, hand = 
         body.position.y = .55; g.add(body);
         const head = new THREE.Mesh(new THREE.SphereGeometry(.15, 10, 8), solid("#e8c9a0"));
         head.position.y = 1.23; g.add(head);
-        const tag = labelSprite(name, color, 32, 4.4);
-        tag.position.y = 1.75; g.add(tag);
+        if (name) {
+          const tag = labelSprite(name, color, 32, 4.4);
+          tag.position.y = 1.75; g.add(tag);
+        }
         g.position.set(x, 0, z); scene.add(g);
       };
-      GROUND_FIELDERS.forEach((f, i) => {
+      if (clean) {
+        // The projection's own field, so the fielder who stops the ball is one of them.
+        getField(projection.fieldKey).fielders.forEach((f) => {
+          const m = fielderMetres(f, "right");
+          const hit = projection.fielder?.name === f.name;
+          fielder(fieldX(m.x), m.z, hit ? f.name : "", hit ? "#ffd166" : "#d7e0e7");
+        });
+      } else GROUND_FIELDERS.forEach((f, i) => {
         fielder(fieldX(f.x), f.z, f.n, i === 0 ? "#e5383b" : "#d7e0e7");
       });
       custom.forEach((p) => fielder(p.x, p.z, p.n, "#ffd166"));
@@ -420,7 +433,7 @@ export default function Field3D({ mode, report, points = [], ropeM = 65, hand = 
     // Batting balls are viewed from behind the striker: the tag would block the view.
     strikerTag.position.set(0, 2.7, .4); if (mode !== "batter") scene.add(strikerTag);
     const bowlerTag = labelSprite("BOWLER", "#e5383b", 38, 6.4);
-    bowlerTag.position.set(0, 2.7, PITCH_M - .3); scene.add(bowlerTag);
+    bowlerTag.position.set(0, 2.7, PITCH_M - .3); if (!clean) scene.add(bowlerTag);
     const offTag = labelSprite("OFF SIDE", "#7bd389", 34, 6.8);
     offTag.position.set(zoneSign * ropeM * .40, 1.4, PITCH_M / 2); scene.add(offTag);
     const legTag = labelSprite("LEG SIDE", "#ffd166", 34, 6.8);
@@ -454,7 +467,7 @@ export default function Field3D({ mode, report, points = [], ropeM = 65, hand = 
     }
 
     /* completed runs: red lane lines between the two creases */
-    if (runs > 0) {
+    if (runs > 0 && !clean) {
       const lanes = Math.min(runs, 3);
       for (let i = 0; i < lanes; i++) {
         const x = (i - (lanes - 1) / 2) * .6;
@@ -487,13 +500,69 @@ export default function Field3D({ mode, report, points = [], ropeM = 65, hand = 
       m.position.set(pathX(p.x), Math.max(.14, p.y ?? 0), p.z); scene.add(m);
     };
     if (mode === "bowler" && report?.bounce) marker(report.bounce, "#ff3b3b");
-    if (mode === "batter" && report?.path?.length) {
+    if (mode === "batter" && !clean && report?.path?.length) {
       const land = report.path[report.path.length - 1];
       const ring = new THREE.Mesh(new THREE.TorusGeometry(.9, .06, 6, 32), new THREE.MeshBasicMaterial({ color: "#ffd166" }));
       ring.rotation.x = -Math.PI / 2; ring.position.set(pathX(land.x), .08, land.z); scene.add(ring);
     }
 
-    if (mode === "batter" && report?.direction) {
+    if (clean) {
+      /* projected shot: arc while in the air, solid line along the ground,
+         the shadow of the whole path on the grass for the direction, and the
+         fielder's run to the ball */
+      const p = projection;
+      const color = p.label === "CAUGHT?" ? "#f472b6" : p.runs >= 6 ? "#e5383b" : p.runs >= 4 ? "#f8fafc" : p.runs > 0 ? "#ffd166" : "#94a3b8";
+      const v = (q, y) => new THREE.Vector3(fieldX(q.x), y ?? Math.max(.08, q.y ?? 0), q.z);
+      const air = p.path.filter((q) => q.phase === "air");
+      const ground = p.path.filter((q) => q.phase === "ground");
+      if (air.length > 1) {
+        const arc = [...air, ground[0] || air[air.length - 1]].map((q) => v(q));
+        scene.add(new THREE.Mesh(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(arc), Math.max(16, arc.length * 3), .1, 8, false),
+          solid(color, { emissive: color, emissiveIntensity: .45 })));
+        const shadow = new THREE.Line(new THREE.BufferGeometry().setFromPoints(arc.map((q) => new THREE.Vector3(q.x, .1, q.z))),
+          new THREE.LineDashedMaterial({ color, dashSize: .9, gapSize: .6, transparent: true, opacity: .8 }));
+        shadow.computeLineDistances(); scene.add(shadow);
+      }
+      if (ground.length > 1) {
+        const pts = ground.map((q) => v(q, .12));
+        scene.add(new THREE.Mesh(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(pts), Math.max(12, pts.length * 2), .16, 8, false),
+          solid(color, { emissive: color, emissiveIntensity: .45 })));
+      }
+      if (!p.rope && ground.length) {
+        const ring = new THREE.Mesh(new THREE.TorusGeometry(.9, .07, 6, 32), new THREE.MeshBasicMaterial({ color }));
+        ring.rotation.x = -Math.PI / 2; ring.position.copy(v(p.landing, .1)); scene.add(ring);
+      }
+      const end = p.rope || p.fielder?.at || p.stop;
+      if (end) {
+        const dot = new THREE.Mesh(new THREE.SphereGeometry(.4, 16, 12), solid(color, { emissive: color, emissiveIntensity: .7 }));
+        dot.position.copy(v(end, .4)); scene.add(dot);
+        const word = p.label === "CAUGHT?" ? "CAUGHT?" : p.runs === 0 ? "DOT" : p.runs >= 4 ? p.label : `${p.runs} RUN${p.runs === 1 ? "" : "S"}`;
+        const tag = labelSprite(`${word} · ${Math.round(p.total)} m`, color, 40, 7);
+        tag.position.copy(v(end, 3.2)); scene.add(tag);
+      }
+      if (p.fielder) {
+        const run = new THREE.Line(new THREE.BufferGeometry().setFromPoints([v(p.fielder.from, .14), v(p.fielder.at, .14)]),
+          new THREE.LineDashedMaterial({ color: "#ffd166", dashSize: .6, gapSize: .4 }));
+        run.computeLineDistances(); scene.add(run);
+      }
+      const bat = new THREE.Mesh(new THREE.SphereGeometry(.32, 16, 12), solid("#7bd389", { emissive: "#7bd389", emissiveIntensity: .6 }));
+      bat.position.copy(v(p.path[0], .2)); scene.add(bat);
+
+      /* shot angle: faint straight-down-the-ground reference and an arc to the shot */
+      const deg = Number(p.angleDeg);
+      if (Number.isFinite(deg)) {
+        const o = v(p.path[0], .11), R = 12;
+        const at = (a) => new THREE.Vector3(o.x + fieldX(Math.sin(a)) * R, .11, o.z + Math.cos(a) * R);
+        const ref = new THREE.Line(new THREE.BufferGeometry().setFromPoints([o, at(0)]),
+          new THREE.LineDashedMaterial({ color: "#f7fbff", dashSize: .5, gapSize: .4, transparent: true, opacity: .6 }));
+        ref.computeLineDistances(); scene.add(ref);
+        const a1 = (deg * Math.PI) / 180, n = 24;
+        const arc = Array.from({ length: n + 1 }, (_, i) => at((a1 * i) / n));
+        scene.add(new THREE.Line(new THREE.BufferGeometry().setFromPoints(arc), new THREE.LineBasicMaterial({ color: "#f7fbff" })));
+        const t = labelSprite(`${Math.abs(Math.round(deg))}° ${deg >= 0 ? "off" : "leg"}`, "#f7fbff", 40, 5);
+        t.position.copy(at(a1 / 2)).setY(1.2); t.position.add(new THREE.Vector3(fieldX(Math.sin(a1 / 2)) * 2, 0, Math.cos(a1 / 2) * 2)); scene.add(t);
+      }
+    } else if (mode === "batter" && report?.direction) {
       const deg = report.direction.angleDeg;
       const a = (deg * Math.PI) / 180;
       const land = report.path?.[report.path.length - 1];
@@ -609,7 +678,7 @@ export default function Field3D({ mode, report, points = [], ropeM = 65, hand = 
       if (renderer.domElement.parentNode === mount) mount.removeChild(renderer.domElement);
       controlsRef.current = null; batRef.current = null;
     };
-  }, [report, points, ropeM, mode, hand, showZones, score, runs, showFielders, placing, custom, deliveries, fielderName, batterMove, hitHeight, hitBand]);
+  }, [report, points, ropeM, mode, hand, showZones, score, runs, showFielders, placing, custom, deliveries, fielderName, batterMove, hitHeight, hitBand, projection, clean]);
 
   // The shot camera only makes sense for batting; fall back to the broadcast view.
   useEffect(() => {
@@ -662,7 +731,7 @@ export default function Field3D({ mode, report, points = [], ropeM = 65, hand = 
       </div>
 
       <div className="f3d">
-        {batting && power && (
+        {batting && power && !clean && (
           <div className="f3d-hud" style={{ "--c": power.color }}>
             <b>{power.score}<small>/100</small></b>
             <span>{power.label}</span>
@@ -674,7 +743,29 @@ export default function Field3D({ mode, report, points = [], ropeM = 65, hand = 
           </div>
         )}
 
+        {clean && (() => {
+          const p = projection, deg = Number(p.angleDeg);
+          const word = p.label === "CAUGHT?" ? "Caught?" : p.runs === 0 ? "Dot ball" : p.runs >= 4 ? p.label : `${p.runs} run${p.runs === 1 ? "" : "s"}`;
+          return (
+            <div className="f3d-hud f3d-shotdata" style={{ "--c": "#ffd166" }}>
+              <b>{word}</b>
+              {Number.isFinite(deg) && <span>{regionForAngle(deg)} · <strong>{Math.abs(Math.round(deg))}° {deg >= 0 ? "off side" : "leg side"}</strong></span>}
+              <span>Carry {Math.round(p.carry)} m · on the ground to {Math.round(p.total)} m</span>
+              <span>Exit {Math.round(p.exitKmh)} km/h · launch {Math.round(p.launchDeg)}° · max {p.maxHeight} m</span>
+              {p.fielder && <span>{p.fielder.name} gets it at {p.fielder.atT} s</span>}
+            </div>
+          );
+        })()}
         <div ref={mountRef} className="f3d-canvas" />
+        {clean ? (
+          <div className="f3d-legend">
+            <span><i style={{ background: "#7bd389" }} /> bat</span>
+            <span><i style={{ background: "#f7fbff" }} /> angle from straight</span>
+            <span><i style={{ background: "#ffd166" }} /> ball in the air (dashed = its line on the ground)</span>
+            <span><i style={{ background: "#ffd166" }} /> projected roll</span>
+            <span><i style={{ background: "#ffd166" }} /> fielder's run</span>
+          </div>
+        ) : (
         <div className="f3d-legend">
           <span><i style={{ background: "#7bd389" }} /> {batting ? "contact" : "release"}</span>
           <span><i style={{ background: "#e5383b" }} /> {batting ? "shot direction" : "before bounce"}</span>
@@ -687,6 +778,7 @@ export default function Field3D({ mode, report, points = [], ropeM = 65, hand = 
           {runs > 0 && <span><i style={{ background: "#e5383b", borderRadius: 2 }} /> {runs} run ground line</span>}
           <span><i style={{ background: "#ffd166" }} /> placed fielder</span>
         </div>
+        )}
       </div>
     </div>
   );

@@ -2,6 +2,8 @@
 
 Runs fully on your own computer. No cloud, no API keys.
 
+Roadmap and test plan: [docs/ROADMAP.md](docs/ROADMAP.md).
+
 ## Requirements
 - Python 3.10+
 - Node.js 18+ (npm)
@@ -81,6 +83,29 @@ Phones and tablets get a single-column layout built around one action:
 
 Angles are stored with each ball (`angles.bowl`, `angles.bat`) and are computed in
 `web/src/lib/angles.js` (unit-tested in `web/tests/angles.test.js`).
+
+## Run prediction and shot projection (one phone, no sensors)
+Every tracked shot is flown on to a full ground (`web/src/lib/runPredict.js`):
+gravity + air drag, the bounce, then the roll on the grass. Each fielder of
+the chosen field reacts, runs to the first point they can reach, and either
+takes the catch or stops the ball and throws to the nearer stumps. The
+batters' running times decide how many runs were safe. The result card shows
+the **shot projection** from above: dashed line in the air, solid line on the
+ground, the fielder's run, and the timeline (fielded at, ball back at the
+stumps, time the batters need for 1/2/3).
+
+- **Where you play** (settings): *Nets* uses only the first 0.5 s of the shot
+  and stops at the net; the rest is projected as if in a match. *Open ground*
+  uses the whole free flight. Either way a ball bouncing back off a net or
+  wall is cut off before the fit.
+- **Fielders**: Street / Club / Professional change reaction, running, throw
+  and the batters' speed between the wickets.
+- **Run calculator** (no video needed): drag on the ground to where the ball
+  goes, pick *Along the ground*, *Lofted* or *Big hit*, and it shows the runs
+  and the line. *Log this ball* adds it to the scorecard.
+
+It is a deterministic model, not a measurement of the rest of the shot: the
+same input always gives the same runs. Tests: `web/tests/runPredict.test.js`.
 
 ## Phone as the camera, laptop as the broadcast desk (optional)
 On a laptop, the remote is hidden behind **"Use a phone as the camera"**. Open it only if you want to pair a phone.
@@ -201,7 +226,9 @@ Without the model the engine uses OpenCV's HOG people model, or, on OpenCV 5
 (which has no HOG), shapes that moved once the camera's own pan and shake are
 removed. That fallback is a heuristic.
 
-**Which end was the camera?** Shot direction depends on this, so it is read from
+**Calibrate with the stumps (most accurate).** With the phone on a tripod and both sets of stumps in view, tap *Calibrate with stumps* (on the live camera or under an opened clip) and tap the top and base of the middle stump at each end, using the magnifier. The app measures the phone's zoom, distance, height and tilt, and draws the pitch as it sees it so you can check the taps. Length, line and shot direction then use the measured camera instead of estimates, and the camera end is fixed. Calibrate again whenever the tripod moves.
+
+**Which end was the camera?** The default is **In front of batter (fixed)**: the phone stands behind the bowler's stumps facing the batter, and the clip is always read from there (a ball that moves as if filmed from the other end only raises a warning). Pick *Auto-detect end* to let the clip decide instead. Shot direction depends on this, so it is read from
 the clip (the ball shrinks when filmed from behind the bowler, grows from behind
 the batter). The **Camera** setting is used when the clip is unclear; a clear
 reading overrides it and the checks say so.

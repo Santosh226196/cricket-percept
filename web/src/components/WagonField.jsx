@@ -85,7 +85,7 @@ function starPath(x, y) {
 /** Clean TV wagon wheel + fielding map. Pure SVG data view. */
 export default function WagonField({
   shots = [], deliveries = [], hand = "right", ropeM = 65, fieldKey = "attacking",
-  powerplay = false,
+  powerplay = false, selectedId = null,
 }) {
   const [showFielders, setShowFielders] = useState(true);
   const [showLines, setShowLines] = useState(true);
@@ -121,6 +121,8 @@ export default function WagonField({
       const zone = WAGON_ZONES.find((z) => a >= z.lo && a < z.hi)?.key || "Other";
       return {
         id: s.id ?? i,
+        // Bat direction from the player tracker (approximate; see batDirection).
+        tracked: Number.isFinite(s.trackedBat?.angleDeg) ? s.trackedBat.angleDeg : null,
         angle,
         runs,
         carry,
@@ -291,17 +293,48 @@ export default function WagonField({
           {showLines && filtered.map((s, i) => {
             const style = RUN_STYLE[s.runs] || RUN_STYLE[0];
             const p = s.end;
+            const selected = selectedId != null && s.id === selectedId;
+            const latest = selectedId == null && i === filtered.length - 1;
+            const hi = selected || latest;
             return (
-              <g key={`${s.id}-${i}`} className="wf-shot"
+              <g key={`${s.id}-${i}`} className={`wf-shot${hi ? " hi" : ""}`}
                  style={{ animationDelay: `${Math.min(i * 40, 640)}ms` }}
                  onMouseEnter={() => showTip([s.shot, `${s.runs} run${s.runs === 1 ? "" : "s"}`, `${Math.round(s.carry)} m`, s.zone], p)}
                  onMouseLeave={() => setTip(null)}>
                 <line pathLength="1" x1={striker.x} y1={striker.y} x2={p.x} y2={p.y}
-                      stroke={style.color} strokeWidth={s.runs >= 4 ? 3.4 : 2.4} />
-                <circle cx={p.x} cy={p.y} r={s.runs >= 4 ? 5 : 4} fill={style.color} stroke="#0b1a10" strokeWidth="1" />
+                      stroke={style.color} strokeWidth={hi ? (s.runs >= 4 ? 4.2 : 3.2) : (s.runs >= 4 ? 3.4 : 2.4)}
+                      strokeOpacity={selectedId != null && !selected ? 0.35 : 1} />
+                <circle cx={p.x} cy={p.y} r={hi ? (s.runs >= 4 ? 6.2 : 5.2) : (s.runs >= 4 ? 5 : 4)}
+                      fill={style.color} stroke={hi ? "#fff" : "#0b1a10"} strokeWidth={hi ? 1.6 : 1}
+                      opacity={selectedId != null && !selected ? 0.45 : 1} />
+                {hi && <circle cx={p.x} cy={p.y} r={s.runs >= 4 ? 10 : 9} fill="none" stroke={style.color} strokeWidth="1.2" opacity=".9" />}
               </g>
             );
           })}
+
+          {showLines && (filtered.find((s) => s.id === selectedId) || filtered[filtered.length - 1]) && (() => {
+            const s = filtered.find((x) => x.id === selectedId) || filtered[filtered.length - 1];
+            if (!s) return null;
+            const p = s.end;
+            const mid = { x: striker.x + (p.x - striker.x) * 0.52, y: striker.y + (p.y - striker.y) * 0.52 };
+            const tk = s.tracked != null ? shotPoint(s.tracked, 0.9, striker, hand) : null;
+            return (
+              <g className="wf-shot-focus" aria-hidden="true">
+                {tk && (
+                  <>
+                    <line x1={striker.x} y1={striker.y} x2={tk.x} y2={tk.y} stroke="#22d3ee" strokeWidth="3"
+                          strokeDasharray="6 5" strokeLinecap="round" />
+                    <text x={tk.x} y={tk.y - 6} className="wf-dir-label" textAnchor="middle" fill="#22d3ee">
+                      Tracked bat {s.tracked}°
+                    </text>
+                  </>
+                )}
+                <text x={mid.x} y={mid.y - 6} className="wf-dir-label" textAnchor="middle">
+                  {s.zone} · {s.runs} run{s.runs === 1 ? "" : "s"} · {Math.round(s.carry)} m
+                </text>
+              </g>
+            );
+          })()}
 
           <text x={CX} y={VIEW_H - 20} textAnchor="middle" className="wf-foot">
             {hand === "left" ? "Left-hander · field mirrored" : "Right-hander"} · rope {ropeM} m

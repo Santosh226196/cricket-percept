@@ -4,9 +4,14 @@
 import { PITCH_M } from "./cricketMath.js";
 import { regionForAngle, trackToWorld } from "./pitch.js";
 import { analyseTracks } from "./delivery.js";
+import { estimateRuns } from "./match.js";
 import { camForEnd, detectCameraEnd, resolveCameraEnd } from "./cameraEnd.js";
 import { cleanPixelTrack, contactTimeOf, stitchTracks } from "./trackGuard.js";
 import { batterMotion } from "./batterMotion.js";
+import { calibForClip } from "./stumpCalib.js";
+import { gravityTrack } from "./gravityFit.js";
+import { shortShot } from "./shortShot.js";
+import { applyShotDirection } from "./shotFix.js";
 
 // Bat contact happens at the striker (z ≈ 0–3 m). A shot that starts on the
 // bowler's half means the clip was reconstructed from the wrong camera end.
@@ -43,6 +48,35 @@ export function sideNetRebound(ball, hitT, batter) {
   return beside && sideways && (rel * du < 0 || Math.abs(rel) < bw * 0.25);
 }
 
+/**
+ * Was this "shot" ever the ball leaving the bat? A shot starts at the batter.
+ * The tracker sometimes follows something else entirely (a speck on the
+ * bowler's shirt, a bird, a car behind the ground) and the direction read
+ * from it is pure noise, however confident it looks. Two checks:
+ *  - in the image: the first tracked point after the hit is next to the
+ *    batter's box (when the engine found the batter);
+ *  - in the world: the flight never goes far (1.5 m) below the ground.
+ * @returns null when the shot is believable, else a short reason
+ */
+export function shotNotFromBatter(ball, batter = null) {
+  const post = (ball?.path || []).filter((p) => Number.isFinite(p.t));
+  if (!ball?.contact || post.length < 2) return null;
+  if (Array.isArray(batter) && batter.length === 4 && batter.every(Number.isFinite)) {
+    const p0 = post.find((p) => Number.isFinite(p.u) && Number.isFinite(p.v));
+    const bw = batter[2] - batter[0], bh = batter[3] - batter[1];
+    if (p0 && bw > 0 && bh > 0) {
+      const padX = Math.max(1.5 * bw, 40), padY = Math.max(0.8 * bh, 30);
+      const near = p0.u > batter[0] - padX && p0.u < batter[2] + padX && p0.v > batter[1] - padY && p0.v < batter[3] + padY;
+      if (!near) return "far";
+    }
+  }
+  const lowest = Math.min(...post.map((p) => (Number.isFinite(p.y) ? p.y : 0)));
+  // Depth from a phone is rough: a real ground shot can read ~0.8 m low. Only
+  // a flight far below the ground is refused.
+  if (lowest < -1.5) return "underground";
+  return null;
+}
+
 /** The shot that made a side-net rebound: the net reverses only the sideways travel. */
 function mirrorShot(ball) {
   const flip = (side) => (side === "off" ? "leg" : side === "leg" ? "off" : side);
@@ -53,6 +87,15 @@ function mirrorShot(ball) {
   if (ball.angles?.bat) ball.angles.bat = { ...ball.angles.bat, shotDeg: Math.round(deg * 10) / 10, region, shotSide: flip(ball.angles.bat.shotSide) };
   if (ball.shotResult?.direction) ball.shotResult = { ...ball.shotResult, direction: { ...ball.shotResult.direction, angleDeg: deg, region, side: flip(ball.shotResult.direction.side) } };
   if (ball.landing) ball.landing = { ...ball.landing, x: -ball.landing.x };
+  // Re-run the run prediction along the corrected direction.
+  const L = ball.shotResult?.launch;
+  if (L && ball.runDetail?.projection) {
+    ball.shotResult = { ...ball.shotResult, launch: { ...L, x: -L.x, vx: -L.vx } };
+    const { fieldKey, level, ropeM, pitchLen } = ball.runDetail.projection;
+    ball.runDetail = estimateRuns(ball.shotResult, { hand: ball.hand, fieldKey, level, ropeM, pitchLen });
+    ball.runs = ball.batterRuns = ball.runDetail.runs;
+    ball.dot = ball.runs === 0;
+  }
   // A ball rolling back off a net says nothing about how high the shot went.
   if (ball.angles?.bat) ball.angles.bat = { ...ball.angles.bat, launchDeg: null, plane: null, maxHeightM: null, hangS: null };
 }
@@ -120,14 +163,40 @@ function sizeUnreliable(pts) {
 
 function runEnd(end, tracks, cam, pitchLen, opts, calib = null) {
   const camC0 = camForEnd(end, cam, pitchLen);
-  const camC = (calib && calibrateFromBatter(calib.players, camC0, calib.height)) || camC0;
+  const camC = camC0.calibrated === "stumps" ? camC0
+    : (calib && calibrateFromBatter(calib.players, camC0, calib.height)) || camC0;
   const worlds = tracks.map((pts) => trackToWorld(pts, camC)).filter((wl) => wl.length >= 4);
   let run = { end, worlds, cam: camC, result: analyseTracks(worlds, { ...opts, pitchLen }) };
+  // Measured stumps: depth from gravity (gravityFit.js) instead of from the
+  // size of a ball a few pixels wide. Size depth is kept when it reads a sane
+  // delivery; gravity takes over when it found nothing, no bounce, or a "hit"
+  // before the ball had even bounced (it latched onto the wrong piece).
+  if (camC.calibrated === "stumps") {
+    // Every track: in a long clip the delivery is often not the longest one.
+    for (const pts of [...tracks].sort((a, b) => b.length - a.length).slice(0, 8)) {
+      const g = gravityTrack(pts, camC, { pitchLen });
+      if (!g.ok) continue;
+      const sb = run.result.ok ? run.result.ball : null;
+      const sizeWrong = !sb || !Number.isFinite(sb.lengthM)
+        || (sb.contact && Number.isFinite(contactTimeOf(sb).t) && contactTimeOf(sb).t < g.bounce.t);
+      if (!sizeWrong) break;
+      const gw = g.world.filter((p) => p.part !== "contact");
+      const gr = analyseTracks([gw], { ...opts, pitchLen });
+      if (gr.ok && Number.isFinite(gr.ball.lengthM)) {
+        gr.ball.depthFrom = "gravity";
+        gr.ball.gravityFit = { bounce: g.bounce, contactT: g.contactT, parts: g.parts };
+        return { end, worlds: [gw], cam: camC, result: gr };
+      }
+    }
+  }
   // A low shot of a ball too small to size: place it on the ground plane from
   // the hit on. Size-depth noise otherwise swings the direction toward the
   // camera (a square shot reads as nearly straight). Needs the calibrated camera.
-  const hitT = calib?.hitT;
   const ball = run.result.ok ? run.result.ball : null;
+  // With measured stumps the ground plane is exact, so the tracked bat contact
+  // is enough when the engine read no swing.
+  const hitT = Number.isFinite(calib?.hitT) ? calib.hitT
+    : camC.calibrated === "stumps" && ball?.contact ? contactTimeOf(ball).t : null;
   // Tried for a low shot, or when the size-based reading found nothing at all.
   const lowShot = ball ? ball.contact && !((ball.angles?.bat?.launchDeg ?? 0) > 18 || (ball.angles?.bat?.maxHeightM ?? 0) > 2.5) : true;
   if (camC.calibrated && Number.isFinite(hitT) && lowShot) {
@@ -154,8 +223,61 @@ function runEnd(end, tracks, cam, pitchLen, opts, calib = null) {
  * @returns {{ ok:true, ball, worlds } | { ok:false, reason }}
  *          ball carries camera, trackClean, sampleFps, contactT and its own fallbacks.
  */
-export function analyseClipTracks(res, {
-  cam = {}, cameraEnd = "auto", side = "bowling", hand = "right", pitchLen = PITCH_M, ropeM = 65, n, ms,
+export function analyseClipTracks(res, opts = {}) {
+  const general = analyseGeneral(res, opts);
+  const bf = res?.batFirst;
+  if (!bf?.contact || (opts.side || "bowling") !== "batting") return general;
+  // The engine found the ball batter first (service/batfirst.py): a delivery
+  // that reached the batter, then a shot leaving the bat. Keep the general
+  // reading only when it agrees on when the bat met the ball.
+  const agree = general.ok && general.ball.contact && Math.abs((general.ball.contactT ?? -99) - bf.contact.t) <= 0.15;
+  if (agree) return general;
+  return batFirstBall(res, bf.contact, opts) || general;
+}
+
+/**
+ * Delivery through the usual validated pipeline, shot from the few frames
+ * after the bat (shortShot.js), runs and ground line from the same physics
+ * as every other shot (shotFix.js).
+ */
+function batFirstBall(res, contact, opts) {
+  const pts = (res.pts || []).filter((p) => Number.isFinite(p?.t));
+  const pre = pts.filter((p) => p.t < contact.t - 1e-6), post = pts.filter((p) => p.t > contact.t + 1e-6);
+  if (pre.length < 4 || post.length < 2) return null;
+  const del = analyseGeneral({ ...res, pts: pre, alternatives: [], batFirst: undefined }, { ...opts, side: "batting" });
+  if (!del.ok || !del.cam) return null;
+  const s = shortShot({ shot: post, contact, before: pre, cam: del.cam, hand: opts.hand || "right" });
+  if (!s) return null;
+  const { ropeM = 65, fieldKey, level, pitchLen = PITCH_M } = opts;
+  const ball = applyShotDirection({ ...del.ball, contactT: contact.t },
+    { angleDeg: s.angleDeg, distanceM: s.distanceM, type: s.type },
+    { ropeM, fieldKey, level, pitchLen, source: "bat-first" });
+  // Direction rests on the first frames after the bat; speed and distance also
+  // need the image scale, which only the stump calibration measures.
+  const calibrated = del.cam.calibrated === "stumps";
+  const conf = calibrated && !s.speedClamped ? "Medium" : "Low";
+  const seen = `ball seen for ${s.points} frame${s.points === 1 ? "" : "s"} after the bat`;
+  ball.angles = {
+    ...(ball.angles || {}),
+    bat: { ...(ball.angles?.bat || {}), shotDeg: s.angleDeg, region: s.region, shotSide: s.side, launchDeg: s.launchDeg,
+      plane: s.type === "ground" ? "Along the ground" : "In the air", confidence: conf },
+  };
+  ball.runDetail = {
+    ...ball.runDetail,
+    confidence: Math.min(ball.runDetail?.confidence ?? 1, conf === "Low" ? 0.35 : 0.6),
+    reason: `${ball.runDetail?.reason || ""} · ${seen}${calibrated ? "" : " (calibrate with the stumps for speed and distance)"}`,
+  };
+  return {
+    ok: true,
+    ball: { ...ball, shortShot: s, path: post.map((p) => ({ ...p })) },
+    worlds: del.worlds,
+    cam: del.cam,
+  };
+}
+
+function analyseGeneral(res, {
+  cam = {}, cameraEnd = "auto", side = "bowling", hand = "right", pitchLen = PITCH_M, ropeM = 65, fieldKey, level, venue, n, ms,
+  stumpCalib = null,
 } = {}) {
   const w = res?.width, h = res?.height;
   if (!(w > 0 && h > 0)) {
@@ -172,7 +294,10 @@ export function analyseClipTracks(res, {
   // a dropped frame): one continuous path is what the analysis reads best.
   const stitched = stitchTracks([main.pts, ...alts], { width: w, height: h });
   const tracks = stitched.joined ? stitched.tracks.filter((p) => p.length >= 4) : [main.pts, ...alts];
-  const camC = { ...cam, cx: w / 2, cy: h / 2 };
+  // Stump calibration (stumpCalib.js) measures the camera: zoom, distance,
+  // height, tilt, offset. It also fixes the end, so the clip never switches it.
+  const stumpCam = calibForClip(stumpCalib, w, h);
+  const camC = stumpCam || { ...cam, cx: w / 2, cy: h / 2 };
   // Batter-based camera calibration (person model only) and the hit time the
   // engine read from the batter's swing; see calibrateFromBatter.
   const pl = res.players;
@@ -188,8 +313,10 @@ export function analyseClipTracks(res, {
   // mirror every label. First guess: the earliest track (the delivery comes first).
   const earliest = [...tracks].sort((a, b) => a[0].t - b[0].t)[0];
   let detected = detectCameraEnd(earliest);
-  let endInfo = resolveCameraEnd(cameraEnd, detected);
-  const analysis = { side, hand, ropeM, n, ms };
+  let endInfo = stumpCam ? { end: stumpCalib.end, source: "stumps", overridden: false } : resolveCameraEnd(cameraEnd, detected);
+  const analysis = { side, hand, ropeM, fieldKey, level, venue, n, ms };
+  // A fixed camera position is never switched by the clip or by the checks below.
+  const fixed = cameraEnd === "front" || Boolean(stumpCam);
   let run = runEnd(endInfo.end, tracks, camC, pitchLen, analysis, calib);
 
   // Then re-read the end from every ball position before bat contact only.
@@ -217,17 +344,18 @@ export function analyseClipTracks(res, {
   if (run.result.ok) {
     detected = deliverySeen ? detectCameraEnd(pre, { firstHalf: false })
       : firstIsDelivery ? detected : { end: null, confidence: "low", trend: 0 };
-    const again = resolveCameraEnd(cameraEnd, detected);
+    const again = stumpCam ? endInfo : resolveCameraEnd(cameraEnd, detected);
     if (again.end !== endInfo.end) {
       endInfo = again;
       run = runEnd(endInfo.end, tracks, camC, pitchLen, analysis, calib);
     } else endInfo = again;
   }
-  let camera = { end: endInfo.end, source: endInfo.source, overridden: endInfo.overridden, confidence: detected.confidence };
+  let camera = { end: endInfo.end, source: endInfo.source, overridden: endInfo.overridden, confidence: stumpCam ? "high" : detected.confidence };
+  if (stumpCam) camera.summary = stumpCalib.summary;
 
   // Physical cross-check: the delivery must travel toward the batter. If it runs
   // the other way, try the other end; switch only when that flight is valid.
-  if (run.result.ok && headingWrong(run.result.ball)) {
+  if (!fixed && run.result.ok && headingWrong(run.result.ball)) {
     const other = endInfo.end === "batter" ? "bowler" : "batter";
     const alt = runEnd(other, tracks, camC, pitchLen, analysis, calib);
     // Switch only to a proper delivery (bounce and length found) that heads to the
@@ -236,7 +364,7 @@ export function analyseClipTracks(res, {
       run = alt;
       camera = { end: other, source: "flight", overridden: cameraEnd !== "auto" && cameraEnd !== other, confidence: detected.confidence };
     }
-  } else if (!run.result.ok && endInfo.source !== "clip") {
+  } else if (!fixed && !run.result.ok && endInfo.source !== "clip") {
     // Nothing found from an assumed end: the other end may be the real one.
     const other = endInfo.end === "batter" ? "bowler" : "batter";
     const alt = runEnd(other, tracks, camC, pitchLen, analysis, calib);
@@ -252,7 +380,7 @@ export function analyseClipTracks(res, {
   // Shot-only clips (delivery hidden) cannot use the heading check above, and a
   // shot coming at the camera looks like a delivery from the other end; where
   // the contact lands on the pitch settles it.
-  if (run.result.ok && contactAtWrongEnd(run.result.ball, pitchLen)) {
+  if (!fixed && run.result.ok && contactAtWrongEnd(run.result.ball, pitchLen)) {
     const other = camera.end === "batter" ? "bowler" : "batter";
     const alt = runEnd(other, tracks, camC, pitchLen, analysis, calib);
     if (alt.result.ok && alt.result.ball.contact && !contactAtWrongEnd(alt.result.ball, pitchLen) && !headingWrong(alt.result.ball)) {
@@ -261,10 +389,15 @@ export function analyseClipTracks(res, {
     }
   }
 
+  // Fixed camera but the ball says otherwise: keep the user's end, say so.
+  if (fixed && run.result.ok && (headingWrong(run.result.ball) || contactAtWrongEnd(run.result.ball, pitchLen))) {
+    camera = { ...camera, conflict: true };
+  }
+
   if (!run.result.ok) {
     return {
       ok: false,
-      reason: endInfo.source === "clip" ? run.result.reason
+      reason: endInfo.source === "clip" || fixed ? run.result.reason
         : `${run.result.reason} If the camera was behind the batter, set it under Camera & ground settings.`,
     };
   }
@@ -292,10 +425,19 @@ export function analyseClipTracks(res, {
       if (move) ball.batterMove = move;
     } catch { /* footwork is extra: never lose the ball over it */ }
   }
+  // Batting: refuse a "shot" that never left the batter, rather than guess a direction.
+  if (side === "batting" && shotNotFromBatter(ball, res.players?.batter)) {
+    return {
+      ok: false,
+      reason: "The ball was not seen coming off the bat: what was tracked started away from the batter, so it was not the shot. "
+        + "Film with the batter and the first few metres of the shot clearly in frame (calibrate with the stumps for best results), "
+        + "or enter where the ball went by hand.",
+    };
+  }
   if (res.players?.batter && sideNetRebound(ball, calib?.hitT, res.players.batter)) mirrorShot(ball);
   // Delivery hidden from the shot by a gap: join it through the batter's swing.
   if (pl?.detector === "yolo" || pl?.detector === "hog") {
     try { graftDelivery(ball, run.worlds, calib?.hitT, { ...analysis, pitchLen }); } catch { /* delivery is extra */ }
   }
-  return { ok: true, ball, worlds: run.worlds };
+  return { ok: true, ball, worlds: run.worlds, cam: run.cam };
 }

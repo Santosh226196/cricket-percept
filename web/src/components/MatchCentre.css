@@ -57,6 +57,7 @@
 .mc-map-head h2{font-size:1rem;letter-spacing:.06em;text-transform:uppercase;color:var(--dim,#8fa3b5);margin:0}
 .mc-seg{display:flex;gap:6px}
 .mc-seg button.on{background:#7bd389;border-color:#7bd389;color:#0b1a10;font-weight:700}
+.mc-seg button.mc-primary-mode{font-weight:700;min-width:96px}
 .mc-heat{display:block;width:100%;max-width:420px;margin:0 auto;background:#0b1a24;border:1px solid var(--line,#26384a);border-radius:10px}
 .mc-heat-label{fill:#8fa3b5;font-size:10px;font-weight:700;letter-spacing:1px}
 /* broadcast-style commentary strip */
@@ -170,6 +171,9 @@
   border:1px solid var(--line,#26384a);border-radius:8px;background:var(--ink,#0b1a24);color:inherit;font-size:.84rem;cursor:pointer;text-align:center}
 .mcx-tip{margin:0;color:var(--dim,#8fa3b5);font-size:.78rem;line-height:1.4}
 .mcx-tip b{color:var(--chalk,#eaf2f7)}
+.mcx-shoot-guide{margin-top:10px;padding:10px 12px;border:1px solid #26384a;border-radius:10px;background:#12202b}
+.mcx-shoot-guide b{display:block;color:#eaf2f7;font-size:.82rem;margin-bottom:4px}
+.mcx-shoot-guide ul{margin:0;padding-left:18px;color:#b9cad7;font-size:.76rem;line-height:1.45;display:grid;gap:2px}
 .mcx .mcx-link{background:none;border:0;color:#5da9e9;text-decoration:underline;padding:0;min-height:32px;justify-self:start;font-size:.86rem}
 .mcx-clip{display:grid;gap:10px}
 .mcx-clip .mc-video{max-height:42vh;border-radius:10px}
@@ -253,3 +257,9 @@
 .mc-tracking>h2{margin:0 0 10px;font-size:.95rem;letter-spacing:.06em;text-transform:uppercase;color:#dceaf4}
 @media(min-width:1100px){.mc-tracking .bt{grid-template-columns:1fr 1fr;align-items:start}.mc-tracking .bt-head{grid-column:1/-1}}
 @media(max-width:360px){.mcx-tabs button{font-size:.7rem}}
+
+/* tap-to-set shot direction */
+.mc-dirfix{display:grid;gap:8px;margin:8px 0}
+.mc-dirfix>button{justify-self:start;background:var(--ink,#0b1a24);border:1px solid #7bd389;color:inherit;border-radius:8px;padding:8px 12px;font:inherit;font-size:.88rem;font-weight:700;cursor:pointer}
+.mc-dirfix>button.on{background:#1d5a3a}
+.mc-cam-result{margin-top:10px}

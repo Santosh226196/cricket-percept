@@ -1,0 +1,31 @@
+/* PlayerTracker — the tracking panel under a clip. */
+.pt-wrap { margin-top: 10px; display: grid; gap: 8px; }
+.pt-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.pt-go {
+  background: #1b3a2a; color: #d9ffe6; border: 1px solid #2ee66b; border-radius: 8px;
+  padding: 7px 12px; font-weight: 600; cursor: pointer;
+}
+.pt-go:disabled { opacity: 0.6; cursor: default; }
+.pt-hint { color: #9fb3c8; font-size: 13px; }
+.pt-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.pt-chips button {
+  background: #14212d; color: #cfe0ef; border: 1px solid #2b3d4f; border-radius: 999px;
+  padding: 4px 10px; font-size: 12px; cursor: pointer;
+}
+.pt-chips button.on { background: #7CFC3A; color: #08140a; border-color: #7CFC3A; font-weight: 700; }
+.pt-stage { position: relative; }
+.pt-video { display: block; width: 100%; max-height: 52vh; background: #000; border-radius: 10px; object-fit: contain; }
+.pt-canvas {
+  position: absolute; inset: 0; width: 100%; height: 100%;
+  pointer-events: none; border-radius: 10px;
+}
+.pt-stage:has(.pt-canvas) { cursor: pointer; }
+.pt-progress { height: 6px; background: #14212d; border-radius: 4px; overflow: hidden; }
+.pt-progress i { display: block; height: 100%; background: #7CFC3A; transition: width 0.2s; }
+.pt-warn { color: #ffb4a8; margin: 0; font-size: 13px; }
+.pt-note { color: #9fb3c8; margin: 0; font-size: 13px; }
+.pt-stats {
+  display: flex; flex-wrap: wrap; gap: 14px; font-size: 13px; color: #cfe0ef;
+  background: #0f1c28; border: 1px solid #22344a; border-radius: 10px; padding: 8px 10px;
+}
+.pt-stats b { color: #7CFC3A; margin-right: 6px; }

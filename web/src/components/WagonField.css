@@ -34,6 +34,8 @@
 .wf-player-label{fill:#f8fbff;font-size:8px;font-weight:800;paint-order:stroke;stroke:#0b1a10;
   stroke-width:3px;stroke-linejoin:round}
 .wf-foot{fill:#cfe0eb;font-size:10px;letter-spacing:.04em}
+.wf-dir-label{fill:#fffdef;font-size:9px;font-weight:800;paint-order:stroke;stroke:#0b1a10;stroke-width:3px;stroke-linejoin:round;pointer-events:none}
+.wf-shot.hi line{filter:drop-shadow(0 0 2px rgba(255,255,255,.25))}
 
 .wf-shot line{stroke-dasharray:1;stroke-dashoffset:1;animation:wf-draw .62s cubic-bezier(.4,0,.2,1) forwards}
 .wf-shot circle{opacity:0;animation:wf-pop .3s ease forwards;animation-delay:inherit}
