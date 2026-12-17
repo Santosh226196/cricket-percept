@@ -1,0 +1,93 @@
+# ---------------------------------------------------------------------------
+# CricketVision AI — Python dependencies
+#
+# PyTorch is installed separately from the CUDA 12.1 index (see README /
+# scripts/setup_env.ps1) so that GPU wheels are used on the RTX 3080 Ti:
+#     pip install torch==2.5.1 torchvision==0.20.1 \
+#         --index-url https://download.pytorch.org/whl/cu121
+#
+# --- Why every version below is exact ---------------------------------------
+#
+# These were `>=` floors until the Docker image was rebuilt and came back with
+# Ultralytics 8.4.145 against the 8.4.140 every measured number in
+# docs/experiments.md was produced with. A floor says "at least this", so the
+# image was never guaranteed to contain the libraries the results were measured
+# against, and a rebuild months from now would silently differ again.
+#
+# The versions here are the ones installed on the machine that produced the
+# numbers in docs/experiments.md and docs/STATUS.md. `scripts/check_pins.py`
+# reports any drift between them and what is actually imported.
+#
+# **This pins the direct dependencies, not the full transitive tree.** A real
+# lock file has to be resolved on the platform it will be installed on, and
+# this project is developed on Windows and containerised on Linux — a
+# `pip freeze` from the dev venv would carry Windows-only wheels into the
+# image. Pinning the directs fixes the failure that was actually observed;
+# closing the remaining gap means generating a lock inside the Docker build,
+# which is recorded as a follow-up in docs/STATUS.md.
+#
+# To move a pin: change it here, re-run the affected measurements, and say so
+# in docs/experiments.md. That is the point of the pin — not that these
+# versions are special, but that changing one is a deliberate act with a
+# re-measurement attached.
+# ---------------------------------------------------------------------------
+
+# --- Core deep learning / CV -----------------------------------------------
+ultralytics==8.4.140
+opencv-python==5.0.0.93
+opencv-contrib-python==5.0.0.93
+mediapipe==1.0.1
+lap==0.5.13                 # required by ByteTrack / BoT-SORT association
+filterpy==1.4.5             # Kalman filtering for ball trajectory smoothing
+
+# --- Scientific stack -------------------------------------------------------
+numpy==2.1.3
+pandas==3.0.5
+scipy==1.18.1
+scikit-learn==1.9.0
+xgboost==3.4.1
+statsmodels==0.15.0
+
+# --- Visualisation ----------------------------------------------------------
+matplotlib==3.11.1
+seaborn==0.13.2
+plotly==7.0.0
+
+# --- Backend ----------------------------------------------------------------
+fastapi==0.141.1
+uvicorn[standard]==0.52.4
+python-multipart==0.0.32
+pydantic==2.13.5
+pydantic-settings==2.15.0
+sqlalchemy==2.0.52
+alembic==1.19.2
+psycopg[binary]==3.3.5
+redis==8.1.0
+celery==5.6.3
+aiofiles==25.1.0
+websockets==17.1
+
+# --- Datasets / experiment tracking ----------------------------------------
+huggingface-hub==1.30.0
+roboflow==1.4.2
+pyyaml==6.0.3
+tqdm==4.70.0
+mlflow==3.16.0
+tensorboard==2.21.0
+rich==15.0.0
+typer==0.25.1
+
+# --- Dev / test -------------------------------------------------------------
+pytest==9.1.1
+pytest-cov==7.1.0
+pytest-asyncio==1.4.0
+httpx==0.28.1
+ruff==0.16.6
+black==26.5.1
+jupyterlab==4.6.3
+ipykernel==7.3.0
+
+# Drives the dashboard in a real headless Chromium for
+# `scripts/screenshot_dashboard.py`, which checks the layout jsdom cannot see.
+# Needs its browser downloaded once:  python -m playwright install chromium
+playwright==1.62.0

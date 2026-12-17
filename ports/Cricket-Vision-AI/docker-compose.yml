@@ -1,0 +1,141 @@
+# ---------------------------------------------------------------------------
+# CricketVision AI — full stack (spec section 47, Phase 13)
+#
+#   docker compose up --build              API + Postgres + frontend
+#   docker compose --profile celery up     ... plus Redis and a separate GPU worker
+#
+# GPU access needs the NVIDIA Container Toolkit on the host. Without it, remove
+# the `deploy.resources` block from `api` (and `worker`) and the stack still
+# runs on CPU — slowly, but every stage works.
+# ---------------------------------------------------------------------------
+
+x-backend-env: &backend-env
+  CV_DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-cricket}:${POSTGRES_PASSWORD:-cricket}@db:5432/${POSTGRES_DB:-cricketvision}
+  CV_UPLOAD_DIR: /app/data/uploads
+  CV_OUTPUT_DIR: /app/outputs
+  CV_MODEL_DIR: /app/models
+  CV_DETECTOR_WEIGHTS: ${CV_DETECTOR_WEIGHTS:-models/detector/best.pt}
+  CV_SHOT_WEIGHTS: ${CV_SHOT_WEIGHTS:-models/shots/best.pt}
+  CV_DEVICE: ${CV_DEVICE:-cuda:0}
+  CV_CORS_ORIGINS: http://localhost:3000
+
+x-gpu: &gpu
+  deploy:
+    resources:
+      reservations:
+        devices:
+          - driver: nvidia
+            count: 1
+            capabilities: [gpu]
+
+services:
+  db:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-cricket}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-cricket}
+      POSTGRES_DB: ${POSTGRES_DB:-cricketvision}
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      # The API's first action is to create tables, so it must not start until
+      # Postgres is genuinely accepting connections.
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-cricket} -d ${POSTGRES_DB:-cricketvision}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    ports:
+      - "5432:5432"
+
+  api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    environment:
+      <<: *backend-env
+      # Unset by default, which makes the API run its own in-process worker
+      # thread — the right choice for a single GPU. To use the celery profile,
+      # set CV_CELERY_BROKER_URL=redis://redis:6379/0 in `.env` so the API
+      # dispatches to the separate worker instead of running jobs itself.
+      CV_CELERY_BROKER_URL: ${CV_CELERY_BROKER_URL:-}
+      CV_CELERY_RESULT_BACKEND: ${CV_CELERY_RESULT_BACKEND:-}
+    volumes:
+      # Uploads, results and weights live on the host so they survive a rebuild
+      # and are reachable from the training scripts.
+      - ./data:/app/data
+      - ./outputs:/app/outputs
+      - ./models:/app/models
+      - ./datasets:/app/datasets
+    ports:
+      - "8000:8000"
+    depends_on:
+      db:
+        condition: service_healthy
+    <<: *gpu
+
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+      # Both of these must be *build* arguments. Next evaluates `rewrites()`
+      # during `next build` and freezes the result into
+      # `.next/routes-manifest.json`, and it inlines `NEXT_PUBLIC_` variables
+      # into the client bundle — neither can be changed at container runtime.
+      args:
+        # Where the Next *server* forwards /api, resolved inside the compose
+        # network. The browser never sees this name.
+        API_PROXY_URL: http://api:8000
+        # Where the *browser* opens the job WebSocket. Next's rewrites proxy
+        # HTTP but not the upgrade, so this has to be an address the browser
+        # can resolve: the API's published host port, not the service name.
+        NEXT_PUBLIC_API_URL: ${CV_PUBLIC_API_URL:-http://localhost:8000}
+    restart: unless-stopped
+    ports:
+      - "3000:3000"
+    depends_on:
+      - api
+
+  # --- optional: distributed worker ----------------------------------------
+  redis:
+    image: redis:7-alpine
+    profiles: ["celery"]
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    ports:
+      - "6379:6379"
+
+  worker:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    profiles: ["celery"]
+    restart: unless-stopped
+    environment:
+      <<: *backend-env
+      CV_CELERY_BROKER_URL: redis://redis:6379/0
+      CV_CELERY_RESULT_BACKEND: redis://redis:6379/1
+    volumes:
+      - ./data:/app/data
+      - ./outputs:/app/outputs
+      - ./models:/app/models
+      - ./datasets:/app/datasets
+    # solo pool: one CUDA context per worker. The prefork default forks after
+    # CUDA initialisation, which does not survive the fork.
+    command: >
+      python -m celery -A api.worker.celery_app worker
+      --loglevel=info --pool=solo --concurrency=1
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    <<: *gpu
+
+volumes:
+  postgres-data:

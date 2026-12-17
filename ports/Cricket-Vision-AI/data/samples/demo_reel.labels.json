@@ -1,0 +1,132 @@
+{
+  "video": "demo_reel.mp4",
+  "fps": 25.0,
+  "width": 1280,
+  "height": 720,
+  "total_frames": 763,
+  "duration_s": 30.52,
+  "split": "test",
+  "note": "Ground-truth shot labels come from the source dataset, so they are only as good as its annotation. Frame ranges are exact.",
+  "segments": [
+    {
+      "order": 0,
+      "source": "flick_0018.avi",
+      "shot_type": "flick",
+      "start_frame": 0,
+      "end_frame": 57,
+      "start_time": 0.0,
+      "end_time": 2.28,
+      "n_frames": 58
+    },
+    {
+      "order": 1,
+      "source": "cover_0021.avi",
+      "shot_type": "cover",
+      "start_frame": 58,
+      "end_frame": 83,
+      "start_time": 2.32,
+      "end_time": 3.32,
+      "n_frames": 26
+    },
+    {
+      "order": 2,
+      "source": "cover_0004.avi",
+      "shot_type": "cover",
+      "start_frame": 84,
+      "end_frame": 142,
+      "start_time": 3.36,
+      "end_time": 5.68,
+      "n_frames": 59
+    },
+    {
+      "order": 3,
+      "source": "pull_0006.avi",
+      "shot_type": "pull",
+      "start_frame": 143,
+      "end_frame": 193,
+      "start_time": 5.72,
+      "end_time": 7.72,
+      "n_frames": 51
+    },
+    {
+      "order": 4,
+      "source": "square_cut_0002.avi",
+      "shot_type": "square_cut",
+      "start_frame": 194,
+      "end_frame": 243,
+      "start_time": 7.76,
+      "end_time": 9.72,
+      "n_frames": 50
+    },
+    {
+      "order": 5,
+      "source": "late_cut_0007.avi",
+      "shot_type": "late_cut",
+      "start_frame": 244,
+      "end_frame": 294,
+      "start_time": 9.76,
+      "end_time": 11.76,
+      "n_frames": 51
+    },
+    {
+      "order": 6,
+      "source": "sweep_0007.avi",
+      "shot_type": "sweep",
+      "start_frame": 295,
+      "end_frame": 373,
+      "start_time": 11.8,
+      "end_time": 14.92,
+      "n_frames": 79
+    },
+    {
+      "order": 7,
+      "source": "straight_0015.avi",
+      "shot_type": "straight",
+      "start_frame": 374,
+      "end_frame": 453,
+      "start_time": 14.96,
+      "end_time": 18.12,
+      "n_frames": 80
+    },
+    {
+      "order": 8,
+      "source": "hook_0022.avi",
+      "shot_type": "hook",
+      "start_frame": 454,
+      "end_frame": 503,
+      "start_time": 18.16,
+      "end_time": 20.12,
+      "n_frames": 50
+    },
+    {
+      "order": 9,
+      "source": "defense_0019.avi",
+      "shot_type": "defense",
+      "start_frame": 504,
+      "end_frame": 568,
+      "start_time": 20.16,
+      "end_time": 22.72,
+      "n_frames": 65
+    },
+    {
+      "order": 10,
+      "source": "lofted_0004.avi",
+      "shot_type": "lofted",
+      "start_frame": 569,
+      "end_frame": 689,
+      "start_time": 22.76,
+      "end_time": 27.56,
+      "n_frames": 121
+    },
+    {
+      "order": 11,
+      "source": "defense_0009.avi",
+      "shot_type": "defense",
+      "start_frame": 690,
+      "end_frame": 762,
+      "start_time": 27.6,
+      "end_time": 30.48,
+      "n_frames": 73
+    }
+  ]
+}

@@ -1,0 +1,40 @@
+# Build context hygiene: without this the context includes the dataset and the
+# virtualenv, which is several gigabytes and makes every build slow.
+
+.git
+.gitignore
+.venv
+venv
+env
+
+__pycache__
+**/__pycache__
+*.py[cod]
+.pytest_cache
+.ruff_cache
+.mypy_cache
+*.egg-info
+
+# Data and results are bind-mounted at runtime, never baked into the image.
+data/
+datasets/
+outputs/
+models/
+runs/
+notebooks/
+*.db
+*.db-shm
+*.db-wal
+
+frontend/node_modules
+frontend/.next
+frontend/out
+
+.env
+.env.*
+!.env.example
+
+tests/
+docs/
+*.md
+!README.md

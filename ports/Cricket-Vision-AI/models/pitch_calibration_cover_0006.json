@@ -1,0 +1,44 @@
+{
+  "matrix": [
+    [
+      0.01012774617778406,
+      0.00017993457676266123,
+      -6.213140935614684
+    ],
+    [
+      -1.3440278734428125e-17,
+      0.06663849316973695,
+      -15.351384433999785
+    ],
+    [
+      -6.096554541148805e-19,
+      0.00072051722093617,
+      1.0
+    ]
+  ],
+  "reprojection_error_px": 0.0,
+  "n_points": 4,
+  "method": "file",
+  "confidence": 1.0,
+  "landmarks": {
+    "bowler_crease_left": [
+      411.0,
+      646.0
+    ],
+    "bowler_crease_right": [
+      793.0,
+      646.0
+    ],
+    "striker_crease_left": [
+      455.0,
+      252.0
+    ],
+    "striker_crease_right": [
+      763.0,
+      252.0
+    ]
+  },
+  "notes": "Ground-plane homography. Positions of objects above the pitch surface (a ball in flight) are projected as if they lay on the ground and will read as further away than they are.",
+  "pitch_length_m": 20.12,
+  "pitch_width_m": 3.05
+}

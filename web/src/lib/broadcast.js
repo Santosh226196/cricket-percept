@@ -29,7 +29,8 @@ const CLIP_FIELDS = ["id", "n", "ms", "worlds", "camera", "clipKey", "sampleFps"
  */
 export function reanalyseBall(ball, { hand = ball?.hand || "right", side = ball?.side, pitchLen, ropeM } = {}) {
   if (!ball?.worlds?.length) return null;
-  const res = analyseTracks(ball.worlds, { side, hand, pitchLen, ropeM, id: ball.id, n: ball.n, ms: ball.ms });
+  const res = analyseTracks(ball.worlds, { side, hand, pitchLen, ropeM, id: ball.id, n: ball.n, ms: ball.ms,
+    trackIsDelivery: ball.players?.swingCentre === "after-track" });
   if (!res.ok) return null;
   // Everything measured from the clip itself (not from the hand) is carried over.
   const next = { ...res.ball };

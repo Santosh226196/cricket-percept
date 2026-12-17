@@ -326,31 +326,116 @@ def steady_sizes(track):
     return [p if p.get('source') == 'yolo' else {**p, 'd': float(np.interp(p['t'], ts, ds))} for p in track]
 
 
-def _sampled_model_frames(colors, times, detector, target_fps=None):
+HIRES_LONG_SIDE = int(os.getenv('BALL_HIRES_SIDE', '1600'))
+
+
+class HiResFrames:
+    """The ball model on frames re-read from the source at up to
+    HIRES_LONG_SIDE px, with results in working (640 px) coordinates.
+
+    The working frames are 640 px wide for speed and memory. On 4K phone video
+    that shrinks a ball at the batter's end (~15 px) to 2-3 px: the model then
+    missed it and motion locked onto a shadow (IMG_3235). Frames are decoded in
+    one in-order pass per call and not kept, so memory stays as before.
+    """
+
+    def __init__(self, path, clip, detector, long_side=HIRES_LONG_SIDE):
+        self.path, self.detector = path, detector
+        self.start = float(clip.get('requestedStart') or 0.0)
+        self.n = len(clip['colors'])
+        src_long = max(clip['width'], clip['height'])
+        self.long_side = min(src_long, long_side)
+        work_h, work_w = clip['colors'][0].shape[:2]
+        self.k = self.long_side / float(max(work_h, work_w))      # hi-res px per working px
+        self.size = (int(round(clip['width'] * self.long_side / src_long)),
+                     int(round(clip['height'] * self.long_side / src_long)))
+
+    @staticmethod
+    def worth_it(clip):
+        if not clip or not clip.get('colors'):
+            return False
+        work_h, work_w = clip['colors'][0].shape[:2]
+        # 4K portrait: working frames are 640x1138, the model sees 900x1600.
+        return min(HIRES_LONG_SIDE, max(clip['width'], clip['height'])) >= 1.3 * max(work_h, work_w)
+
+    def detect(self, indices):
+        """{index: candidates} for the given working-frame indices."""
+        want = set(int(i) for i in indices if 0 <= i < self.n)
+        out = {}
+        if not want:
+            return out
+        cap = cv2.VideoCapture(self.path)
+        if not cap.isOpened():
+            return out
+        try:
+            if self.start > 0:
+                cap.set(cv2.CAP_PROP_POS_MSEC, self.start * 1000.0)
+            j, last = 0, max(want)
+            # Same frame order as read_clip: frames before the start are skipped.
+            while j <= last:
+                if j not in want:
+                    # still need the timestamp check, so grab+retrieve only when kept
+                    if not cap.grab():
+                        break
+                    t = (cap.get(cv2.CAP_PROP_POS_MSEC) or 0) / 1000.0
+                    if self.start > 0 and t < self.start - 0.05:
+                        continue
+                    j += 1
+                    continue
+                ok, frame = cap.read()
+                if not ok:
+                    break
+                t = (cap.get(cv2.CAP_PROP_POS_MSEC) or 0) / 1000.0
+                if self.start > 0 and t < self.start - 0.05:
+                    continue
+                big = cv2.resize(frame, self.size, interpolation=cv2.INTER_AREA) if frame.shape[1] != self.size[0] else frame
+                cands = []
+                for c in self.detector.detect(big) or []:
+                    cands.append({**c, 'u': c['u'] / self.k, 'v': c['v'] / self.k,
+                                  'd': max(1.0, c.get('d', 2.0) / self.k),
+                                  'area': c.get('area', 4.0) / (self.k * self.k), 'hires': True})
+                out[j] = cands
+                j += 1
+        finally:
+            cap.release()
+        return out
+
+
+def _sampled_model_frames(colors, times, detector, target_fps=None, hires=None):
     """Run the ball model on every k-th frame so it fires about `target_fps`
     times a second of footage. Returns (frames, max_gap): one candidate list per
     source frame (empty where the model did not run, so indices and timestamps
-    stay the clip's own) and the frame gap a track must be allowed to bridge."""
+    stay the clip's own) and the frame gap a track must be allowed to bridge.
+    With `hires` (HiResFrames) the model sees source-resolution frames."""
     n = len(colors)
     target_fps = BALL_SAMPLE_FPS if target_fps is None else float(target_fps)
     span = (times[-1] - times[0]) if n > 1 else 0.0
     src_fps = (n - 1) / span if span > 0 else 30.0
     step = 1 if target_fps <= 0 else max(1, int(round(src_fps / target_fps)))
-    frames = [detector.detect(c) if i % step == 0 else [] for i, c in enumerate(colors)]
+    if hires is not None:
+        got = hires.detect(range(0, n, step))
+        frames = [got.get(i, []) for i in range(n)]
+    else:
+        frames = [detector.detect(c) if i % step == 0 else [] for i, c in enumerate(colors)]
     return frames, max(5, 2 * step)
 
 
-def _densify_model_frames(frames, colors, times, detector, track, pad=0.12):
+def _densify_model_frames(frames, colors, times, detector, track, pad=0.12, hires=None):
     """Fill in the frames the sampled pass skipped, but only across the time the
     found track was in the air (plus `pad` s), where extra points matter."""
     if not track:
         return frames, 0
     t0, t1 = track[0]['t'] - pad, track[-1]['t'] + pad
     out, ran = list(frames), 0
-    for i, t in enumerate(times):
-        if t0 <= t <= t1 and not out[i]:
-            out[i] = detector.detect(colors[i])
-            ran += 1
+    todo = [i for i, t in enumerate(times) if t0 <= t <= t1 and not out[i]]
+    if hires is not None:
+        got = hires.detect(todo)
+        for i in todo:
+            out[i] = got.get(i, [])
+        return out, len(todo)
+    for i in todo:
+        out[i] = detector.detect(colors[i])
+        ran += 1
     return out, ran
 
 
@@ -535,11 +620,12 @@ def analyse_clip(path, detector=None, assist=None, start_seconds=0.0, end_second
     custom_frames = None
     if detector is not None and getattr(detector, 'available', False):
         try:
-            custom_frames, model_gap = _sampled_model_frames(clip['colors'], times, detector)
+            hires = HiResFrames(path, clip, detector) if HiResFrames.worth_it(clip) else None
+            custom_frames, model_gap = _sampled_model_frames(clip['colors'], times, detector, hires=hires)
             scored = scored_tracks(custom_frames, times, w, min_points=3, segs=segs, frame_h=grays[0].shape[0], camera_end=camera_end, max_gap=model_gap)
             if scored:
                 # Every frame across the flight the sparse pass found.
-                custom_frames, _ = _densify_model_frames(custom_frames, clip['colors'], times, detector, scored[0][1])
+                custom_frames, _ = _densify_model_frames(custom_frames, clip['colors'], times, detector, scored[0][1], hires=hires)
                 scored = scored_tracks(custom_frames, times, w, min_points=3, segs=segs, frame_h=grays[0].shape[0], camera_end=camera_end, max_gap=model_gap)
         except Exception as exc:  # noqa: BLE001 - fall back, but say so
             log.exception('ball model pass failed')
@@ -784,7 +870,7 @@ def analyse_clip(path, detector=None, assist=None, start_seconds=0.0, end_second
         # Partial swing-only result: report swing/footwork evidence, but do not guess ball.
         swing_t = (players or {}).get('swingT') if isinstance(players, dict) else None
         if swing_t is not None:
-            reason = f'Ball not tracked; swing detected at {swing_t:.2f}s (swing-only, no ball speed/direction).'
+            reason = f'Ball not tracked; possible batter movement near {swing_t:.2f}s (no ball speed/direction).'
         else:
             reason = 'No ball track found in the selected section.'
         if base.get('batterUnreliable'):
@@ -916,8 +1002,20 @@ def analyse_clip(path, detector=None, assist=None, start_seconds=0.0, end_second
                 # Margins scale with the batter (the bat reaches about a body
                 # width out); fixed pixels were ~3x too tight on 4K source.
                 bw, bh = max(1.0, bx2 - bx1), max(1.0, by2 - by1)
-                near_box = (bx1 - max(90, 0.75 * bw) <= p0.get('u', 1e9) <= bx2 + max(140, 0.75 * bw) and
-                            by1 - max(120, 0.3 * bh) <= p0.get('v', 1e9) <= by2 + max(260, 0.4 * bh))
+                def _near(u, v):
+                    return (bx1 - max(90, 0.75 * bw) <= u <= bx2 + max(140, 0.75 * bw) and
+                            by1 - max(120, 0.3 * bh) <= v <= by2 + max(260, 0.4 * bh))
+                near_box = _near(p0.get('u', 1e9), p0.get('v', 1e9))
+                if not near_box and len(pts) >= 4:
+                    # The first sighting comes some frames after the hit: trace
+                    # the ball back along its first points to the swing (at
+                    # most 0.2 s). IMG_3205: first seen 0.1 s off the bat,
+                    # 27 px outside the margin, and the shot was refused.
+                    q = pts[3]
+                    dt = max(1e-3, q.get('t', 0) - p0.get('t', 0))
+                    back = min(0.2, max(0.0, p0.get('t', 0) - float(swing_t)))
+                    near_box = _near(p0['u'] - (q['u'] - p0['u']) / dt * back,
+                                     p0['v'] - (q['v'] - p0['v']) / dt * back)
                 if starts_after_swing and not near_box:
                     return 'Post-swing ball track does not start near batter box'
                 if starts_after_swing and len(pts) < 8:
@@ -935,7 +1033,7 @@ def analyse_clip(path, detector=None, assist=None, start_seconds=0.0, end_second
             reason = f'Range too long ({window_dur:.1f}s): select one delivery. Ball not tracked ({track_reason.lower()}).'
             reason += ' No single delivery selected.'
         elif swing_t is not None:
-            reason = f'Ball not tracked ({track_reason.lower()}); swing detected at {swing_t:.2f}s (swing-only, no ball speed/direction).'
+            reason = f'Ball not tracked ({track_reason.lower()}); possible batter movement near {swing_t:.2f}s (no ball speed/direction).'
         else:
             reason = f'Ball not tracked ({track_reason.lower()}).'
         if base.get('batterUnreliable'):

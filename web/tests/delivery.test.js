@@ -119,3 +119,19 @@ test("far, few-pixel delivery with flat noisy depth is not read as a shot", asyn
   const out = analyseDelivery(world, { side: "batting", hand: "left" });
   assert.ok(!out.ok || out.ball.contact !== true, `delivery logged as a shot: ${out.ball?.shot}`);
 });
+
+test("engine says the swing came after the track: no shot and no contact are invented", () => {
+  // IMG_3235, camera behind the bowler: a ball arcing gently away along the line
+  // of sight. Without the hint the whole track used to become a "cut shot"
+  // starting at contact; the engine had timed the swing after the track ended.
+  const world = at(44, (t) => ({ x: -0.6 - 0.8 * t, y: 1.6 + 2.2 * t - 0.5 * G * t * t, z: 6 + 1.2 * t }), 1 / 60);
+  const unhinted = analyseDelivery(world, { side: "batting", hand: "right" });
+  assert.equal(unhinted.ok && unhinted.ball.contact, true, "fixture reproduces the old false shot");
+  const hinted = analyseDelivery(world, { side: "batting", hand: "right", trackIsDelivery: true });
+  if (hinted.ok) {
+    assert.notEqual(hinted.ball.contact, true);
+    assert.ok(!hinted.ball.shotResult, "no shot from a delivery-only track");
+  }
+  const tracks = analyseTracks([world], { side: "batting", hand: "right", trackIsDelivery: true });
+  if (tracks.ok) assert.notEqual(tracks.ball.contact, true);
+});

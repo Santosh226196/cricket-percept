@@ -1,0 +1,197 @@
+# ---------------------------------------------------------------------------
+# End-to-end video inference pipeline (spec §17-§21, §25, §32).
+# Every stage can be switched off independently, which keeps the MVP path
+# (detection -> tracking -> ball -> analytics) cheap and lets the advanced
+# stages be enabled once they are validated.
+# ---------------------------------------------------------------------------
+
+device: cuda:0
+half: true                    # FP16 inference; ~1.6x throughput on Ampere
+
+detection:
+  weights: models/detector/best.pt
+  fallback_weights: yolo11m.pt     # pretrained COCO, remapped via detection.yaml
+  imgsz: 960
+  conf: 0.25
+  iou: 0.5
+  max_det: 60
+  # Per-class confidence overrides. The ball is small, blurred and rare, so it
+  # needs a lower bar than the players; a high bar there just loses the ball.
+  class_conf:
+    ball: 0.12
+    wicket: 0.30
+    batsman: 0.35
+    bowler: 0.35
+    fielder: 0.35
+    wicket_keeper: 0.35
+    umpire: 0.35
+
+# ---------------------------------------------------------------------------
+# Shot-boundary detection (spec §17: real footage is edited).
+#
+# A track ID carried across a cut attaches one identity to two different people.
+# The most visible symptom is distance covered, which gains most of a frame
+# width per boundary; role assignment and ball trajectories are corrupted the
+# same way, less visibly.
+# ---------------------------------------------------------------------------
+scene_cuts:
+  enabled: true
+  # Correlation between consecutive frames' hue/saturation histograms. Below
+  # this is a cut. Cricket footage is overwhelmingly green, so even different
+  # angles at the same ground correlate highly; the bar is deliberately low so
+  # that a camera pan across one scene is never mistaken for a cut.
+  threshold: 0.6
+  # A cut cannot immediately follow another. Without this a dissolve registers
+  # as several cuts in a row, resetting the tracker at each.
+  min_gap_frames: 8
+
+tracking:
+  enabled: true
+  tracker: bytetrack          # bytetrack | botsort  (spec §18)
+  # ByteTrack's association thresholds. These are written into a generated
+  # tracker YAML at run time (`resolve_tracker_yaml`) and handed to
+  # Ultralytics; the stock file is used as the base and only these keys are
+  # overridden. Delete a key to inherit whatever the installed Ultralytics
+  # ships for it.
+  #
+  # They are set here rather than inherited because the stock values are not
+  # stable: Ultralytics 8.4 ships ByteTrack with track_high_thresh 0.25 and
+  # new_track_thresh 0.25, where earlier versions shipped 0.5 and 0.6. A
+  # library upgrade therefore silently changed what "the default tracker"
+  # meant. Pinning them here is what makes a tracking number reproducible.
+  track_high_thresh: 0.5      # first association stage; below this is stage two
+  track_low_thresh: 0.1
+  # A new identity needs a confident detection. The detector is run at the
+  # ball's threshold (0.12) so that a 6 px ball is not filtered out before the
+  # tracker sees it, which also puts every low-confidence player blob in front
+  # of ByteTrack. At the stock 0.25 those blobs each start a track.
+  new_track_thresh: 0.6
+  # Frames a lost track survives. The stock 30 assumes an object is occluded
+  # for at most a second; a cricket ball goes behind the batsman, the bowler's
+  # arm and the stumps for longer than that, and a batsman is routinely hidden
+  # by the bowler through the delivery stride.
+  track_buffer: 45            # ~1.5 s @ 30 fps
+  match_thresh: 0.85
+  min_track_length: 8         # discard flicker tracks shorter than this
+  # Role assignment: geometric, run once tracks are stable (spec §18 output).
+  roles:
+    enabled: true
+    warmup_frames: 45
+    # A track is only promoted to a named role if it holds that role for at
+    # least this fraction of the frames it appears in.
+    stability: 0.6
+
+ball:
+  enabled: true
+  # Ball tracking is deliberately separate from the player tracker (spec §20).
+  #
+  # ...and so is ball *detection*, for the same reason. Ultralytics' track()
+  # returns only the boxes ByteTrack associated into a track, and association
+  # is by overlap between consecutive frames — which a 6 px ball crossing
+  # 100 px per frame never has. On cover_0006 that turned 78 ball detections
+  # into 25 before the ball tracker saw any of them. This runs a second,
+  # untracked pass restricted to the ball class, at the ball's own threshold.
+  # Costs one extra forward pass per frame; set false to skip it.
+  detection_pass: true
+  max_gap_frames: 8           # interpolate across gaps up to this length
+  max_jump_px: 220            # reject a candidate this far from the prediction
+  min_track_length: 5
+  kalman:
+    enabled: true
+    process_noise: 12.0
+    measurement_noise: 6.0
+    # Constant-acceleration model: gravity dominates the vertical component
+    # once the ball is airborne.
+    model: constant_acceleration
+  smoothing_window: 5
+  bounce:
+    enabled: true
+    # A bounce is a local maximum in image-y with a vertical velocity sign flip.
+    min_velocity_flip: 2.0
+    min_prominence_px: 6.0
+  speed:
+    enabled: true
+    # NOT APPLIED, deliberately. Whether a km/h figure is published is decided
+    # by the run, not by a switch: it needs a calibration *and* a ground-plane
+    # projection that survives the plausibility guard. Making it configurable
+    # would let someone turn on km/h for an uncalibrated camera, which is the
+    # exact failure this project exists to avoid (spec §23).
+    #   report_kmh: false
+    calibration: null         # path to a homography JSON from calibrate_pitch
+
+pose:
+  enabled: true
+  backend: yolo               # yolo | mediapipe   (spec §25)
+  weights: yolo11n-pose.pt
+  conf: 0.4
+  # Only run pose on these roles — it is the most expensive per-crop stage.
+  roles: [batsman, bowler]
+  max_persons: 3
+
+shots:
+  enabled: true
+  weights: models/shots/best.pt
+  clip_len: 16                # frames fed to the video model
+  frame_stride: 2
+  imgsz: 224
+  conf: 0.35
+  # A shot window is proposed around each detected bat-contact event; if event
+  # detection is off, windows are taken on a fixed stride instead.
+  window_source: events       # events | stride
+  stride_frames: 30
+
+events:
+  enabled: true
+  # Thresholds are in normalised image units unless suffixed _px / _frames.
+  release_speed_thresh: 0.010     # ball speed marking delivery start
+  # Contact proximity is measured to the batsman's bounding box, not to its
+  # centre: a track's position is the middle of the player, and the bat is most
+  # of a body-height away from it. It is also expressed as a fraction of the
+  # batsman's own box height rather than in pixels, because "near the batsman"
+  # is a different number of pixels at each end of the pitch. A bat is roughly
+  # a third of a person's height.
+  contact_reach_frac: 0.35        # of the batsman's box height, outside the box
+  contact_distance_px: 90         # fallback radius when a track carries no box size
+  # A bounce reverses the ball's direction and, when it pitches near the
+  # batsman's feet, does so inside their box — passing both contact tests. A
+  # frame the ball tracker already called a bounce is not also a contact.
+  contact_bounce_guard_frames: 2  # +/- frames around a bounce that cannot be contact
+  contact_direction_flip: 2.2     # velocity direction change (radians*10) at contact
+  min_event_gap_frames: 12
+  boundary_speed_thresh: 0.030
+
+analytics:
+  # NOT APPLIED. The pipeline takes fps from the decoded video and falls back
+  # to 30.0 in code; this key was read by nothing.
+  #   fps_fallback: 30.0
+  # NOT APPLIED, deliberately. Every physical quantity is wrapped in an
+  # `Estimate` that carries its unit and a `calibrated` flag, unconditionally.
+  # A switch to turn that off would make the honesty guarantee optional, which
+  # is the one thing it must not be (spec §39, §57).
+  #   label_estimates: true
+  movement:
+    smoothing_window: 9
+    min_speed_px: 1.0
+
+output:
+  write_video: true
+  # H.264. OpenCV's default `mp4v` is MPEG-4 Part 2, which no current browser
+  # decodes — the dashboard's player rendered a blank box for the life of this
+  # project because of it. The pipeline treats this as a *preference*: it probes
+  # the codec, falls back through H264 to mp4v if no H.264 encoder is present,
+  # and records what it actually wrote under `stages.render.codec`.
+  video_codec: avc1
+  draw:
+    boxes: true
+    labels: true
+    track_ids: true
+    ball_trail: true
+    trail_length: 45
+    pose: true
+    events: true
+    hud: true
+  write_json: true
+  write_csv: true
+  # NOT APPLIED. No code writes individual frames; the annotated video and the
+  # notebook's sampled predictions cover what this was for.
+  #   save_frames: false

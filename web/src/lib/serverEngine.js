@@ -22,6 +22,65 @@ export async function serverEngineInfo({ signal } = {}) {
   return info;
 }
 
+/** Ask the local Python service to classify the batting shot (optional). */
+export async function predictShotOnServer(blob, { signal, timeoutMs = 120000, startSeconds = 0, endSeconds = null } = {}) {
+  if (!blob) return { ok: false, reason: "no video file to upload" };
+  const ctl = new AbortController();
+  const timer = setTimeout(() => ctl.abort(), timeoutMs);
+  signal?.addEventListener("abort", () => ctl.abort(), { once: true });
+  try {
+    const start = Number.isFinite(startSeconds) ? Math.max(0, startSeconds) : 0;
+    const end = Number.isFinite(endSeconds) ? Math.max(start + 0.1, endSeconds) : null;
+    const params = new URLSearchParams();
+    if (start > 0) params.set("start_seconds", String(start));
+    if (end != null) params.set("end_seconds", String(end));
+    const qs = params.toString();
+    const r = await fetch(qs ? `/predict-shot?${qs}` : "/predict-shot", {
+      method: "POST",
+      headers: { "Content-Type": blob.type || "application/octet-stream" },
+      body: blob,
+      signal: ctl.signal,
+    });
+    const res = await r.json().catch(() => null);
+    if (!res) return { ok: false, reason: r.ok ? "Shot model did not return JSON" : `Shot model unavailable (HTTP ${r.status})` };
+    return res;
+  } catch (e) {
+    if (signal?.aborted) throw new DOMException("cancelled", "AbortError");
+    return { ok: false, reason: ctl.signal.aborted ? `shot model took longer than ${Math.round(timeoutMs / 1000)} s` : "shot model not reachable" };
+  } finally { clearTimeout(timer); }
+}
+
+
+/** Ask the local Python service for player boxes, ball candidates and pose bones. */
+export async function detectPoseOnServer(blob, { signal, timeoutMs = 300000, startSeconds = 0, endSeconds = null, maxFrames = 120 } = {}) {
+  if (!blob) return { ok: false, reason: "no video file to upload" };
+  const ctl = new AbortController();
+  const timer = setTimeout(() => ctl.abort(), timeoutMs);
+  signal?.addEventListener("abort", () => ctl.abort(), { once: true });
+  try {
+    const start = Number.isFinite(startSeconds) ? Math.max(0, startSeconds) : 0;
+    const end = Number.isFinite(endSeconds) ? Math.max(start + 0.1, endSeconds) : null;
+    const params = new URLSearchParams();
+    if (start > 0) params.set("start_seconds", String(start));
+    if (end != null) params.set("end_seconds", String(end));
+    if (Number.isFinite(maxFrames)) params.set("max_frames", String(Math.max(1, Math.min(240, Math.round(maxFrames)))));
+    const qs = params.toString();
+    const r = await fetch(qs ? `/detect-pose?${qs}` : "/detect-pose", {
+      method: "POST",
+      headers: { "Content-Type": blob.type || "application/octet-stream" },
+      body: blob,
+      signal: ctl.signal,
+    });
+    const res = await r.json().catch(() => null);
+    if (!res) return { ok: false, reason: r.ok ? "Vision model did not return JSON" : `Vision model unavailable (HTTP ${r.status})` };
+    return res;
+  } catch (e) {
+    if (signal?.aborted) throw new DOMException("cancelled", "AbortError");
+    return { ok: false, reason: ctl.signal.aborted ? `vision model took longer than ${Math.round(timeoutMs / 1000)} s` : "vision model not reachable" };
+  } finally { clearTimeout(timer); }
+}
+
+
 /**
  * Upload the clip and get the ball's pixel track.
  * @returns {Promise<{pts, alternatives, detector, sampleFps, width, height, players, warnings} | {error:string}>}

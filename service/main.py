@@ -20,6 +20,8 @@ from live_analysis import analyse_live_frames
 from remote import RemoteHub, normalize_code, normalize_role
 from source import make_source
 from yolo import make_assist, make_detector
+from shot_model import info as shot_model_info, predict_video as predict_shot_video
+from vision import analyze_video as analyze_vision_video, info as vision_model_info
 
 SOURCE = os.getenv('SOURCE', 'sample.mp4')
 AUTO_GAP = float(os.getenv('AUTO_GAP', '8'))
@@ -130,6 +132,8 @@ def health():
         'sourceError': getattr(source, 'error', '') or None,
         'localIp': lan_ip(),
         'clipEngine': True,
+        'shotModel': shot_model_info(),
+        'visionModel': vision_model_info(),
     }
 
 
@@ -211,6 +215,69 @@ async def analyse_clip_endpoint(request: Request, start_seconds: float = 0.0, en
             CLIP_CACHE.move_to_end(key)
             while len(CLIP_CACHE) > CLIP_CACHE_MAX:
                 CLIP_CACHE.popitem(last=False)
+    return result
+
+
+@app.post('/predict-shot')
+async def predict_shot_endpoint(request: Request, start_seconds: float = 0.0, end_seconds: float = None):
+    """Classify batting shot from uploaded video clip/window. Optional ML feature."""
+    if not math.isfinite(start_seconds) or start_seconds < 0 or start_seconds > 3600:
+        return JSONResponse({'ok': False, 'reason': 'Invalid analysis section start time.'}, status_code=400)
+    if end_seconds is not None and (not math.isfinite(end_seconds) or end_seconds < 0 or end_seconds > 3600):
+        return JSONResponse({'ok': False, 'reason': 'Invalid analysis section end time.'}, status_code=400)
+    body = await request.body()
+    if not body:
+        return JSONResponse({'ok': False, 'reason': 'Empty upload.'}, status_code=400)
+    if len(body) > MAX_CLIP_BYTES:
+        return JSONResponse({'ok': False, 'reason': 'Clip is larger than 250 MB.'}, status_code=413)
+    ctype = (request.headers.get('content-type') or '').split(';')[0].strip().lower()
+    if ctype and not (ctype.startswith('video/') or ctype == 'application/octet-stream'):
+        return JSONResponse({'ok': False, 'reason': 'Not a video upload.'}, status_code=415)
+    tmp = tempfile.NamedTemporaryFile(suffix=CLIP_EXT.get(ctype, '.mp4'), delete=False)
+    try:
+        tmp.write(body)
+        tmp.close()
+        result = await asyncio.to_thread(predict_shot_video, tmp.name, start_seconds, end_seconds)
+    except Exception as exc:  # noqa: BLE001
+        return JSONResponse({'ok': False, 'reason': f'Shot model error: {exc}'}, status_code=500)
+    finally:
+        try:
+            os.unlink(tmp.name)
+        except OSError:
+            pass
+    return result
+
+
+@app.post('/detect-pose')
+async def detect_pose_endpoint(request: Request, start_seconds: float = 0.0, end_seconds: float = None, max_frames: int = 120):
+    """Player boxes, ball candidates and pose bones for the selected window."""
+    if not math.isfinite(start_seconds) or start_seconds < 0 or start_seconds > 3600:
+        return JSONResponse({'ok': False, 'reason': 'Invalid analysis section start time.'}, status_code=400)
+    if end_seconds is not None and (not math.isfinite(end_seconds) or end_seconds < 0 or end_seconds > 3600):
+        return JSONResponse({'ok': False, 'reason': 'Invalid analysis section end time.'}, status_code=400)
+    max_frames = max(1, min(int(max_frames), 240))
+    body = await request.body()
+    if not body:
+        return JSONResponse({'ok': False, 'reason': 'Empty upload.'}, status_code=400)
+    if len(body) > MAX_CLIP_BYTES:
+        return JSONResponse({'ok': False, 'reason': 'Clip is larger than 250 MB.'}, status_code=413)
+    ctype = (request.headers.get('content-type') or '').split(';')[0].strip().lower()
+    if ctype and not (ctype.startswith('video/') or ctype == 'application/octet-stream'):
+        return JSONResponse({'ok': False, 'reason': 'Not a video upload.'}, status_code=415)
+    tmp = tempfile.NamedTemporaryFile(suffix=CLIP_EXT.get(ctype, '.mp4'), delete=False)
+    try:
+        tmp.write(body)
+        tmp.close()
+        result = await asyncio.to_thread(
+            analyze_vision_video, tmp.name, start_seconds, end_seconds, max_frames, detector,
+        )
+    except Exception as exc:  # noqa: BLE001
+        return JSONResponse({'ok': False, 'reason': f'Vision engine error: {exc}'}, status_code=500)
+    finally:
+        try:
+            os.unlink(tmp.name)
+        except OSError:
+            pass
     return result
 
 

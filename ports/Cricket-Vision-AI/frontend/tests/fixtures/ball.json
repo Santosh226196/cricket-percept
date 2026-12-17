@@ -1,0 +1,1069 @@
+[
+ {
+  "trajectory_id": 1,
+  "start_frame": 21,
+  "end_frame": 37,
+  "n_points": 17,
+  "observed_points": 11,
+  "detection_rate": 0.6470588235294118,
+  "bounce_frames": [
+   28
+  ],
+  "points": [
+   {
+    "frame": 21,
+    "timestamp": 0.84,
+    "x": 442.48,
+    "y": 328.36,
+    "confidence": 0.2006,
+    "interpolated": false,
+    "radius": 7.83
+   },
+   {
+    "frame": 22,
+    "timestamp": 0.88,
+    "x": 525.43,
+    "y": 347.18,
+    "confidence": 0.0802,
+    "interpolated": true,
+    "radius": 6.92
+   },
+   {
+    "frame": 23,
+    "timestamp": 0.92,
+    "x": 585.52,
+    "y": 366.09,
+    "confidence": 0.0802,
+    "interpolated": true,
+    "radius": 6.92
+   },
+   {
+    "frame": 24,
+    "timestamp": 0.96,
+    "x": 629.62,
+    "y": 385.05,
+    "confidence": 0.3225,
+    "interpolated": false,
+    "radius": 6.0
+   },
+   {
+    "frame": 25,
+    "timestamp": 1.0,
+    "x": 632.91,
+    "y": 401.9,
+    "confidence": 0.0633,
+    "interpolated": true,
+    "radius": 7.0
+   },
+   {
+    "frame": 26,
+    "timestamp": 1.04,
+    "x": 616.95,
+    "y": 430.22,
+    "confidence": 0.1582,
+    "interpolated": false,
+    "radius": 8.0
+   },
+   {
+    "frame": 27,
+    "timestamp": 1.08,
+    "x": 610.06,
+    "y": 463.11,
+    "confidence": 0.3774,
+    "interpolated": false,
+    "radius": 7.33
+   },
+   {
+    "frame": 28,
+    "timestamp": 1.12,
+    "x": 637.47,
+    "y": 485.43,
+    "confidence": 0.7461,
+    "interpolated": false,
+    "radius": 8.0
+   },
+   {
+    "frame": 29,
+    "timestamp": 1.16,
+    "x": 702.06,
+    "y": 494.0,
+    "confidence": 0.1409,
+    "interpolated": true,
+    "radius": 6.0
+   },
+   {
+    "frame": 30,
+    "timestamp": 1.2,
+    "x": 796.15,
+    "y": 472.97,
+    "confidence": 0.3523,
+    "interpolated": false,
+    "radius": 4.0
+   },
+   {
+    "frame": 31,
+    "timestamp": 1.24,
+    "x": 883.48,
+    "y": 416.51,
+    "confidence": 0.0975,
+    "interpolated": true,
+    "radius": 3.33
+   },
+   {
+    "frame": 32,
+    "timestamp": 1.28,
+    "x": 977.82,
+    "y": 327.7,
+    "confidence": 0.0975,
+    "interpolated": true,
+    "radius": 3.33
+   },
+   {
+    "frame": 33,
+    "timestamp": 1.32,
+    "x": 1045.83,
+    "y": 270.73,
+    "confidence": 0.2437,
+    "interpolated": false,
+    "radius": 2.67
+   },
+   {
+    "frame": 34,
+    "timestamp": 1.36,
+    "x": 1073.68,
+    "y": 248.6,
+    "confidence": 0.1541,
+    "interpolated": false,
+    "radius": 4.0
+   },
+   {
+    "frame": 35,
+    "timestamp": 1.4,
+    "x": 1071.12,
+    "y": 252.27,
+    "confidence": 0.2878,
+    "interpolated": false,
+    "radius": 3.5
+   },
+   {
+    "frame": 36,
+    "timestamp": 1.44,
+    "x": 1072.76,
+    "y": 251.39,
+    "confidence": 0.3757,
+    "interpolated": false,
+    "radius": 3.5
+   },
+   {
+    "frame": 37,
+    "timestamp": 1.48,
+    "x": 1071.54,
+    "y": 251.93,
+    "confidence": 0.1321,
+    "interpolated": false,
+    "radius": 4.0
+   }
+  ],
+  "speed": {
+   "trajectory_id": 1,
+   "n_samples": 10,
+   "calibrated": false,
+   "mean_speed": {
+    "value": 1304.889,
+    "unit": "px/s",
+    "calibrated": false,
+    "confidence": 0.6,
+    "note": "Image-plane velocity. Not km/h \u2014 calibrate the camera for physical units."
+   },
+   "max_speed": {
+    "value": 2677.587,
+    "unit": "px/s",
+    "calibrated": false,
+    "confidence": 0.6,
+    "note": "Image-plane velocity. Not km/h \u2014 calibrate the camera for physical units."
+   },
+   "release_speed": {
+    "value": 2150.223,
+    "unit": "px/s",
+    "calibrated": false,
+    "confidence": 0.6,
+    "note": "Image-plane velocity. Not km/h \u2014 calibrate the camera for physical units."
+   }
+  }
+ },
+ {
+  "trajectory_id": 2,
+  "start_frame": 58,
+  "end_frame": 72,
+  "n_points": 15,
+  "observed_points": 14,
+  "detection_rate": 0.9333333333333333,
+  "bounce_frames": [
+   70
+  ],
+  "points": [
+   {
+    "frame": 58,
+    "timestamp": 2.32,
+    "x": 609.6,
+    "y": 246.35,
+    "confidence": 0.1968,
+    "interpolated": false,
+    "radius": 3.33
+   },
+   {
+    "frame": 59,
+    "timestamp": 2.36,
+    "x": 589.6,
+    "y": 248.66,
+    "confidence": 0.251,
+    "interpolated": false,
+    "radius": 3.67
+   },
+   {
+    "frame": 60,
+    "timestamp": 2.4,
+    "x": 570.93,
+    "y": 254.58,
+    "confidence": 0.1004,
+    "interpolated": true,
+    "radius": 4.67
+   },
+   {
+    "frame": 61,
+    "timestamp": 2.44,
+    "x": 546.61,
+    "y": 262.07,
+    "confidence": 0.8364,
+    "interpolated": false,
+    "radius": 5.67
+   },
+   {
+    "frame": 62,
+    "timestamp": 2.48,
+    "x": 540.91,
+    "y": 278.28,
+    "confidence": 0.7744,
+    "interpolated": false,
+    "radius": 5.67
+   },
+   {
+    "frame": 63,
+    "timestamp": 2.52,
+    "x": 546.03,
+    "y": 302.36,
+    "confidence": 0.813,
+    "interpolated": false,
+    "radius": 5.67
+   },
+   {
+    "frame": 64,
+    "timestamp": 2.56,
+    "x": 547.28,
+    "y": 328.61,
+    "confidence": 0.7842,
+    "interpolated": false,
+    "radius": 5.67
+   },
+   {
+    "frame": 65,
+    "timestamp": 2.6,
+    "x": 548.5,
+    "y": 358.0,
+    "confidence": 0.7866,
+    "interpolated": false,
+    "radius": 6.0
+   },
+   {
+    "frame": 66,
+    "timestamp": 2.64,
+    "x": 550.0,
+    "y": 390.78,
+    "confidence": 0.7852,
+    "interpolated": false,
+    "radius": 6.0
+   },
+   {
+    "frame": 67,
+    "timestamp": 2.68,
+    "x": 551.13,
+    "y": 426.97,
+    "confidence": 0.8115,
+    "interpolated": false,
+    "radius": 6.33
+   },
+   {
+    "frame": 68,
+    "timestamp": 2.72,
+    "x": 551.33,
+    "y": 469.2,
+    "confidence": 0.792,
+    "interpolated": false,
+    "radius": 6.67
+   },
+   {
+    "frame": 69,
+    "timestamp": 2.76,
+    "x": 551.45,
+    "y": 503.63,
+    "confidence": 0.8081,
+    "interpolated": false,
+    "radius": 6.67
+   },
+   {
+    "frame": 70,
+    "timestamp": 2.8,
+    "x": 555.58,
+    "y": 508.31,
+    "confidence": 0.8174,
+    "interpolated": false,
+    "radius": 6.67
+   },
+   {
+    "frame": 71,
+    "timestamp": 2.84,
+    "x": 546.59,
+    "y": 493.92,
+    "confidence": 0.7622,
+    "interpolated": false,
+    "radius": 7.67
+   },
+   {
+    "frame": 72,
+    "timestamp": 2.88,
+    "x": 529.22,
+    "y": 457.15,
+    "confidence": 0.8267,
+    "interpolated": false,
+    "radius": 10.67
+   }
+  ],
+  "speed": {
+   "trajectory_id": 2,
+   "n_samples": 13,
+   "calibrated": false,
+   "mean_speed": {
+    "value": 664.693,
+    "unit": "px/s",
+    "calibrated": false,
+    "confidence": 0.6,
+    "note": "Image-plane velocity. Not km/h \u2014 calibrate the camera for physical units."
+   },
+   "max_speed": {
+    "value": 1055.726,
+    "unit": "px/s",
+    "calibrated": false,
+    "confidence": 0.6,
+    "note": "Image-plane velocity. Not km/h \u2014 calibrate the camera for physical units."
+   },
+   "release_speed": {
+    "value": 910.507,
+    "unit": "px/s",
+    "calibrated": false,
+    "confidence": 0.6,
+    "note": "Image-plane velocity. Not km/h \u2014 calibrate the camera for physical units."
+   }
+  }
+ },
+ {
+  "trajectory_id": 3,
+  "start_frame": 95,
+  "end_frame": 109,
+  "n_points": 15,
+  "observed_points": 14,
+  "detection_rate": 0.9333333333333333,
+  "bounce_frames": [
+   104
+  ],
+  "points": [
+   {
+    "frame": 95,
+    "timestamp": 3.8,
+    "x": 556.55,
+    "y": 333.05,
+    "confidence": 0.792,
+    "interpolated": false,
+    "radius": 4.67
+   },
+   {
+    "frame": 96,
+    "timestamp": 3.84,
+    "x": 564.32,
+    "y": 335.88,
+    "confidence": 0.6636,
+    "interpolated": false,
+    "radius": 5.0
+   },
+   {
+    "frame": 97,
+    "timestamp": 3.88,
+    "x": 572.38,
+    "y": 342.42,
+    "confidence": 0.7881,
+    "interpolated": false,
+    "radius": 4.67
+   },
+   {
+    "frame": 98,
+    "timestamp": 3.92,
+    "x": 580.7,
+    "y": 352.78,
+    "confidence": 0.7417,
+    "interpolated": false,
+    "radius": 5.67
+   },
+   {
+    "frame": 99,
+    "timestamp": 3.96,
+    "x": 589.5,
+    "y": 366.35,
+    "confidence": 0.709,
+    "interpolated": false,
+    "radius": 6.67
+   },
+   {
+    "frame": 100,
+    "timestamp": 4.0,
+    "x": 599.67,
+    "y": 382.84,
+    "confidence": 0.7661,
+    "interpolated": false,
+    "radius": 5.33
+   },
+   {
+    "frame": 101,
+    "timestamp": 4.04,
+    "x": 610.38,
+    "y": 402.72,
+    "confidence": 0.7124,
+    "interpolated": false,
+    "radius": 5.33
+   },
+   {
+    "frame": 102,
+    "timestamp": 4.08,
+    "x": 621.65,
+    "y": 426.35,
+    "confidence": 0.7373,
+    "interpolated": false,
+    "radius": 5.0
+   },
+   {
+    "frame": 103,
+    "timestamp": 4.12,
+    "x": 633.9,
+    "y": 458.59,
+    "confidence": 0.8115,
+    "interpolated": false,
+    "radius": 6.67
+   },
+   {
+    "frame": 104,
+    "timestamp": 4.16,
+    "x": 647.36,
+    "y": 479.55,
+    "confidence": 0.3594,
+    "interpolated": false,
+    "radius": 6.67
+   },
+   {
+    "frame": 105,
+    "timestamp": 4.2,
+    "x": 661.25,
+    "y": 482.11,
+    "confidence": 0.1438,
+    "interpolated": true,
+    "radius": 7.0
+   },
+   {
+    "frame": 106,
+    "timestamp": 4.24,
+    "x": 674.49,
+    "y": 464.07,
+    "confidence": 0.7705,
+    "interpolated": false,
+    "radius": 7.33
+   },
+   {
+    "frame": 107,
+    "timestamp": 4.28,
+    "x": 688.03,
+    "y": 444.28,
+    "confidence": 0.3398,
+    "interpolated": false,
+    "radius": 6.67
+   },
+   {
+    "frame": 108,
+    "timestamp": 4.32,
+    "x": 702.37,
+    "y": 423.89,
+    "confidence": 0.7231,
+    "interpolated": false,
+    "radius": 6.67
+   },
+   {
+    "frame": 109,
+    "timestamp": 4.36,
+    "x": 717.37,
+    "y": 401.45,
+    "confidence": 0.7705,
+    "interpolated": false,
+    "radius": 8.0
+   }
+  ],
+  "speed": {
+   "trajectory_id": 3,
+   "n_samples": 13,
+   "calibrated": false,
+   "mean_speed": {
+    "value": 504.952,
+    "unit": "px/s",
+    "calibrated": false,
+    "confidence": 0.6,
+    "note": "Image-plane velocity. Not km/h \u2014 calibrate the camera for physical units."
+   },
+   "max_speed": {
+    "value": 862.086,
+    "unit": "px/s",
+    "calibrated": false,
+    "confidence": 0.6,
+    "note": "Image-plane velocity. Not km/h \u2014 calibrate the camera for physical units."
+   },
+   "release_speed": {
+    "value": 676.034,
+    "unit": "px/s",
+    "calibrated": false,
+    "confidence": 0.6,
+    "note": "Image-plane velocity. Not km/h \u2014 calibrate the camera for physical units."
+   }
+  }
+ },
+ {
+  "trajectory_id": 4,
+  "start_frame": 121,
+  "end_frame": 137,
+  "n_points": 17,
+  "observed_points": 10,
+  "detection_rate": 0.5882352941176471,
+  "bounce_frames": [],
+  "points": [
+   {
+    "frame": 121,
+    "timestamp": 4.84,
+    "x": 1135.64,
+    "y": 350.74,
+    "confidence": 0.4263,
+    "interpolated": false,
+    "radius": 4.0
+   },
+   {
+    "frame": 122,
+    "timestamp": 4.88,
+    "x": 1127.05,
+    "y": 362.56,
+    "confidence": 0.4226,
+    "interpolated": false,
+    "radius": 4.0
+   },
+   {
+    "frame": 123,
+    "timestamp": 4.92,
+    "x": 1115.03,
+    "y": 374.86,
+    "confidence": 0.0511,
+    "interpolated": true,
+    "radius": 4.0
+   },
+   {
+    "frame": 124,
+    "timestamp": 4.96,
+    "x": 1099.26,
+    "y": 387.79,
+    "confidence": 0.1277,
+    "interpolated": false,
+    "radius": 4.0
+   },
+   {
+    "frame": 125,
+    "timestamp": 5.0,
+    "x": 1080.72,
+    "y": 400.29,
+    "confidence": 0.1217,
+    "interpolated": false,
+    "radius": 4.0
+   },
+   {
+    "frame": 126,
+    "timestamp": 5.04,
+    "x": 1059.62,
+    "y": 412.51,
+    "confidence": 0.1755,
+    "interpolated": false,
+    "radius": 4.0
+   },
+   {
+    "frame": 127,
+    "timestamp": 5.08,
+    "x": 1038.95,
+    "y": 425.64,
+    "confidence": 0.0667,
+    "interpolated": true,
+    "radius": 3.33
+   },
+   {
+    "frame": 128,
+    "timestamp": 5.12,
+    "x": 1017.31,
+    "y": 435.1,
+    "confidence": 0.1666,
+    "interpolated": false,
+    "radius": 2.67
+   },
+   {
+    "frame": 129,
+    "timestamp": 5.16,
+    "x": 993.45,
+    "y": 438.4,
+    "confidence": 0.0667,
+    "interpolated": true,
+    "radius": 3.0
+   },
+   {
+    "frame": 130,
+    "timestamp": 5.2,
+    "x": 969.07,
+    "y": 435.98,
+    "confidence": 0.3523,
+    "interpolated": false,
+    "radius": 3.33
+   },
+   {
+    "frame": 131,
+    "timestamp": 5.24,
+    "x": 946.26,
+    "y": 433.31,
+    "confidence": 0.314,
+    "interpolated": false,
+    "radius": 3.67
+   },
+   {
+    "frame": 132,
+    "timestamp": 5.28,
+    "x": 925.87,
+    "y": 430.96,
+    "confidence": 0.1251,
+    "interpolated": false,
+    "radius": 2.67
+   },
+   {
+    "frame": 133,
+    "timestamp": 5.32,
+    "x": 907.17,
+    "y": 430.53,
+    "confidence": 0.05,
+    "interpolated": true,
+    "radius": 2.67
+   },
+   {
+    "frame": 134,
+    "timestamp": 5.36,
+    "x": 889.6,
+    "y": 430.8,
+    "confidence": 0.05,
+    "interpolated": true,
+    "radius": 2.67
+   },
+   {
+    "frame": 135,
+    "timestamp": 5.4,
+    "x": 871.73,
+    "y": 430.87,
+    "confidence": 0.05,
+    "interpolated": true,
+    "radius": 2.67
+   },
+   {
+    "frame": 136,
+    "timestamp": 5.44,
+    "x": 853.87,
+    "y": 430.93,
+    "confidence": 0.05,
+    "interpolated": true,
+    "radius": 2.67
+   },
+   {
+    "frame": 137,
+    "timestamp": 5.48,
+    "x": 836.0,
+    "y": 431.0,
+    "confidence": 0.1302,
+    "interpolated": false,
+    "radius": 2.67
+   }
+  ],
+  "speed": {
+   "trajectory_id": 4,
+   "n_samples": 9,
+   "calibrated": false,
+   "mean_speed": {
+    "value": 513.219,
+    "unit": "px/s",
+    "calibrated": false,
+    "confidence": 0.6,
+    "note": "Image-plane velocity. Not km/h \u2014 calibrate the camera for physical units."
+   },
+   "max_speed": {
+    "value": 609.789,
+    "unit": "px/s",
+    "calibrated": false,
+    "confidence": 0.6,
+    "note": "Image-plane velocity. Not km/h \u2014 calibrate the camera for physical units."
+   },
+   "release_speed": {
+    "value": 603.029,
+    "unit": "px/s",
+    "calibrated": false,
+    "confidence": 0.6,
+    "note": "Image-plane velocity. Not km/h \u2014 calibrate the camera for physical units."
+   }
+  }
+ },
+ {
+  "trajectory_id": 6,
+  "start_frame": 162,
+  "end_frame": 178,
+  "n_points": 17,
+  "observed_points": 10,
+  "detection_rate": 0.5882352941176471,
+  "bounce_frames": [],
+  "points": [
+   {
+    "frame": 162,
+    "timestamp": 6.48,
+    "x": 579.58,
+    "y": 316.91,
+    "confidence": 0.2942,
+    "interpolated": false,
+    "radius": 3.67
+   },
+   {
+    "frame": 163,
+    "timestamp": 6.52,
+    "x": 581.03,
+    "y": 295.38,
+    "confidence": 0.0833,
+    "interpolated": true,
+    "radius": 5.5
+   },
+   {
+    "frame": 164,
+    "timestamp": 6.56,
+    "x": 586.64,
+    "y": 277.98,
+    "confidence": 0.0833,
+    "interpolated": true,
+    "radius": 5.5
+   },
+   {
+    "frame": 165,
+    "timestamp": 6.6,
+    "x": 595.16,
+    "y": 263.48,
+    "confidence": 0.2081,
+    "interpolated": false,
+    "radius": 7.33
+   },
+   {
+    "frame": 166,
+    "timestamp": 6.64,
+    "x": 606.01,
+    "y": 259.11,
+    "confidence": 0.0833,
+    "interpolated": true,
+    "radius": 9.42
+   },
+   {
+    "frame": 167,
+    "timestamp": 6.68,
+    "x": 640.82,
+    "y": 247.3,
+    "confidence": 0.3794,
+    "interpolated": false,
+    "radius": 11.5
+   },
+   {
+    "frame": 168,
+    "timestamp": 6.72,
+    "x": 701.89,
+    "y": 215.76,
+    "confidence": 0.1518,
+    "interpolated": true,
+    "radius": 9.42
+   },
+   {
+    "frame": 169,
+    "timestamp": 6.76,
+    "x": 778.78,
+    "y": 175.94,
+    "confidence": 0.6758,
+    "interpolated": false,
+    "radius": 7.33
+   },
+   {
+    "frame": 170,
+    "timestamp": 6.8,
+    "x": 849.09,
+    "y": 143.16,
+    "confidence": 0.8335,
+    "interpolated": false,
+    "radius": 8.0
+   },
+   {
+    "frame": 171,
+    "timestamp": 6.84,
+    "x": 922.95,
+    "y": 110.27,
+    "confidence": 0.7676,
+    "interpolated": false,
+    "radius": 9.33
+   },
+   {
+    "frame": 172,
+    "timestamp": 6.88,
+    "x": 1010.9,
+    "y": 68.76,
+    "confidence": 0.8364,
+    "interpolated": false,
+    "radius": 8.0
+   },
+   {
+    "frame": 173,
+    "timestamp": 6.92,
+    "x": 1100.24,
+    "y": 27.82,
+    "confidence": 0.604,
+    "interpolated": false,
+    "radius": 9.33
+   },
+   {
+    "frame": 174,
+    "timestamp": 6.96,
+    "x": 1132.51,
+    "y": 12.92,
+    "confidence": 0.385,
+    "interpolated": false,
+    "radius": 10.67
+   },
+   {
+    "frame": 175,
+    "timestamp": 7.0,
+    "x": 1095.24,
+    "y": 28.77,
+    "confidence": 0.154,
+    "interpolated": true,
+    "radius": 8.0
+   },
+   {
+    "frame": 176,
+    "timestamp": 7.04,
+    "x": 1023.33,
+    "y": 58.42,
+    "confidence": 0.154,
+    "interpolated": true,
+    "radius": 8.0
+   },
+   {
+    "frame": 177,
+    "timestamp": 7.08,
+    "x": 961.0,
+    "y": 84.13,
+    "confidence": 0.154,
+    "interpolated": true,
+    "radius": 8.0
+   },
+   {
+    "frame": 178,
+    "timestamp": 7.12,
+    "x": 898.67,
+    "y": 109.83,
+    "confidence": 0.686,
+    "interpolated": false,
+    "radius": 5.33
+   }
+  ],
+  "speed": {
+   "trajectory_id": 6,
+   "n_samples": 9,
+   "calibrated": false,
+   "mean_speed": {
+    "value": 1409.46,
+    "unit": "px/s",
+    "calibrated": false,
+    "confidence": 0.6,
+    "note": "Image-plane velocity. Not km/h \u2014 calibrate the camera for physical units."
+   },
+   "max_speed": {
+    "value": 2456.897,
+    "unit": "px/s",
+    "calibrated": false,
+    "confidence": 0.6,
+    "note": "Image-plane velocity. Not km/h \u2014 calibrate the camera for physical units."
+   },
+   "release_speed": {
+    "value": 2303.165,
+    "unit": "px/s",
+    "calibrated": false,
+    "confidence": 0.6,
+    "note": "Image-plane velocity. Not km/h \u2014 calibrate the camera for physical units."
+   }
+  }
+ },
+ {
+  "trajectory_id": 8,
+  "start_frame": 244,
+  "end_frame": 255,
+  "n_points": 12,
+  "observed_points": 10,
+  "detection_rate": 0.8333333333333334,
+  "bounce_frames": [
+   253
+  ],
+  "points": [
+   {
+    "frame": 244,
+    "timestamp": 9.76,
+    "x": 668.01,
+    "y": 84.02,
+    "confidence": 0.2659,
+    "interpolated": false,
+    "radius": 4.08
+   },
+   {
+    "frame": 245,
+    "timestamp": 9.8,
+    "x": 668.03,
+    "y": 84.78,
+    "confidence": 0.5908,
+    "interpolated": false,
+    "radius": 3.33
+   },
+   {
+    "frame": 246,
+    "timestamp": 9.84,
+    "x": 668.19,
+    "y": 85.93,
+    "confidence": 0.4688,
+    "interpolated": false,
+    "radius": 3.33
+   },
+   {
+    "frame": 247,
+    "timestamp": 9.88,
+    "x": 668.52,
+    "y": 87.54,
+    "confidence": 0.5508,
+    "interpolated": false,
+    "radius": 3.33
+   },
+   {
+    "frame": 248,
+    "timestamp": 9.92,
+    "x": 668.86,
+    "y": 89.18,
+    "confidence": 0.2069,
+    "interpolated": false,
+    "radius": 3.0
+   },
+   {
+    "frame": 249,
+    "timestamp": 9.96,
+    "x": 674.44,
+    "y": 82.89,
+    "confidence": 0.0729,
+    "interpolated": true,
+    "radius": 3.17
+   },
+   {
+    "frame": 250,
+    "timestamp": 10.0,
+    "x": 658.88,
+    "y": 106.36,
+    "confidence": 0.1824,
+    "interpolated": false,
+    "radius": 3.33
+   },
+   {
+    "frame": 251,
+    "timestamp": 10.04,
+    "x": 608.26,
+    "y": 181.29,
+    "confidence": 0.0729,
+    "interpolated": true,
+    "radius": 4.5
+   },
+   {
+    "frame": 252,
+    "timestamp": 10.08,
+    "x": 558.61,
+    "y": 250.44,
+    "confidence": 0.5039,
+    "interpolated": false,
+    "radius": 5.67
+   },
+   {
+    "frame": 253,
+    "timestamp": 10.12,
+    "x": 535.48,
+    "y": 277.88,
+    "confidence": 0.7661,
+    "interpolated": false,
+    "radius": 4.33
+   },
+   {
+    "frame": 254,
+    "timestamp": 10.16,
+    "x": 573.69,
+    "y": 222.36,
+    "confidence": 0.7124,
+    "interpolated": false,
+    "radius": 4.67
+   },
+   {
+    "frame": 255,
+    "timestamp": 10.2,
+    "x": 662.52,
+    "y": 96.79,
+    "confidence": 0.1836,
+    "interpolated": false,
+    "radius": 3.33
+   }
+  ],
+  "speed": {
+   "trajectory_id": 8,
+   "n_samples": 6,
+   "calibrated": false,
+   "mean_speed": {
+    "value": 217.853,
+    "unit": "px/s",
+    "calibrated": false,
+    "confidence": 0.6,
+    "note": "Image-plane velocity. Not km/h \u2014 calibrate the camera for physical units."
+   },
+   "max_speed": {
+    "value": 897.232,
+    "unit": "px/s",
+    "calibrated": false,
+    "confidence": 0.6,
+    "note": "Image-plane velocity. Not km/h \u2014 calibrate the camera for physical units."
+   },
+   "release_speed": {
+    "value": 464.692,
+    "unit": "px/s",
+    "calibrated": false,
+    "confidence": 0.6,
+    "note": "Image-plane velocity. Not km/h \u2014 calibrate the camera for physical units."
+   }
+  }
+ }
+]

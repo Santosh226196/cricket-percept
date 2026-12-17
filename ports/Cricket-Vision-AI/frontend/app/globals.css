@@ -1,0 +1,115 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+/*
+ * A dark ground is deliberate: every panel sits beside video frames and
+ * annotated stills, and a light chrome around dark footage makes the footage
+ * read as a hole in the page.
+ */
+
+:root {
+  color-scheme: dark;
+}
+
+html,
+body {
+  background-color: theme("colors.ground.DEFAULT");
+  color: theme("colors.slate.200");
+}
+
+body {
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+}
+
+/* Numbers in tables and metrics must line up column-wise. */
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+::selection {
+  background-color: theme("colors.pitch.DEFAULT");
+  color: theme("colors.ground.DEFAULT");
+}
+
+/* Scrollbars that do not glare against the dark ground. */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: theme("colors.ground.line") transparent;
+}
+
+*::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+
+*::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+*::-webkit-scrollbar-thumb {
+  background-color: theme("colors.ground.line");
+  border-radius: 9999px;
+  border: 2px solid transparent;
+  background-clip: content-box;
+}
+
+*::-webkit-scrollbar-thumb:hover {
+  background-color: theme("colors.slate.600");
+}
+
+/* Keyboard focus must stay obvious; the dashboard is table- and form-heavy. */
+:focus-visible {
+  outline: 2px solid theme("colors.pitch.DEFAULT");
+  outline-offset: 2px;
+  border-radius: 4px;
+}
+
+/* Range inputs are used for the video scrubber. */
+input[type="range"] {
+  -webkit-appearance: none;
+  appearance: none;
+  background: transparent;
+  cursor: pointer;
+}
+
+input[type="range"]::-webkit-slider-runnable-track {
+  height: 4px;
+  border-radius: 9999px;
+  background: theme("colors.ground.line");
+}
+
+input[type="range"]::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  margin-top: -5px;
+  height: 14px;
+  width: 14px;
+  border-radius: 9999px;
+  background: theme("colors.pitch.DEFAULT");
+}
+
+input[type="range"]::-moz-range-track {
+  height: 4px;
+  border-radius: 9999px;
+  background: theme("colors.ground.line");
+}
+
+input[type="range"]::-moz-range-thumb {
+  height: 14px;
+  width: 14px;
+  border: none;
+  border-radius: 9999px;
+  background: theme("colors.pitch.DEFAULT");
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}

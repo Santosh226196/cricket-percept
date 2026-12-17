@@ -55,7 +55,7 @@ diameter-consistency / length / smoothness track scoring (absent), flicker
 | Suite | Before | After |
 |---|---|---|
 | Python `service/test_*.py` | 46 ran: 2 failed, 1 module (7 tests) failed to import | 62 ran, 62 pass (9 new in `test_detection_fixes.py`) |
-| Web `web/tests/*.test.js` | 168: 9 failed | 169: 169 pass (1 new) |
+| Web `web/tests/*.test.js` | 168: 9 failed | 173: 173 pass (4 new) |
 | `vite build` | ok | ok |
 
 New tests were checked to fail on the old code where that is the point
@@ -107,8 +107,52 @@ direction across the frame is still readable, but it is not reported on its own 
 
 ## Not implemented (from the requested scope)
 
-Bat detection/orientation, full human pose keypoints, umpire signals, audio
-events, fielding/running-between-wickets analysis, calibrated pixel→metre
-mapping from pitch markings, and spin/seam estimation are not implemented.
-Existing figures for these (where shown) are estimates from the ball track and
-person boxes only.
+The browser now has optional MediaPipe Lite pose inference (33 landmarks) to
+supplement bat-swing tracking when the Python pose model is unavailable. Raw
+landmark arrays are not retained; pose-derived bat points use wrist/elbow
+landmarks and remain an estimate. Dedicated bat orientation, trained shot
+classification, umpire signals, audio events, fielding/running-between-wickets
+analysis, calibrated pixel→metre mapping from pitch markings, and spin/seam
+estimation are not implemented. Existing figures for these are estimates from
+the ball track, person boxes, or pose-derived swing points only.
+
+# Detection audit, part 2: 2026-12-17
+
+Reference clip: `IMG_3235.MOV` (4K portrait, 60 fps, camera low behind the
+bowler's stumps, batter at the far end). Also re-checked: IMG_3205, IMG_3209,
+the "What a Delivery" broadcast clip, "Open net session".
+
+## Fixed
+
+| Area | Problem seen on real footage | Fix |
+|---|---|---|
+| Ball, clip engine | 4K frames shrunk to 640 px left the far ball at 2-3 px. The model missed it and motion locked onto a moving shadow on the ground (IMG_3235, 2.35-2.77 s). | `clip.HiResFrames`: the ball model reads source frames at up to 1600 px (`BALL_HIRES_SIDE`), in one sequential decode, results mapped back to working pixels. |
+| Ball, track rule | A delivery along the line of sight barely crosses the image (48 px on 640) and arcs up then down, so the "must cross 12% of the width, mostly one way" rule dropped it. | A track the ball MODEL confirmed (>=6 points, >=70% model, mean conf >=0.4) may move 4% of the width with a path ratio of 0.3. Blob tracks keep the old rule. |
+| Batter pick | The bowler running past the camera (huge, bottom-anchored, cut by the frame) was picked as the batter. | -60 score for a near-camera bowler box on a front view. |
+| Swing time | With the delivery lost just before the bat, the swing was searched only BEFORE the track (2.07 s, wrong), and a guard then threw the real track away. | Search both sides. "after-track" only when the track crawls (< 5 batter widths/s), does not grow, and the peak falls in its last quarter or later. IMG_3235: 2.83 s (frames show ~2.84 s). IMG_3205 keeps its swing before the shot. |
+| Shot start check | IMG_3205's shot was first seen 0.1 s off the bat, 27 px outside the "near the batter" margin, and refused. | Trace the first points back to the swing time (max 0.2 s) before refusing. |
+| Web, false shot | With no 3D delivery fit, batting mode read the whole delivery as a "Cut shot", contact Yes. | `trackIsDelivery` (from `swingCentre === "after-track"`) stops the whole-track shot salvage; the app now says "Ball tracked, but not a measurable delivery". |
+| Web, summary | After a failed analysis the summary showed the previous logged ball. | Not shown while the status is invalid. |
+| Bat, overlay | A yellow plastic stump 3 m in front of the batter was boxed as "bat pose-wood". | Wood hue 5-26 (measured willow: 7-16; stump: 30 at sat 255). Bat must be within 1.1 batter heights of him and no bigger than 1.2x his box. |
+| Ball, overlay | The ball model ran on full 3840 px frames (0.9 s each); stumps were scanned on every frame (4.4 s each). | Ball model at 1600 px; wicket search at 1280 px on 10 frames. 48 4K frames: 344 s down to about 22 s. |
+| Overlay sync | Overlay glided between samples seconds apart and lagged the video. | `requestVideoFrameCallback` media time; no interpolation across gaps > 0.35 s; 24 samples/s in analysis. Ball and bat get fading flow trails. |
+| Roles | A waiting player with foreground "bats" (white stumps) was named batsman. | Per-frame evidence: share of frames with a bat near the person, late ball hits in his upward zone. |
+| Bat class | COCO "baseball bat" boxed 2 of 16 batter crops. | Also class 38 "tennis racket": 10 of 16, all correct. |
+
+## Results now (IMG_3235, 2.0-3.3 s, through the real `/analyse-clip`)
+
+- Ball: 44 points, 2.12-2.92 s, every one from the ball model (`yolo+yolo`).
+- Batter: correct box; swing 2.83 s; no bat contact claimed (none was seen).
+- App: "Ball tracked, but not a measurable delivery": nothing invented, nothing logged.
+- Overlay pass (72 frames): batsman in 72 frames, bones in 69, bat in 49, ball in 42, no bat off the batter.
+- IMG_3205: ok, 14 points, swing 0.9 s. IMG_3209: ok, 35 points, contact at 1.38 s.
+
+## Still limited
+
+- No speed, length or line for IMG_3235: from behind the bowler, depth comes only
+  from ball size, which stays at 24-29 px, so the 3D delivery fit fails. A side-on or
+  behind-the-batter camera, or a pitch calibration, is needed for those.
+- Bat: no cricket-bat model is installed. COCO finds rackets better than real bats;
+  motion-blurred and edge-on bats are missed.
+- The bowler is not named when only half of him is in frame.
+- Analysis takes about 35 s for 1.3 s of 4K video on this machine.

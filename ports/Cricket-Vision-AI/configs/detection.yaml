@@ -1,0 +1,60 @@
+# ---------------------------------------------------------------------------
+# Unified cricket object-detection ontology (spec §8).
+#
+# Every source dataset is remapped into these seven classes before training.
+# `aliases` are matched case-insensitively after stripping non-alphanumerics,
+# so "Wicket Keeper", "wicket-keeper" and "wicketKeeper" all collapse to the
+# same unified class.
+# ---------------------------------------------------------------------------
+
+classes:
+  0:
+    name: ball
+    aliases: [ball, cricketball, cricket_ball, sports ball, sportsball]
+    colour: [0, 220, 255]        # BGR — amber, deliberately the brightest
+    min_box_area: 4              # px^2; smaller boxes are annotation noise
+  1:
+    name: batsman
+    aliases: [batsman, batter, batsmen, striker, batting]
+    colour: [0, 200, 0]
+  2:
+    name: bowler
+    aliases: [bowler, bowlers, bowling]
+    colour: [255, 120, 0]
+  3:
+    name: fielder
+    aliases: [fielder, fielders, fielding, player, person]
+    colour: [200, 200, 200]
+  4:
+    name: wicket
+    aliases: [wicket, wickets, stumps, stump]
+    colour: [0, 0, 255]
+  5:
+    name: wicket_keeper
+    aliases: [wicketkeeper, wicket_keeper, keeper, wk]
+    colour: [255, 0, 200]
+  6:
+    name: umpire
+    aliases: [umpire, umpires, referee]
+    colour: [255, 255, 0]
+
+# Classes present in source datasets that we deliberately drop (spec §8, §9.4).
+# Scorecard overlays do not feed the analytics pipeline.
+dropped_aliases: [scorecard, score, scoreboard, logo, text, advertisement]
+
+# ---------------------------------------------------------------------------
+# Fallback mapping: COCO -> cricket ontology.
+#
+# Before a custom detector is trained, the pipeline runs a pretrained COCO YOLO
+# model and remaps its predictions so that the *entire* system (tracking, ball
+# trajectory, pose, analytics, dashboard) is runnable end-to-end from day one.
+# Role assignment (who is the batsman vs a fielder) is then done geometrically
+# by `cricketvision.tracking.roles` rather than by the detector.
+# ---------------------------------------------------------------------------
+coco_fallback:
+  enabled: true
+  mapping:
+    person: fielder          # refined into batsman/bowler/keeper/umpire by roles.py
+    "sports ball": ball
+    baseball bat: bat        # extra class, ignored unless bat detection is on
+    baseball glove: null

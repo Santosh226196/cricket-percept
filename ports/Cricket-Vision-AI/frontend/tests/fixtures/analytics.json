@@ -1,0 +1,4474 @@
+{
+ "video_id": "b7d571183e2c4f24b10768c7f1c15be1",
+ "calibrated": false,
+ "batting": {
+  "track_id": 155,
+  "label": "Batsman #155",
+  "balls_faced": 16,
+  "shots_classified": 18,
+  "shot_distribution": {
+   "Defensive Shot": 33.3,
+   "Square Cut": 11.1,
+   "Pull": 11.1,
+   "Late Cut": 11.1,
+   "Sweep": 11.1,
+   "Lofted Drive": 11.1,
+   "Straight Drive": 5.6,
+   "Cover Drive": 5.6
+  },
+  "shot_stats": [
+   {
+    "shot_type": "defense",
+    "display_name": "Defensive Shot",
+    "count": 6,
+    "share_pct": 33.3,
+    "mean_confidence": 0.922,
+    "balls_with_runs": 0,
+    "total_runs": null,
+    "average_runs": null,
+    "boundary_pct": null,
+    "dot_ball_pct": null,
+    "runs_available": false
+   },
+   {
+    "shot_type": "square_cut",
+    "display_name": "Square Cut",
+    "count": 2,
+    "share_pct": 11.1,
+    "mean_confidence": 0.955,
+    "balls_with_runs": 0,
+    "total_runs": null,
+    "average_runs": null,
+    "boundary_pct": null,
+    "dot_ball_pct": null,
+    "runs_available": false
+   },
+   {
+    "shot_type": "pull",
+    "display_name": "Pull",
+    "count": 2,
+    "share_pct": 11.1,
+    "mean_confidence": 0.74,
+    "balls_with_runs": 0,
+    "total_runs": null,
+    "average_runs": null,
+    "boundary_pct": null,
+    "dot_ball_pct": null,
+    "runs_available": false
+   },
+   {
+    "shot_type": "late_cut",
+    "display_name": "Late Cut",
+    "count": 2,
+    "share_pct": 11.1,
+    "mean_confidence": 0.681,
+    "balls_with_runs": 0,
+    "total_runs": null,
+    "average_runs": null,
+    "boundary_pct": null,
+    "dot_ball_pct": null,
+    "runs_available": false
+   },
+   {
+    "shot_type": "sweep",
+    "display_name": "Sweep",
+    "count": 2,
+    "share_pct": 11.1,
+    "mean_confidence": 0.921,
+    "balls_with_runs": 0,
+    "total_runs": null,
+    "average_runs": null,
+    "boundary_pct": null,
+    "dot_ball_pct": null,
+    "runs_available": false
+   },
+   {
+    "shot_type": "lofted",
+    "display_name": "Lofted Drive",
+    "count": 2,
+    "share_pct": 11.1,
+    "mean_confidence": 0.864,
+    "balls_with_runs": 0,
+    "total_runs": null,
+    "average_runs": null,
+    "boundary_pct": null,
+    "dot_ball_pct": null,
+    "runs_available": false
+   },
+   {
+    "shot_type": "straight",
+    "display_name": "Straight Drive",
+    "count": 1,
+    "share_pct": 5.6,
+    "mean_confidence": 0.36,
+    "balls_with_runs": 0,
+    "total_runs": null,
+    "average_runs": null,
+    "boundary_pct": null,
+    "dot_ball_pct": null,
+    "runs_available": false
+   },
+   {
+    "shot_type": "cover",
+    "display_name": "Cover Drive",
+    "count": 1,
+    "share_pct": 5.6,
+    "mean_confidence": 0.91,
+    "balls_with_runs": 0,
+    "total_runs": null,
+    "average_runs": null,
+    "boundary_pct": null,
+    "dot_ball_pct": null,
+    "runs_available": false
+   }
+  ],
+  "attacking_shot_pct": 55.6,
+  "defensive_shot_pct": 44.4,
+  "mean_shot_confidence": 0.84,
+  "runs": null,
+  "strike_rate": null,
+  "fours": null,
+  "sixes": null,
+  "runs_coverage_pct": 0.0,
+  "runs_available": false,
+  "note": "Run-based metrics require ball-by-ball run data; this system does not infer runs from video."
+ },
+ "bowling": {
+  "track_id": 65,
+  "label": "Bowler #65",
+  "deliveries": 16,
+  "calibrated": false,
+  "speed_calibrated": false,
+  "speeds_rejected": 0,
+  "mean_speed": {
+   "value": 867.155,
+   "unit": "px/s",
+   "calibrated": false,
+   "confidence": 0.5,
+   "note": "Image-plane velocity: pixels per second, not km/h."
+  },
+  "max_speed": {
+   "value": 2303.165,
+   "unit": "px/s",
+   "calibrated": false,
+   "confidence": 0.45,
+   "note": "Image-plane velocity: pixels per second, not km/h."
+  },
+  "speed_samples": [
+   2150.22,
+   910.51,
+   676.03,
+   603.03,
+   2303.17,
+   464.69,
+   196.22,
+   1112.11,
+   427.31,
+   265.89,
+   493.28,
+   614.5,
+   1685.02,
+   976.2,
+   217.05,
+   779.25
+  ],
+  "length_distribution": {},
+  "line_distribution": {},
+  "pitch_map": [
+   {
+    "image_x": 637.5,
+    "image_y": 485.4,
+    "normalised_x": 0.498,
+    "normalised_y": 0.6742,
+    "length": null,
+    "line": null,
+    "calibrated": false,
+    "note": "Uncalibrated: length/line classification requires a homography."
+   },
+   {
+    "image_x": 555.6,
+    "image_y": 508.3,
+    "normalised_x": 0.434,
+    "normalised_y": 0.706,
+    "length": null,
+    "line": null,
+    "calibrated": false,
+    "note": "Uncalibrated: length/line classification requires a homography."
+   },
+   {
+    "image_x": 647.4,
+    "image_y": 479.6,
+    "normalised_x": 0.5058,
+    "normalised_y": 0.666,
+    "length": null,
+    "line": null,
+    "calibrated": false,
+    "note": "Uncalibrated: length/line classification requires a homography."
+   },
+   {
+    "image_x": 535.5,
+    "image_y": 277.9,
+    "normalised_x": 0.4183,
+    "normalised_y": 0.3859,
+    "length": null,
+    "line": null,
+    "calibrated": false,
+    "note": "Uncalibrated: length/line classification requires a homography."
+   },
+   {
+    "image_x": 530.4,
+    "image_y": 325.8,
+    "normalised_x": 0.4144,
+    "normalised_y": 0.4525,
+    "length": null,
+    "line": null,
+    "calibrated": false,
+    "note": "Uncalibrated: length/line classification requires a homography."
+   },
+   {
+    "image_x": 547.7,
+    "image_y": 352.2,
+    "normalised_x": 0.4279,
+    "normalised_y": 0.4891,
+    "length": null,
+    "line": null,
+    "calibrated": false,
+    "note": "Uncalibrated: length/line classification requires a homography."
+   },
+   {
+    "image_x": 561.4,
+    "image_y": 419.8,
+    "normalised_x": 0.4386,
+    "normalised_y": 0.5831,
+    "length": null,
+    "line": null,
+    "calibrated": false,
+    "note": "Uncalibrated: length/line classification requires a homography."
+   }
+  ],
+  "dot_balls": null,
+  "boundaries_conceded": null,
+  "runs_conceded": null,
+  "economy": null,
+  "note": "Uncalibrated camera: speeds are image-plane estimates and line/length classification is unavailable. Supply a pitch calibration for physical units."
+ },
+ "movement": [
+  {
+   "track_id": 155,
+   "label": "batsman",
+   "display_name": "Batsman #155",
+   "frames_tracked": 67,
+   "duration_s": 2.88,
+   "distance": {
+    "value": 570.618,
+    "unit": "px",
+    "calibrated": false,
+    "confidence": 0.45,
+    "note": "Pixel distance. Not comparable between players at different depths in the frame \u2014 calibrate the camera for metres."
+   },
+   "mean_speed": {
+    "value": 198.131,
+    "unit": "px/s",
+    "calibrated": false,
+    "confidence": 0.45,
+    "note": "Uncalibrated image-plane estimate"
+   },
+   "max_speed": {
+    "value": 599.594,
+    "unit": "px/s",
+    "calibrated": false,
+    "confidence": 0.4,
+    "note": "Uncalibrated image-plane estimate"
+   },
+   "average_position": [
+    634.4,
+    395.4
+   ],
+   "direction_deg": 96.9,
+   "calibrated": false,
+   "positions": [
+    [
+     663.3,
+     235.0
+    ],
+    [
+     663.6,
+     236.4
+    ],
+    [
+     664.4,
+     237.5
+    ],
+    [
+     664.7,
+     238.8
+    ],
+    [
+     665.3,
+     241.0
+    ],
+    [
+     665.4,
+     242.8
+    ],
+    [
+     664.8,
+     243.8
+    ],
+    [
+     663.4,
+     245.3
+    ],
+    [
+     663.5,
+     245.3
+    ],
+    [
+     662.5,
+     245.4
+    ],
+    [
+     661.2,
+     246.7
+    ],
+    [
+     660.7,
+     247.5
+    ],
+    [
+     660.6,
+     248.8
+    ],
+    [
+     659.6,
+     250.4
+    ],
+    [
+     658.0,
+     252.9
+    ],
+    [
+     657.4,
+     254.4
+    ],
+    [
+     655.9,
+     256.6
+    ],
+    [
+     652.7,
+     260.5
+    ],
+    [
+     650.8,
+     266.6
+    ],
+    [
+     649.1,
+     273.5
+    ],
+    [
+     649.3,
+     283.1
+    ],
+    [
+     650.7,
+     292.7
+    ],
+    [
+     653.5,
+     303.6
+    ],
+    [
+     654.7,
+     319.2
+    ],
+    [
+     657.1,
+     336.1
+    ],
+    [
+     662.4,
+     358.3
+    ],
+    [
+     665.4,
+     377.8
+    ],
+    [
+     667.1,
+     404.8
+    ],
+    [
+     669.0,
+     434.1
+    ],
+    [
+     668.7,
+     448.9
+    ],
+    [
+     667.4,
+     470.4
+    ],
+    [
+     663.7,
+     493.5
+    ],
+    [
+     659.7,
+     509.4
+    ],
+    [
+     656.4,
+     525.0
+    ],
+    [
+     658.5,
+     530.6
+    ],
+    [
+     657.3,
+     536.0
+    ],
+    [
+     653.6,
+     535.9
+    ],
+    [
+     655.7,
+     523.5
+    ],
+    [
+     645.6,
+     521.2
+    ],
+    [
+     625.9,
+     524.4
+    ]
+   ]
+  },
+  {
+   "track_id": 48,
+   "label": "bowler",
+   "display_name": "Bowler #48",
+   "frames_tracked": 31,
+   "duration_s": 1.32,
+   "distance": {
+    "value": 451.044,
+    "unit": "px",
+    "calibrated": false,
+    "confidence": 0.45,
+    "note": "Pixel distance. Not comparable between players at different depths in the frame \u2014 calibrate the camera for metres."
+   },
+   "mean_speed": {
+    "value": 341.7,
+    "unit": "px/s",
+    "calibrated": false,
+    "confidence": 0.45,
+    "note": "Uncalibrated image-plane estimate"
+   },
+   "max_speed": {
+    "value": 1163.978,
+    "unit": "px/s",
+    "calibrated": false,
+    "confidence": 0.4,
+    "note": "Uncalibrated image-plane estimate"
+   },
+   "average_position": [
+    515.1,
+    570.4
+   ],
+   "direction_deg": 153.7,
+   "calibrated": false,
+   "positions": [
+    [
+     555.3,
+     489.7
+    ],
+    [
+     557.1,
+     499.8
+    ],
+    [
+     558.4,
+     508.2
+    ],
+    [
+     563.3,
+     513.7
+    ],
+    [
+     568.8,
+     519.7
+    ],
+    [
+     575.3,
+     525.2
+    ],
+    [
+     576.5,
+     529.7
+    ],
+    [
+     571.3,
+     533.4
+    ],
+    [
+     573.3,
+     529.5
+    ],
+    [
+     576.1,
+     523.0
+    ],
+    [
+     574.2,
+     520.4
+    ],
+    [
+     572.1,
+     523.2
+    ],
+    [
+     570.1,
+     526.6
+    ],
+    [
+     565.1,
+     532.3
+    ],
+    [
+     560.8,
+     540.0
+    ],
+    [
+     556.5,
+     547.0
+    ],
+    [
+     552.3,
+     549.4
+    ],
+    [
+     549.4,
+     554.9
+    ],
+    [
+     546.4,
+     568.8
+    ],
+    [
+     540.1,
+     585.5
+    ],
+    [
+     530.2,
+     604.3
+    ],
+    [
+     520.0,
+     623.8
+    ],
+    [
+     508.5,
+     634.2
+    ],
+    [
+     497.3,
+     645.3
+    ],
+    [
+     484.3,
+     644.4
+    ],
+    [
+     468.7,
+     665.1
+    ],
+    [
+     407.6,
+     656.6
+    ],
+    [
+     375.3,
+     672.9
+    ],
+    [
+     350.4,
+     645.5
+    ],
+    [
+     320.3,
+     635.9
+    ],
+    [
+     243.0,
+     635.6
+    ]
+   ]
+  },
+  {
+   "track_id": 18,
+   "label": "batsman",
+   "display_name": "Batsman #18",
+   "frames_tracked": 36,
+   "duration_s": 1.4,
+   "distance": {
+    "value": 420.778,
+    "unit": "px",
+    "calibrated": false,
+    "confidence": 0.45,
+    "note": "Pixel distance. Not comparable between players at different depths in the frame \u2014 calibrate the camera for metres."
+   },
+   "mean_speed": {
+    "value": 300.556,
+    "unit": "px/s",
+    "calibrated": false,
+    "confidence": 0.45,
+    "note": "Uncalibrated image-plane estimate"
+   },
+   "max_speed": {
+    "value": 654.84,
+    "unit": "px/s",
+    "calibrated": false,
+    "confidence": 0.4,
+    "note": "Uncalibrated image-plane estimate"
+   },
+   "average_position": [
+    603.7,
+    384.9
+   ],
+   "direction_deg": 111.0,
+   "calibrated": false,
+   "positions": [
+    [
+     620.7,
+     232.0
+    ],
+    [
+     623.8,
+     233.7
+    ],
+    [
+     615.4,
+     234.8
+    ],
+    [
+     621.4,
+     235.9
+    ],
+    [
+     623.1,
+     237.2
+    ],
+    [
+     622.0,
+     239.7
+    ],
+    [
+     620.7,
+     242.4
+    ],
+    [
+     619.5,
+     246.7
+    ],
+    [
+     619.3,
+     251.1
+    ],
+    [
+     619.9,
+     257.1
+    ],
+    [
+     620.8,
+     264.6
+    ],
+    [
+     622.5,
+     273.1
+    ],
+    [
+     623.1,
+     281.4
+    ],
+    [
+     624.2,
+     290.3
+    ],
+    [
+     625.1,
+     302.5
+    ],
+    [
+     626.7,
+     315.5
+    ],
+    [
+     625.6,
+     330.1
+    ],
+    [
+     621.3,
+     345.5
+    ],
+    [
+     613.6,
+     361.3
+    ],
+    [
+     605.3,
+     376.2
+    ],
+    [
+     603.1,
+     391.8
+    ],
+    [
+     601.7,
+     409.2
+    ],
+    [
+     600.1,
+     426.4
+    ],
+    [
+     599.3,
+     443.5
+    ],
+    [
+     598.8,
+     464.0
+    ],
+    [
+     605.1,
+     482.8
+    ],
+    [
+     622.0,
+     506.6
+    ],
+    [
+     605.7,
+     527.7
+    ],
+    [
+     605.6,
+     543.4
+    ],
+    [
+     591.6,
+     559.4
+    ],
+    [
+     577.6,
+     577.3
+    ],
+    [
+     560.0,
+     597.5
+    ],
+    [
+     544.4,
+     617.7
+    ],
+    [
+     534.1,
+     580.9
+    ],
+    [
+     534.7,
+     584.0
+    ],
+    [
+     534.1,
+     591.2
+    ]
+   ]
+  },
+  {
+   "track_id": 38,
+   "label": "batsman",
+   "display_name": "Batsman #38",
+   "frames_tracked": 26,
+   "duration_s": 1.0,
+   "distance": {
+    "value": 395.611,
+    "unit": "px",
+    "calibrated": false,
+    "confidence": 0.45,
+    "note": "Pixel distance. Not comparable between players at different depths in the frame \u2014 calibrate the camera for metres."
+   },
+   "mean_speed": {
+    "value": 395.611,
+    "unit": "px/s",
+    "calibrated": false,
+    "confidence": 0.45,
+    "note": "Uncalibrated image-plane estimate"
+   },
+   "max_speed": {
+    "value": 755.907,
+    "unit": "px/s",
+    "calibrated": false,
+    "confidence": 0.4,
+    "note": "Uncalibrated image-plane estimate"
+   },
+   "average_position": [
+    658.5,
+    437.0
+   ],
+   "direction_deg": 78.0,
+   "calibrated": false,
+   "positions": [
+    [
+     617.0,
+     297.3
+    ],
+    [
+     620.2,
+     302.3
+    ],
+    [
+     635.7,
+     309.0
+    ],
+    [
+     644.9,
+     316.4
+    ],
+    [
+     653.1,
+     324.9
+    ],
+    [
+     654.6,
+     333.7
+    ],
+    [
+     655.1,
+     342.3
+    ],
+    [
+     656.5,
+     354.7
+    ],
+    [
+     659.1,
+     366.1
+    ],
+    [
+     658.5,
+     376.6
+    ],
+    [
+     657.3,
+     389.6
+    ],
+    [
+     660.4,
+     402.7
+    ],
+    [
+     668.4,
+     417.0
+    ],
+    [
+     677.3,
+     428.3
+    ],
+    [
+     682.1,
+     443.3
+    ],
+    [
+     711.2,
+     454.4
+    ],
+    [
+     720.7,
+     467.5
+    ],
+    [
+     709.2,
+     482.3
+    ],
+    [
+     678.8,
+     507.7
+    ],
+    [
+     661.6,
+     525.1
+    ],
+    [
+     644.7,
+     547.9
+    ],
+    [
+     633.7,
+     567.6
+    ],
+    [
+     629.4,
+     584.9
+    ],
+    [
+     629.5,
+     598.0
+    ],
+    [
+     643.7,
+     602.7
+    ],
+    [
+     657.0,
+     618.6
+    ]
+   ]
+  },
+  {
+   "track_id": 37,
+   "label": "batsman",
+   "display_name": "Batsman #37",
+   "frames_tracked": 15,
+   "duration_s": 0.56,
+   "distance": {
+    "value": 390.474,
+    "unit": "px",
+    "calibrated": false,
+    "confidence": 0.45,
+    "note": "Pixel distance. Not comparable between players at different depths in the frame \u2014 calibrate the camera for metres."
+   },
+   "mean_speed": {
+    "value": 697.275,
+    "unit": "px/s",
+    "calibrated": false,
+    "confidence": 0.45,
+    "note": "Uncalibrated image-plane estimate"
+   },
+   "max_speed": {
+    "value": 1050.765,
+    "unit": "px/s",
+    "calibrated": false,
+    "confidence": 0.4,
+    "note": "Uncalibrated image-plane estimate"
+   },
+   "average_position": [
+    411.5,
+    396.9
+   ],
+   "direction_deg": 172.8,
+   "calibrated": false,
+   "positions": [
+    [
+     569.1,
+     390.6
+    ],
+    [
+     558.8,
+     390.9
+    ],
+    [
+     545.7,
+     391.3
+    ],
+    [
+     529.2,
+     392.2
+    ],
+    [
+     509.7,
+     393.7
+    ],
+    [
+     487.5,
+     395.1
+    ],
+    [
+     463.1,
+     395.8
+    ],
+    [
+     435.1,
+     395.7
+    ],
+    [
+     405.1,
+     397.1
+    ],
+    [
+     373.0,
+     400.4
+    ],
+    [
+     337.7,
+     401.4
+    ],
+    [
+     298.4,
+     402.0
+    ],
+    [
+     258.8,
+     401.5
+    ],
+    [
+     219.5,
+     402.1
+    ],
+    [
+     181.7,
+     403.4
+    ]
+   ]
+  },
+  {
+   "track_id": 10,
+   "label": "batsman",
+   "display_name": "Batsman #10",
+   "frames_tracked": 23,
+   "duration_s": 0.88,
+   "distance": {
+    "value": 381.204,
+    "unit": "px",
+    "calibrated": false,
+    "confidence": 0.45,
+    "note": "Pixel distance. Not comparable between players at different depths in the frame \u2014 calibrate the camera for metres."
+   },
+   "mean_speed": {
+    "value": 433.186,
+    "unit": "px/s",
+    "calibrated": false,
+    "confidence": 0.45,
+    "note": "Uncalibrated image-plane estimate"
+   },
+   "max_speed": {
+    "value": 635.989,
+    "unit": "px/s",
+    "calibrated": false,
+    "confidence": 0.4,
+    "note": "Uncalibrated image-plane estimate"
+   },
+   "average_position": [
+    636.1,
+    458.2
+   ],
+   "direction_deg": 98.1,
+   "calibrated": false,
+   "positions": [
+    [
+     655.0,
+     264.2
+    ],
+    [
+     654.1,
+     269.8
+    ],
+    [
+     653.5,
+     281.3
+    ],
+    [
+     653.3,
+     296.6
+    ],
+    [
+     651.5,
+     313.5
+    ],
+    [
+     649.3,
+     332.1
+    ],
+    [
+     646.7,
+     351.3
+    ],
+    [
+     644.0,
+     372.7
+    ],
+    [
+     642.2,
+     397.1
+    ],
+    [
+     642.1,
+     422.2
+    ],
+    [
+     640.9,
+     446.2
+    ],
+    [
+     638.8,
+     471.9
+    ],
+    [
+     635.8,
+     495.4
+    ],
+    [
+     631.3,
+     518.5
+    ],
+    [
+     627.7,
+     536.5
+    ],
+    [
+     622.3,
+     553.0
+    ],
+    [
+     618.1,
+     566.6
+    ],
+    [
+     613.3,
+     574.8
+    ],
+    [
+     609.2,
+     587.6
+    ],
+    [
+     621.4,
+     604.8
+    ],
+    [
+     626.4,
+     620.5
+    ],
+    [
+     628.3,
+     629.1
+    ],
+    [
+     625.9,
+     632.6
+    ]
+   ]
+  },
+  {
+   "track_id": 36,
+   "label": "bowler",
+   "display_name": "Bowler #36",
+   "frames_tracked": 16,
+   "duration_s": 0.6,
+   "distance": {
+    "value": 376.409,
+    "unit": "px",
+    "calibrated": false,
+    "confidence": 0.45,
+    "note": "Pixel distance. Not comparable between players at different depths in the frame \u2014 calibrate the camera for metres."
+   },
+   "mean_speed": {
+    "value": 627.348,
+    "unit": "px/s",
+    "calibrated": false,
+    "confidence": 0.45,
+    "note": "Uncalibrated image-plane estimate"
+   },
+   "max_speed": {
+    "value": 1151.63,
+    "unit": "px/s",
+    "calibrated": false,
+    "confidence": 0.4,
+    "note": "Uncalibrated image-plane estimate"
+   },
+   "average_position": [
+    340.0,
+    491.8
+   ],
+   "direction_deg": -176.6,
+   "calibrated": false,
+   "positions": [
+    [
+     472.2,
+     512.7
+    ],
+    [
+     467.9,
+     509.6
+    ],
+    [
+     461.8,
+     508.0
+    ],
+    [
+     454.5,
+     504.6
+    ],
+    [
+     442.6,
+     494.9
+    ],
+    [
+     426.3,
+     496.3
+    ],
+    [
+     406.4,
+     492.5
+    ],
+    [
+     383.9,
+     490.7
+    ],
+    [
+     358.6,
+     490.3
+    ],
+    [
+     330.8,
+     483.6
+    ],
+    [
+     301.3,
+     480.9
+    ],
+    [
+     267.6,
+     481.7
+    ],
+    [
+     229.6,
+     480.9
+    ],
+    [
+     189.2,
+     480.5
+    ],
+    [
+     146.2,
+     480.9
+    ],
+    [
+     101.6,
+     480.6
+    ]
+   ]
+  },
+  {
+   "track_id": 31,
+   "label": "batsman",
+   "display_name": "Batsman #31",
+   "frames_tracked": 35,
+   "duration_s": 1.36,
+   "distance": {
+    "value": 370.213,
+    "unit": "px",
+    "calibrated": false,
+    "confidence": 0.45,
+    "note": "Pixel distance. Not comparable between players at different depths in the frame \u2014 calibrate the camera for metres."
+   },
+   "mean_speed": {
+    "value": 272.216,
+    "unit": "px/s",
+    "calibrated": false,
+    "confidence": 0.45,
+    "note": "Uncalibrated image-plane estimate"
+   },
+   "max_speed": {
+    "value": 678.769,
+    "unit": "px/s",
+    "calibrated": false,
+    "confidence": 0.4,
+    "note": "Uncalibrated image-plane estimate"
+   },
+   "average_position": [
+    645.0,
+    343.5
+   ],
+   "direction_deg": 94.3,
+   "calibrated": false,
+   "positions": [
+    [
+     646.0,
+     231.3
+    ],
+    [
+     646.0,
+     232.1
+    ],
+    [
+     646.0,
+     233.2
+    ],
+    [
+     646.5,
+     234.8
+    ],
+    [
+     646.4,
+     236.1
+    ],
+    [
+     646.4,
+     238.5
+    ],
+    [
+     646.1,
+     241.4
+    ],
+    [
+     646.7,
+     243.3
+    ],
+    [
+     646.5,
+     245.3
+    ],
+    [
+     646.4,
+     247.7
+    ],
+    [
+     646.1,
+     251.0
+    ],
+    [
+     645.4,
+     254.0
+    ],
+    [
+     645.3,
+     258.1
+    ],
+    [
+     645.3,
+     262.6
+    ],
+    [
+     645.1,
+     266.4
+    ],
+    [
+     643.5,
+     270.2
+    ],
+    [
+     643.7,
+     276.1
+    ],
+    [
+     643.4,
+     286.3
+    ],
+    [
+     644.1,
+     297.2
+    ],
+    [
+     646.5,
+     309.6
+    ],
+    [
+     647.5,
+     320.4
+    ],
+    [
+     644.1,
+     334.1
+    ],
+    [
+     644.2,
+     349.8
+    ],
+    [
+     639.7,
+     372.6
+    ],
+    [
+     647.0,
+     395.4
+    ],
+    [
+     657.0,
+     417.4
+    ],
+    [
+     655.5,
+     437.0
+    ],
+    [
+     660.8,
+     456.3
+    ],
+    [
+     657.9,
+     483.3
+    ],
+    [
+     653.2,
+     508.9
+    ],
+    [
+     648.8,
+     529.9
+    ],
+    [
+     629.9,
+     551.1
+    ],
+    [
+     619.3,
+     572.5
+    ],
+    [
+     630.3,
+     593.6
+    ],
+    [
+     627.8,
+     583.4
+    ]
+   ]
+  },
+  {
+   "track_id": 1,
+   "label": "batsman",
+   "display_name": "Batsman #1",
+   "frames_tracked": 42,
+   "duration_s": 1.64,
+   "distance": {
+    "value": 365.691,
+    "unit": "px",
+    "calibrated": false,
+    "confidence": 0.45,
+    "note": "Pixel distance. Not comparable between players at different depths in the frame \u2014 calibrate the camera for metres."
+   },
+   "mean_speed": {
+    "value": 222.982,
+    "unit": "px/s",
+    "calibrated": false,
+    "confidence": 0.45,
+    "note": "Uncalibrated image-plane estimate"
+   },
+   "max_speed": {
+    "value": 548.839,
+    "unit": "px/s",
+    "calibrated": false,
+    "confidence": 0.4,
+    "note": "Uncalibrated image-plane estimate"
+   },
+   "average_position": [
+    643.3,
+    409.7
+   ],
+   "direction_deg": 103.6,
+   "calibrated": false,
+   "positions": [
+    [
+     657.0,
+     287.7
+    ],
+    [
+     657.3,
+     289.1
+    ],
+    [
+     657.6,
+     289.9
+    ],
+    [
+     657.9,
+     290.9
+    ],
+    [
+     657.6,
+     292.1
+    ],
+    [
+     656.9,
+     293.0
+    ],
+    [
+     656.3,
+     293.3
+    ],
+    [
+     655.6,
+     293.3
+    ],
+    [
+     654.9,
+     293.5
+    ],
+    [
+     653.3,
+     295.4
+    ],
+    [
+     651.8,
+     298.1
+    ],
+    [
+     650.4,
+     301.7
+    ],
+    [
+     648.1,
+     306.0
+    ],
+    [
+     646.4,
+     310.6
+    ],
+    [
+     644.4,
+     318.5
+    ],
+    [
+     642.4,
+     326.1
+    ],
+    [
+     640.4,
+     334.0
+    ],
+    [
+     637.9,
+     341.0
+    ],
+    [
+     634.8,
+     348.2
+    ],
+    [
+     630.6,
+     354.7
+    ],
+    [
+     626.9,
+     359.4
+    ],
+    [
+     626.0,
+     367.6
+    ],
+    [
+     624.9,
+     379.6
+    ],
+    [
+     624.9,
+     391.5
+    ],
+    [
+     625.5,
+     407.2
+    ],
+    [
+     627.8,
+     425.7
+    ],
+    [
+     630.9,
+     441.2
+    ],
+    [
+     635.6,
+     460.3
+    ],
+    [
+     640.6,
+     478.4
+    ],
+    [
+     646.2,
+     499.2
+    ],
+    [
+     650.6,
+     519.6
+    ],
+    [
+     643.0,
+     542.1
+    ],
+    [
+     664.3,
+     560.3
+    ],
+    [
+     674.1,
+     570.2
+    ],
+    [
+     682.2,
+     574.7
+    ],
+    [
+     650.9,
+     581.0
+    ],
+    [
+     652.9,
+     577.9
+    ],
+    [
+     630.0,
+     579.6
+    ],
+    [
+     633.1,
+     579.5
+    ],
+    [
+     620.9,
+     576.1
+    ]
+   ]
+  },
+  {
+   "track_id": 138,
+   "label": "batsman",
+   "display_name": "Batsman #138",
+   "frames_tracked": 11,
+   "duration_s": 0.4,
+   "distance": {
+    "value": 344.371,
+    "unit": "px",
+    "calibrated": false,
+    "confidence": 0.45,
+    "note": "Pixel distance. Not comparable between players at different depths in the frame \u2014 calibrate the camera for metres."
+   },
+   "mean_speed": {
+    "value": 860.926,
+    "unit": "px/s",
+    "calibrated": false,
+    "confidence": 0.45,
+    "note": "Uncalibrated image-plane estimate"
+   },
+   "max_speed": {
+    "value": 1078.32,
+    "unit": "px/s",
+    "calibrated": false,
+    "confidence": 0.4,
+    "note": "Uncalibrated image-plane estimate"
+   },
+   "average_position": [
+    783.9,
+    502.8
+   ],
+   "direction_deg": 57.2,
+   "calibrated": false,
+   "positions": [
+    [
+     692.7,
+     365.9
+    ],
+    [
+     702.9,
+     380.4
+    ],
+    [
+     720.6,
+     403.6
+    ],
+    [
+     739.3,
+     433.5
+    ],
+    [
+     760.7,
+     465.6
+    ],
+    [
+     783.6,
+     502.7
+    ],
+    [
+     806.5,
+     537.5
+    ],
+    [
+     827.3,
+     571.5
+    ],
+    [
+     845.4,
+     604.0
+    ],
+    [
+     863.9,
+     630.0
+    ],
+    [
+     880.2,
+     636.0
+    ]
+   ]
+  },
+  {
+   "track_id": 64,
+   "label": "batsman",
+   "display_name": "Batsman #64",
+   "frames_tracked": 34,
+   "duration_s": 1.32,
+   "distance": {
+    "value": 315.25,
+    "unit": "px",
+    "calibrated": false,
+    "confidence": 0.45,
+    "note": "Pixel distance. Not comparable between players at different depths in the frame \u2014 calibrate the camera for metres."
+   },
+   "mean_speed": {
+    "value": 238.826,
+    "unit": "px/s",
+    "calibrated": false,
+    "confidence": 0.45,
+    "note": "Uncalibrated image-plane estimate"
+   },
+   "max_speed": {
+    "value": 522.53,
+    "unit": "px/s",
+    "calibrated": false,
+    "confidence": 0.4,
+    "note": "Uncalibrated image-plane estimate"
+   },
+   "average_position": [
+    573.6,
+    335.3
+   ],
+   "direction_deg": 103.1,
+   "calibrated": false,
+   "positions": [
+    [
+     595.3,
+     231.7
+    ],
+    [
+     595.3,
+     233.7
+    ],
+    [
+     595.3,
+     235.6
+    ],
+    [
+     595.3,
+     237.2
+    ],
+    [
+     596.8,
+     238.6
+    ],
+    [
+     597.7,
+     241.7
+    ],
+    [
+     599.0,
+     245.1
+    ],
+    [
+     599.9,
+     249.8
+    ],
+    [
+     600.2,
+     255.3
+    ],
+    [
+     601.2,
+     261.1
+    ],
+    [
+     600.1,
+     266.0
+    ],
+    [
+     598.4,
+     272.1
+    ],
+    [
+     599.0,
+     278.1
+    ],
+    [
+     598.0,
+     285.0
+    ],
+    [
+     598.4,
+     291.2
+    ],
+    [
+     597.3,
+     297.8
+    ],
+    [
+     594.7,
+     305.8
+    ],
+    [
+     591.5,
+     313.7
+    ],
+    [
+     585.1,
+     326.9
+    ],
+    [
+     578.6,
+     335.6
+    ],
+    [
+     574.5,
+     349.3
+    ],
+    [
+     570.8,
+     363.4
+    ],
+    [
+     569.1,
+     376.7
+    ],
+    [
+     565.1,
+     390.9
+    ],
+    [
+     565.8,
+     403.3
+    ],
+    [
+     553.4,
+     416.5
+    ],
+    [
+     526.2,
+     429.3
+    ],
+    [
+     504.7,
+     446.6
+    ],
+    [
+     501.8,
+     457.1
+    ],
+    [
+     511.4,
+     464.1
+    ],
+    [
+     520.7,
+     468.7
+    ],
+    [
+     528.9,
+     473.9
+    ],
+    [
+     542.5,
+     476.8
+    ],
+    [
+     549.0,
+     480.8
+    ]
+   ]
+  },
+  {
+   "track_id": 130,
+   "label": "batsman",
+   "display_name": "Batsman #130",
+   "frames_tracked": 33,
+   "duration_s": 1.28,
+   "distance": {
+    "value": 311.772,
+    "unit": "px",
+    "calibrated": false,
+    "confidence": 0.45,
+    "note": "Pixel distance. Not comparable between players at different depths in the frame \u2014 calibrate the camera for metres."
+   },
+   "mean_speed": {
+    "value": 243.572,
+    "unit": "px/s",
+    "calibrated": false,
+    "confidence": 0.45,
+    "note": "Uncalibrated image-plane estimate"
+   },
+   "max_speed": {
+    "value": 613.29,
+    "unit": "px/s",
+    "calibrated": false,
+    "confidence": 0.4,
+    "note": "Uncalibrated image-plane estimate"
+   },
+   "average_position": [
+    628.4,
+    300.1
+   ],
+   "direction_deg": 101.2,
+   "calibrated": false,
+   "positions": [
+    [
+     643.3,
+     242.0
+    ],
+    [
+     643.3,
+     241.1
+    ],
+    [
+     642.3,
+     239.9
+    ],
+    [
+     641.5,
+     238.3
+    ],
+    [
+     640.2,
+     236.9
+    ],
+    [
+     639.6,
+     234.5
+    ],
+    [
+     639.4,
+     233.3
+    ],
+    [
+     639.2,
+     230.8
+    ],
+    [
+     638.6,
+     228.7
+    ],
+    [
+     638.0,
+     228.2
+    ],
+    [
+     636.9,
+     228.5
+    ],
+    [
+     634.3,
+     228.3
+    ],
+    [
+     633.4,
+     228.5
+    ],
+    [
+     631.5,
+     229.4
+    ],
+    [
+     629.1,
+     231.1
+    ],
+    [
+     627.3,
+     233.3
+    ],
+    [
+     627.3,
+     237.6
+    ],
+    [
+     626.9,
+     244.1
+    ],
+    [
+     626.8,
+     252.7
+    ],
+    [
+     625.7,
+     263.6
+    ],
+    [
+     625.1,
+     276.1
+    ],
+    [
+     624.1,
+     292.4
+    ],
+    [
+     622.0,
+     311.1
+    ],
+    [
+     621.0,
+     330.7
+    ],
+    [
+     622.1,
+     357.3
+    ],
+    [
+     620.4,
+     381.3
+    ],
+    [
+     618.5,
+     402.2
+    ],
+    [
+     616.1,
+     420.2
+    ],
+    [
+     616.9,
+     438.4
+    ],
+    [
+     612.6,
+     467.2
+    ],
+    [
+     610.1,
+     489.1
+    ],
+    [
+     609.9,
+     482.0
+    ],
+    [
+     613.3,
+     524.6
+    ]
+   ]
+  }
+ ],
+ "movement_summary": {
+  "n_players": null,
+  "n_tracks": 57,
+  "n_shots": 15,
+  "edited": true,
+  "calibrated": false,
+  "unit": "px",
+  "total_distance": 11061.3,
+  "mean_distance": 194.1,
+  "max_distance": 570.6,
+  "mean_speed": 209.41,
+  "most_active": "Batsman #155",
+  "note": "Pixel-space totals: not physically comparable across players at different distances from the camera. This video contains 15 scenes. Tracks do not cross a cut and people are not re-identified across one, so each row is a track, not a person, and anyone appearing in several scenes is counted several times. The totals aggregate unrelated scenes and are not a team's workload."
+ },
+ "technique_score": {
+  "available": true,
+  "components": {
+   "bat_swing": 45.8,
+   "footwork": 55.2,
+   "balance": 100.0,
+   "rotation": 14.9,
+   "head_position": 0.0
+  },
+  "overall": 43.2,
+  "confidence": 0.952,
+  "validated": false,
+  "note": "Prototype heuristic. Thresholds are general coaching guidelines, not validated against expert assessment, and are derived from a single uncalibrated camera. Use for relative comparison over time, not as a coaching verdict."
+ },
+ "shot_timeline": [
+  {
+   "shot_id": 0,
+   "time": 0.0,
+   "end_time": 1.28,
+   "shot": "Straight Drive",
+   "shot_key": "straight",
+   "confidence": 0.36,
+   "attacking": true
+  },
+  {
+   "shot_id": 1,
+   "time": 2.32,
+   "end_time": 3.32,
+   "shot": "Cover Drive",
+   "shot_key": "cover",
+   "confidence": 0.91,
+   "attacking": true
+  },
+  {
+   "shot_id": 2,
+   "time": 3.36,
+   "end_time": 4.64,
+   "shot": "Square Cut",
+   "shot_key": "square_cut",
+   "confidence": 0.952,
+   "attacking": true
+  },
+  {
+   "shot_id": 3,
+   "time": 5.72,
+   "end_time": 7.0,
+   "shot": "Pull",
+   "shot_key": "pull",
+   "confidence": 0.535,
+   "attacking": true
+  },
+  {
+   "shot_id": 4,
+   "time": 7.76,
+   "end_time": 9.04,
+   "shot": "Square Cut",
+   "shot_key": "square_cut",
+   "confidence": 0.957,
+   "attacking": true
+  },
+  {
+   "shot_id": 5,
+   "time": 9.76,
+   "end_time": 11.04,
+   "shot": "Late Cut",
+   "shot_key": "late_cut",
+   "confidence": 0.849,
+   "attacking": false
+  },
+  {
+   "shot_id": 6,
+   "time": 11.12,
+   "end_time": 11.76,
+   "shot": "Late Cut",
+   "shot_key": "late_cut",
+   "confidence": 0.514,
+   "attacking": false
+  },
+  {
+   "shot_id": 7,
+   "time": 11.8,
+   "end_time": 13.08,
+   "shot": "Sweep",
+   "shot_key": "sweep",
+   "confidence": 0.934,
+   "attacking": true
+  },
+  {
+   "shot_id": 8,
+   "time": 13.0,
+   "end_time": 14.28,
+   "shot": "Sweep",
+   "shot_key": "sweep",
+   "confidence": 0.909,
+   "attacking": true
+  },
+  {
+   "shot_id": 9,
+   "time": 14.96,
+   "end_time": 16.24,
+   "shot": "Defensive Shot",
+   "shot_key": "defense",
+   "confidence": 0.935,
+   "attacking": false
+  },
+  {
+   "shot_id": 10,
+   "time": 17.08,
+   "end_time": 18.12,
+   "shot": "Defensive Shot",
+   "shot_key": "defense",
+   "confidence": 0.93,
+   "attacking": false
+  },
+  {
+   "shot_id": 11,
+   "time": 18.16,
+   "end_time": 19.44,
+   "shot": "Pull",
+   "shot_key": "pull",
+   "confidence": 0.945,
+   "attacking": true
+  },
+  {
+   "shot_id": 12,
+   "time": 20.16,
+   "end_time": 21.44,
+   "shot": "Defensive Shot",
+   "shot_key": "defense",
+   "confidence": 0.899,
+   "attacking": false
+  },
+  {
+   "shot_id": 13,
+   "time": 21.36,
+   "end_time": 22.64,
+   "shot": "Defensive Shot",
+   "shot_key": "defense",
+   "confidence": 0.918,
+   "attacking": false
+  },
+  {
+   "shot_id": 15,
+   "time": 23.96,
+   "end_time": 25.24,
+   "shot": "Lofted Drive",
+   "shot_key": "lofted",
+   "confidence": 0.848,
+   "attacking": true
+  },
+  {
+   "shot_id": 16,
+   "time": 26.32,
+   "end_time": 27.56,
+   "shot": "Lofted Drive",
+   "shot_key": "lofted",
+   "confidence": 0.881,
+   "attacking": true
+  },
+  {
+   "shot_id": 17,
+   "time": 27.6,
+   "end_time": 28.88,
+   "shot": "Defensive Shot",
+   "shot_key": "defense",
+   "confidence": 0.916,
+   "attacking": false
+  },
+  {
+   "shot_id": 18,
+   "time": 28.8,
+   "end_time": 30.08,
+   "shot": "Defensive Shot",
+   "shot_key": "defense",
+   "confidence": 0.935,
+   "attacking": false
+  }
+ ],
+ "statistics": {
+  "exploratory": {
+   "n_deliveries": 16,
+   "n_with_shot": 8,
+   "n_with_runs": 0,
+   "n_with_speed": 16,
+   "shot_frequency": {
+    "late_cut": {
+     "count": 2,
+     "pct": 25.0
+    },
+    "lofted": {
+     "count": 2,
+     "pct": 25.0
+    },
+    "cover": {
+     "count": 1,
+     "pct": 12.5
+    },
+    "sweep": {
+     "count": 1,
+     "pct": 12.5
+    },
+    "pull": {
+     "count": 1,
+     "pct": 12.5
+    },
+    "defense": {
+     "count": 1,
+     "pct": 12.5
+    }
+   },
+   "speed": {
+    "unit": "px/s",
+    "calibrated": false,
+    "n": 16,
+    "mean": 867.155,
+    "std": 651.073,
+    "min": 196.222,
+    "p25": 455.346,
+    "median": 645.267,
+    "p75": 1010.179,
+    "max": 2303.165
+   }
+  },
+  "tests": [
+   {
+    "name": "speed_vs_shot_type",
+    "question": "Does ball speed affect which shot is played?",
+    "statistic": null,
+    "p_value": null,
+    "valid": false,
+    "conclusion": "Not enough data: 0 shot type(s) have at least 5 measured deliveries. Analyse more footage before drawing conclusions.",
+    "detail": {
+     "group_sizes": {
+      "cover": 1,
+      "late_cut": 2,
+      "sweep": 1,
+      "pull": 1,
+      "defense": 1,
+      "lofted": 2
+     }
+    }
+   },
+   {
+    "name": "shot_vs_outcome",
+    "question": "Does shot type affect scoring outcome?",
+    "statistic": null,
+    "p_value": null,
+    "valid": false,
+    "conclusion": "Not enough data: run outcomes are needed for at least two shot types. This system does not infer runs from video \u2014 supply ball-by-ball run data to enable this analysis.",
+    "detail": {
+     "n_with_runs": 0
+    }
+   }
+  ]
+ },
+ "ball_trajectories": [
+  {
+   "trajectory_id": 1,
+   "start_frame": 21,
+   "end_frame": 37,
+   "n_points": 17,
+   "detection_rate": 0.647,
+   "points": [
+    {
+     "frame": 21,
+     "timestamp": 0.84,
+     "x": 442.48,
+     "y": 328.36,
+     "confidence": 0.2006,
+     "interpolated": false,
+     "radius": 7.83
+    },
+    {
+     "frame": 22,
+     "timestamp": 0.88,
+     "x": 525.43,
+     "y": 347.18,
+     "confidence": 0.0802,
+     "interpolated": true,
+     "radius": 6.92
+    },
+    {
+     "frame": 23,
+     "timestamp": 0.92,
+     "x": 585.52,
+     "y": 366.09,
+     "confidence": 0.0802,
+     "interpolated": true,
+     "radius": 6.92
+    },
+    {
+     "frame": 24,
+     "timestamp": 0.96,
+     "x": 629.62,
+     "y": 385.05,
+     "confidence": 0.3225,
+     "interpolated": false,
+     "radius": 6.0
+    },
+    {
+     "frame": 25,
+     "timestamp": 1.0,
+     "x": 632.91,
+     "y": 401.9,
+     "confidence": 0.0633,
+     "interpolated": true,
+     "radius": 7.0
+    },
+    {
+     "frame": 26,
+     "timestamp": 1.04,
+     "x": 616.95,
+     "y": 430.22,
+     "confidence": 0.1582,
+     "interpolated": false,
+     "radius": 8.0
+    },
+    {
+     "frame": 27,
+     "timestamp": 1.08,
+     "x": 610.06,
+     "y": 463.11,
+     "confidence": 0.3774,
+     "interpolated": false,
+     "radius": 7.33
+    },
+    {
+     "frame": 28,
+     "timestamp": 1.12,
+     "x": 637.47,
+     "y": 485.43,
+     "confidence": 0.7461,
+     "interpolated": false,
+     "radius": 8.0
+    },
+    {
+     "frame": 29,
+     "timestamp": 1.16,
+     "x": 702.06,
+     "y": 494.0,
+     "confidence": 0.1409,
+     "interpolated": true,
+     "radius": 6.0
+    },
+    {
+     "frame": 30,
+     "timestamp": 1.2,
+     "x": 796.15,
+     "y": 472.97,
+     "confidence": 0.3523,
+     "interpolated": false,
+     "radius": 4.0
+    },
+    {
+     "frame": 31,
+     "timestamp": 1.24,
+     "x": 883.48,
+     "y": 416.51,
+     "confidence": 0.0975,
+     "interpolated": true,
+     "radius": 3.33
+    },
+    {
+     "frame": 32,
+     "timestamp": 1.28,
+     "x": 977.82,
+     "y": 327.7,
+     "confidence": 0.0975,
+     "interpolated": true,
+     "radius": 3.33
+    },
+    {
+     "frame": 33,
+     "timestamp": 1.32,
+     "x": 1045.83,
+     "y": 270.73,
+     "confidence": 0.2437,
+     "interpolated": false,
+     "radius": 2.67
+    },
+    {
+     "frame": 34,
+     "timestamp": 1.36,
+     "x": 1073.68,
+     "y": 248.6,
+     "confidence": 0.1541,
+     "interpolated": false,
+     "radius": 4.0
+    },
+    {
+     "frame": 35,
+     "timestamp": 1.4,
+     "x": 1071.12,
+     "y": 252.27,
+     "confidence": 0.2878,
+     "interpolated": false,
+     "radius": 3.5
+    },
+    {
+     "frame": 36,
+     "timestamp": 1.44,
+     "x": 1072.76,
+     "y": 251.39,
+     "confidence": 0.3757,
+     "interpolated": false,
+     "radius": 3.5
+    },
+    {
+     "frame": 37,
+     "timestamp": 1.48,
+     "x": 1071.54,
+     "y": 251.93,
+     "confidence": 0.1321,
+     "interpolated": false,
+     "radius": 4.0
+    }
+   ],
+   "bounces": [
+    {
+     "frame": 28,
+     "x": 637.5,
+     "y": 485.4
+    }
+   ],
+   "speed": {
+    "trajectory_id": 1,
+    "n_samples": 10,
+    "calibrated": false,
+    "mean_speed": {
+     "value": 1304.889,
+     "unit": "px/s",
+     "calibrated": false,
+     "confidence": 0.6,
+     "note": "Image-plane velocity. Not km/h \u2014 calibrate the camera for physical units."
+    },
+    "max_speed": {
+     "value": 2677.587,
+     "unit": "px/s",
+     "calibrated": false,
+     "confidence": 0.6,
+     "note": "Image-plane velocity. Not km/h \u2014 calibrate the camera for physical units."
+    },
+    "release_speed": {
+     "value": 2150.223,
+     "unit": "px/s",
+     "calibrated": false,
+     "confidence": 0.6,
+     "note": "Image-plane velocity. Not km/h \u2014 calibrate the camera for physical units."
+    }
+   }
+  },
+  {
+   "trajectory_id": 2,
+   "start_frame": 58,
+   "end_frame": 72,
+   "n_points": 15,
+   "detection_rate": 0.933,
+   "points": [
+    {
+     "frame": 58,
+     "timestamp": 2.32,
+     "x": 609.6,
+     "y": 246.35,
+     "confidence": 0.1968,
+     "interpolated": false,
+     "radius": 3.33
+    },
+    {
+     "frame": 59,
+     "timestamp": 2.36,
+     "x": 589.6,
+     "y": 248.66,
+     "confidence": 0.251,
+     "interpolated": false,
+     "radius": 3.67
+    },
+    {
+     "frame": 60,
+     "timestamp": 2.4,
+     "x": 570.93,
+     "y": 254.58,
+     "confidence": 0.1004,
+     "interpolated": true,
+     "radius": 4.67
+    },
+    {
+     "frame": 61,
+     "timestamp": 2.44,
+     "x": 546.61,
+     "y": 262.07,
+     "confidence": 0.8364,
+     "interpolated": false,
+     "radius": 5.67
+    },
+    {
+     "frame": 62,
+     "timestamp": 2.48,
+     "x": 540.91,
+     "y": 278.28,
+     "confidence": 0.7744,
+     "interpolated": false,
+     "radius": 5.67
+    },
+    {
+     "frame": 63,
+     "timestamp": 2.52,
+     "x": 546.03,
+     "y": 302.36,
+     "confidence": 0.813,
+     "interpolated": false,
+     "radius": 5.67
+    },
+    {
+     "frame": 64,
+     "timestamp": 2.56,
+     "x": 547.28,
+     "y": 328.61,
+     "confidence": 0.7842,
+     "interpolated": false,
+     "radius": 5.67
+    },
+    {
+     "frame": 65,
+     "timestamp": 2.6,
+     "x": 548.5,
+     "y": 358.0,
+     "confidence": 0.7866,
+     "interpolated": false,
+     "radius": 6.0
+    },
+    {
+     "frame": 66,
+     "timestamp": 2.64,
+     "x": 550.0,
+     "y": 390.78,
+     "confidence": 0.7852,
+     "interpolated": false,
+     "radius": 6.0
+    },
+    {
+     "frame": 67,
+     "timestamp": 2.68,
+     "x": 551.13,
+     "y": 426.97,
+     "confidence": 0.8115,
+     "interpolated": false,
+     "radius": 6.33
+    },
+    {
+     "frame": 68,
+     "timestamp": 2.72,
+     "x": 551.33,
+     "y": 469.2,
+     "confidence": 0.792,
+     "interpolated": false,
+     "radius": 6.67
+    },
+    {
+     "frame": 69,
+     "timestamp": 2.76,
+     "x": 551.45,
+     "y": 503.63,
+     "confidence": 0.8081,
+     "interpolated": false,
+     "radius": 6.67
+    },
+    {
+     "frame": 70,
+     "timestamp": 2.8,
+     "x": 555.58,
+     "y": 508.31,
+     "confidence": 0.8174,
+     "interpolated": false,
+     "radius": 6.67
+    },
+    {
+     "frame": 71,
+     "timestamp": 2.84,
+     "x": 546.59,
+     "y": 493.92,
+     "confidence": 0.7622,
+     "interpolated": false,
+     "radius": 7.67
+    },
+    {
+     "frame": 72,
+     "timestamp": 2.88,
+     "x": 529.22,
+     "y": 457.15,
+     "confidence": 0.8267,
+     "interpolated": false,
+     "radius": 10.67
+    }
+   ],
+   "bounces": [
+    {
+     "frame": 70,
+     "x": 555.6,
+     "y": 508.3
+    }
+   ],
+   "speed": {
+    "trajectory_id": 2,
+    "n_samples": 13,
+    "calibrated": false,
+    "mean_speed": {
+     "value": 664.693,
+     "unit": "px/s",
+     "calibrated": false,
+     "confidence": 0.6,
+     "note": "Image-plane velocity. Not km/h \u2014 calibrate the camera for physical units."
+    },
+    "max_speed": {
+     "value": 1055.726,
+     "unit": "px/s",
+     "calibrated": false,
+     "confidence": 0.6,
+     "note": "Image-plane velocity. Not km/h \u2014 calibrate the camera for physical units."
+    },
+    "release_speed": {
+     "value": 910.507,
+     "unit": "px/s",
+     "calibrated": false,
+     "confidence": 0.6,
+     "note": "Image-plane velocity. Not km/h \u2014 calibrate the camera for physical units."
+    }
+   }
+  },
+  {
+   "trajectory_id": 3,
+   "start_frame": 95,
+   "end_frame": 109,
+   "n_points": 15,
+   "detection_rate": 0.933,
+   "points": [
+    {
+     "frame": 95,
+     "timestamp": 3.8,
+     "x": 556.55,
+     "y": 333.05,
+     "confidence": 0.792,
+     "interpolated": false,
+     "radius": 4.67
+    },
+    {
+     "frame": 96,
+     "timestamp": 3.84,
+     "x": 564.32,
+     "y": 335.88,
+     "confidence": 0.6636,
+     "interpolated": false,
+     "radius": 5.0
+    },
+    {
+     "frame": 97,
+     "timestamp": 3.88,
+     "x": 572.38,
+     "y": 342.42,
+     "confidence": 0.7881,
+     "interpolated": false,
+     "radius": 4.67
+    },
+    {
+     "frame": 98,
+     "timestamp": 3.92,
+     "x": 580.7,
+     "y": 352.78,
+     "confidence": 0.7417,
+     "interpolated": false,
+     "radius": 5.67
+    },
+    {
+     "frame": 99,
+     "timestamp": 3.96,
+     "x": 589.5,
+     "y": 366.35,
+     "confidence": 0.709,
+     "interpolated": false,
+     "radius": 6.67
+    },
+    {
+     "frame": 100,
+     "timestamp": 4.0,
+     "x": 599.67,
+     "y": 382.84,
+     "confidence": 0.7661,
+     "interpolated": false,
+     "radius": 5.33
+    },
+    {
+     "frame": 101,
+     "timestamp": 4.04,
+     "x": 610.38,
+     "y": 402.72,
+     "confidence": 0.7124,
+     "interpolated": false,
+     "radius": 5.33
+    },
+    {
+     "frame": 102,
+     "timestamp": 4.08,
+     "x": 621.65,
+     "y": 426.35,
+     "confidence": 0.7373,
+     "interpolated": false,
+     "radius": 5.0
+    },
+    {
+     "frame": 103,
+     "timestamp": 4.12,
+     "x": 633.9,
+     "y": 458.59,
+     "confidence": 0.8115,
+     "interpolated": false,
+     "radius": 6.67
+    },
+    {
+     "frame": 104,
+     "timestamp": 4.16,
+     "x": 647.36,
+     "y": 479.55,
+     "confidence": 0.3594,
+     "interpolated": false,
+     "radius": 6.67
+    },
+    {
+     "frame": 105,
+     "timestamp": 4.2,
+     "x": 661.25,
+     "y": 482.11,
+     "confidence": 0.1438,
+     "interpolated": true,
+     "radius": 7.0
+    },
+    {
+     "frame": 106,
+     "timestamp": 4.24,
+     "x": 674.49,
+     "y": 464.07,
+     "confidence": 0.7705,
+     "interpolated": false,
+     "radius": 7.33
+    },
+    {
+     "frame": 107,
+     "timestamp": 4.28,
+     "x": 688.03,
+     "y": 444.28,
+     "confidence": 0.3398,
+     "interpolated": false,
+     "radius": 6.67
+    },
+    {
+     "frame": 108,
+     "timestamp": 4.32,
+     "x": 702.37,
+     "y": 423.89,
+     "confidence": 0.7231,
+     "interpolated": false,
+     "radius": 6.67
+    },
+    {
+     "frame": 109,
+     "timestamp": 4.36,
+     "x": 717.37,
+     "y": 401.45,
+     "confidence": 0.7705,
+     "interpolated": false,
+     "radius": 8.0
+    }
+   ],
+   "bounces": [
+    {
+     "frame": 104,
+     "x": 647.4,
+     "y": 479.6
+    }
+   ],
+   "speed": {
+    "trajectory_id": 3,
+    "n_samples": 13,
+    "calibrated": false,
+    "mean_speed": {
+     "value": 504.952,
+     "unit": "px/s",
+     "calibrated": false,
+     "confidence": 0.6,
+     "note": "Image-plane velocity. Not km/h \u2014 calibrate the camera for physical units."
+    },
+    "max_speed": {
+     "value": 862.086,
+     "unit": "px/s",
+     "calibrated": false,
+     "confidence": 0.6,
+     "note": "Image-plane velocity. Not km/h \u2014 calibrate the camera for physical units."
+    },
+    "release_speed": {
+     "value": 676.034,
+     "unit": "px/s",
+     "calibrated": false,
+     "confidence": 0.6,
+     "note": "Image-plane velocity. Not km/h \u2014 calibrate the camera for physical units."
+    }
+   }
+  },
+  {
+   "trajectory_id": 4,
+   "start_frame": 121,
+   "end_frame": 137,
+   "n_points": 17,
+   "detection_rate": 0.588,
+   "points": [
+    {
+     "frame": 121,
+     "timestamp": 4.84,
+     "x": 1135.64,
+     "y": 350.74,
+     "confidence": 0.4263,
+     "interpolated": false,
+     "radius": 4.0
+    },
+    {
+     "frame": 122,
+     "timestamp": 4.88,
+     "x": 1127.05,
+     "y": 362.56,
+     "confidence": 0.4226,
+     "interpolated": false,
+     "radius": 4.0
+    },
+    {
+     "frame": 123,
+     "timestamp": 4.92,
+     "x": 1115.03,
+     "y": 374.86,
+     "confidence": 0.0511,
+     "interpolated": true,
+     "radius": 4.0
+    },
+    {
+     "frame": 124,
+     "timestamp": 4.96,
+     "x": 1099.26,
+     "y": 387.79,
+     "confidence": 0.1277,
+     "interpolated": false,
+     "radius": 4.0
+    },
+    {
+     "frame": 125,
+     "timestamp": 5.0,
+     "x": 1080.72,
+     "y": 400.29,
+     "confidence": 0.1217,
+     "interpolated": false,
+     "radius": 4.0
+    },
+    {
+     "frame": 126,
+     "timestamp": 5.04,
+     "x": 1059.62,
+     "y": 412.51,
+     "confidence": 0.1755,
+     "interpolated": false,
+     "radius": 4.0
+    },
+    {
+     "frame": 127,
+     "timestamp": 5.08,
+     "x": 1038.95,
+     "y": 425.64,
+     "confidence": 0.0667,
+     "interpolated": true,
+     "radius": 3.33
+    },
+    {
+     "frame": 128,
+     "timestamp": 5.12,
+     "x": 1017.31,
+     "y": 435.1,
+     "confidence": 0.1666,
+     "interpolated": false,
+     "radius": 2.67
+    },
+    {
+     "frame": 129,
+     "timestamp": 5.16,
+     "x": 993.45,
+     "y": 438.4,
+     "confidence": 0.0667,
+     "interpolated": true,
+     "radius": 3.0
+    },
+    {
+     "frame": 130,
+     "timestamp": 5.2,
+     "x": 969.07,
+     "y": 435.98,
+     "confidence": 0.3523,
+     "interpolated": false,
+     "radius": 3.33
+    },
+    {
+     "frame": 131,
+     "timestamp": 5.24,
+     "x": 946.26,
+     "y": 433.31,
+     "confidence": 0.314,
+     "interpolated": false,
+     "radius": 3.67
+    },
+    {
+     "frame": 132,
+     "timestamp": 5.28,
+     "x": 925.87,
+     "y": 430.96,
+     "confidence": 0.1251,
+     "interpolated": false,
+     "radius": 2.67
+    },
+    {
+     "frame": 133,
+     "timestamp": 5.32,
+     "x": 907.17,
+     "y": 430.53,
+     "confidence": 0.05,
+     "interpolated": true,
+     "radius": 2.67
+    },
+    {
+     "frame": 134,
+     "timestamp": 5.36,
+     "x": 889.6,
+     "y": 430.8,
+     "confidence": 0.05,
+     "interpolated": true,
+     "radius": 2.67
+    },
+    {
+     "frame": 135,
+     "timestamp": 5.4,
+     "x": 871.73,
+     "y": 430.87,
+     "confidence": 0.05,
+     "interpolated": true,
+     "radius": 2.67
+    },
+    {
+     "frame": 136,
+     "timestamp": 5.44,
+     "x": 853.87,
+     "y": 430.93,
+     "confidence": 0.05,
+     "interpolated": true,
+     "radius": 2.67
+    },
+    {
+     "frame": 137,
+     "timestamp": 5.48,
+     "x": 836.0,
+     "y": 431.0,
+     "confidence": 0.1302,
+     "interpolated": false,
+     "radius": 2.67
+    }
+   ],
+   "bounces": [],
+   "speed": {
+    "trajectory_id": 4,
+    "n_samples": 9,
+    "calibrated": false,
+    "mean_speed": {
+     "value": 513.219,
+     "unit": "px/s",
+     "calibrated": false,
+     "confidence": 0.6,
+     "note": "Image-plane velocity. Not km/h \u2014 calibrate the camera for physical units."
+    },
+    "max_speed": {
+     "value": 609.789,
+     "unit": "px/s",
+     "calibrated": false,
+     "confidence": 0.6,
+     "note": "Image-plane velocity. Not km/h \u2014 calibrate the camera for physical units."
+    },
+    "release_speed": {
+     "value": 603.029,
+     "unit": "px/s",
+     "calibrated": false,
+     "confidence": 0.6,
+     "note": "Image-plane velocity. Not km/h \u2014 calibrate the camera for physical units."
+    }
+   }
+  },
+  {
+   "trajectory_id": 6,
+   "start_frame": 162,
+   "end_frame": 178,
+   "n_points": 17,
+   "detection_rate": 0.588,
+   "points": [
+    {
+     "frame": 162,
+     "timestamp": 6.48,
+     "x": 579.58,
+     "y": 316.91,
+     "confidence": 0.2942,
+     "interpolated": false,
+     "radius": 3.67
+    },
+    {
+     "frame": 163,
+     "timestamp": 6.52,
+     "x": 581.03,
+     "y": 295.38,
+     "confidence": 0.0833,
+     "interpolated": true,
+     "radius": 5.5
+    },
+    {
+     "frame": 164,
+     "timestamp": 6.56,
+     "x": 586.64,
+     "y": 277.98,
+     "confidence": 0.0833,
+     "interpolated": true,
+     "radius": 5.5
+    },
+    {
+     "frame": 165,
+     "timestamp": 6.6,
+     "x": 595.16,
+     "y": 263.48,
+     "confidence": 0.2081,
+     "interpolated": false,
+     "radius": 7.33
+    },
+    {
+     "frame": 166,
+     "timestamp": 6.64,
+     "x": 606.01,
+     "y": 259.11,
+     "confidence": 0.0833,
+     "interpolated": true,
+     "radius": 9.42
+    },
+    {
+     "frame": 167,
+     "timestamp": 6.68,
+     "x": 640.82,
+     "y": 247.3,
+     "confidence": 0.3794,
+     "interpolated": false,
+     "radius": 11.5
+    },
+    {
+     "frame": 168,
+     "timestamp": 6.72,
+     "x": 701.89,
+     "y": 215.76,
+     "confidence": 0.1518,
+     "interpolated": true,
+     "radius": 9.42
+    },
+    {
+     "frame": 169,
+     "timestamp": 6.76,
+     "x": 778.78,
+     "y": 175.94,
+     "confidence": 0.6758,
+     "interpolated": false,
+     "radius": 7.33
+    },
+    {
+     "frame": 170,
+     "timestamp": 6.8,
+     "x": 849.09,
+     "y": 143.16,
+     "confidence": 0.8335,
+     "interpolated": false,
+     "radius": 8.0
+    },
+    {
+     "frame": 171,
+     "timestamp": 6.84,
+     "x": 922.95,
+     "y": 110.27,
+     "confidence": 0.7676,
+     "interpolated": false,
+     "radius": 9.33
+    },
+    {
+     "frame": 172,
+     "timestamp": 6.88,
+     "x": 1010.9,
+     "y": 68.76,
+     "confidence": 0.8364,
+     "interpolated": false,
+     "radius": 8.0
+    },
+    {
+     "frame": 173,
+     "timestamp": 6.92,
+     "x": 1100.24,
+     "y": 27.82,
+     "confidence": 0.604,
+     "interpolated": false,
+     "radius": 9.33
+    },
+    {
+     "frame": 174,
+     "timestamp": 6.96,
+     "x": 1132.51,
+     "y": 12.92,
+     "confidence": 0.385,
+     "interpolated": false,
+     "radius": 10.67
+    },
+    {
+     "frame": 175,
+     "timestamp": 7.0,
+     "x": 1095.24,
+     "y": 28.77,
+     "confidence": 0.154,
+     "interpolated": true,
+     "radius": 8.0
+    },
+    {
+     "frame": 176,
+     "timestamp": 7.04,
+     "x": 1023.33,
+     "y": 58.42,
+     "confidence": 0.154,
+     "interpolated": true,
+     "radius": 8.0
+    },
+    {
+     "frame": 177,
+     "timestamp": 7.08,
+     "x": 961.0,
+     "y": 84.13,
+     "confidence": 0.154,
+     "interpolated": true,
+     "radius": 8.0
+    },
+    {
+     "frame": 178,
+     "timestamp": 7.12,
+     "x": 898.67,
+     "y": 109.83,
+     "confidence": 0.686,
+     "interpolated": false,
+     "radius": 5.33
+    }
+   ],
+   "bounces": [],
+   "speed": {
+    "trajectory_id": 6,
+    "n_samples": 9,
+    "calibrated": false,
+    "mean_speed": {
+     "value": 1409.46,
+     "unit": "px/s",
+     "calibrated": false,
+     "confidence": 0.6,
+     "note": "Image-plane velocity. Not km/h \u2014 calibrate the camera for physical units."
+    },
+    "max_speed": {
+     "value": 2456.897,
+     "unit": "px/s",
+     "calibrated": false,
+     "confidence": 0.6,
+     "note": "Image-plane velocity. Not km/h \u2014 calibrate the camera for physical units."
+    },
+    "release_speed": {
+     "value": 2303.165,
+     "unit": "px/s",
+     "calibrated": false,
+     "confidence": 0.6,
+     "note": "Image-plane velocity. Not km/h \u2014 calibrate the camera for physical units."
+    }
+   }
+  },
+  {
+   "trajectory_id": 8,
+   "start_frame": 244,
+   "end_frame": 255,
+   "n_points": 12,
+   "detection_rate": 0.833,
+   "points": [
+    {
+     "frame": 244,
+     "timestamp": 9.76,
+     "x": 668.01,
+     "y": 84.02,
+     "confidence": 0.2659,
+     "interpolated": false,
+     "radius": 4.08
+    },
+    {
+     "frame": 245,
+     "timestamp": 9.8,
+     "x": 668.03,
+     "y": 84.78,
+     "confidence": 0.5908,
+     "interpolated": false,
+     "radius": 3.33
+    },
+    {
+     "frame": 246,
+     "timestamp": 9.84,
+     "x": 668.19,
+     "y": 85.93,
+     "confidence": 0.4688,
+     "interpolated": false,
+     "radius": 3.33
+    },
+    {
+     "frame": 247,
+     "timestamp": 9.88,
+     "x": 668.52,
+     "y": 87.54,
+     "confidence": 0.5508,
+     "interpolated": false,
+     "radius": 3.33
+    },
+    {
+     "frame": 248,
+     "timestamp": 9.92,
+     "x": 668.86,
+     "y": 89.18,
+     "confidence": 0.2069,
+     "interpolated": false,
+     "radius": 3.0
+    },
+    {
+     "frame": 249,
+     "timestamp": 9.96,
+     "x": 674.44,
+     "y": 82.89,
+     "confidence": 0.0729,
+     "interpolated": true,
+     "radius": 3.17
+    },
+    {
+     "frame": 250,
+     "timestamp": 10.0,
+     "x": 658.88,
+     "y": 106.36,
+     "confidence": 0.1824,
+     "interpolated": false,
+     "radius": 3.33
+    },
+    {
+     "frame": 251,
+     "timestamp": 10.04,
+     "x": 608.26,
+     "y": 181.29,
+     "confidence": 0.0729,
+     "interpolated": true,
+     "radius": 4.5
+    },
+    {
+     "frame": 252,
+     "timestamp": 10.08,
+     "x": 558.61,
+     "y": 250.44,
+     "confidence": 0.5039,
+     "interpolated": false,
+     "radius": 5.67
+    },
+    {
+     "frame": 253,
+     "timestamp": 10.12,
+     "x": 535.48,
+     "y": 277.88,
+     "confidence": 0.7661,
+     "interpolated": false,
+     "radius": 4.33
+    },
+    {
+     "frame": 254,
+     "timestamp": 10.16,
+     "x": 573.69,
+     "y": 222.36,
+     "confidence": 0.7124,
+     "interpolated": false,
+     "radius": 4.67
+    },
+    {
+     "frame": 255,
+     "timestamp": 10.2,
+     "x": 662.52,
+     "y": 96.79,
+     "confidence": 0.1836,
+     "interpolated": false,
+     "radius": 3.33
+    }
+   ],
+   "bounces": [
+    {
+     "frame": 253,
+     "x": 535.5,
+     "y": 277.9
+    }
+   ],
+   "speed": {
+    "trajectory_id": 8,
+    "n_samples": 6,
+    "calibrated": false,
+    "mean_speed": {
+     "value": 217.853,
+     "unit": "px/s",
+     "calibrated": false,
+     "confidence": 0.6,
+     "note": "Image-plane velocity. Not km/h \u2014 calibrate the camera for physical units."
+    },
+    "max_speed": {
+     "value": 897.232,
+     "unit": "px/s",
+     "calibrated": false,
+     "confidence": 0.6,
+     "note": "Image-plane velocity. Not km/h \u2014 calibrate the camera for physical units."
+    },
+    "release_speed": {
+     "value": 464.692,
+     "unit": "px/s",
+     "calibrated": false,
+     "confidence": 0.6,
+     "note": "Image-plane velocity. Not km/h \u2014 calibrate the camera for physical units."
+    }
+   }
+  }
+ ],
+ "fielding_positions": [
+  {
+   "track_id": 33,
+   "label": "wicket_keeper",
+   "display_name": "Wicket Keeper #33",
+   "x": 607.4,
+   "y": 156.5,
+   "activity": 221.2,
+   "unit": "px"
+  },
+  {
+   "track_id": 126,
+   "label": "wicket_keeper",
+   "display_name": "Wicket Keeper #126",
+   "x": 570.2,
+   "y": 160.1,
+   "activity": 167.7,
+   "unit": "px"
+  },
+  {
+   "track_id": 90,
+   "label": "fielder",
+   "display_name": "Fielder #90",
+   "x": 782.2,
+   "y": 505.3,
+   "activity": 92.7,
+   "unit": "px"
+  },
+  {
+   "track_id": 92,
+   "label": "fielder",
+   "display_name": "Fielder #92",
+   "x": 576.8,
+   "y": 579.9,
+   "activity": 79.0,
+   "unit": "px"
+  },
+  {
+   "track_id": 61,
+   "label": "fielder",
+   "display_name": "Fielder #61",
+   "x": 497.5,
+   "y": 459.1,
+   "activity": 57.0,
+   "unit": "px"
+  },
+  {
+   "track_id": 58,
+   "label": "fielder",
+   "display_name": "Fielder #58",
+   "x": 502.4,
+   "y": 457.4,
+   "activity": 43.5,
+   "unit": "px"
+  },
+  {
+   "track_id": 157,
+   "label": "fielder",
+   "display_name": "Fielder #157",
+   "x": 1231.5,
+   "y": 251.9,
+   "activity": 27.5,
+   "unit": "px"
+  },
+  {
+   "track_id": 7,
+   "label": "wicket_keeper",
+   "display_name": "Wicket Keeper #7",
+   "x": 114.6,
+   "y": 343.9,
+   "activity": 16.0,
+   "unit": "px"
+  }
+ ],
+ "movement_heatmap": {
+  "grid": 24,
+  "frame_width": 1280,
+  "frame_height": 720,
+  "total_samples": 1333,
+  "peak_cell": 55,
+  "cells": [
+   [
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0
+   ],
+   [
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0
+   ],
+   [
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.1091,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0
+   ],
+   [
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.1091,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0
+   ],
+   [
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0364,
+    0.0,
+    0.0909,
+    0.0182,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0
+   ],
+   [
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0364,
+    0.0727,
+    0.5091,
+    0.2,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0
+   ],
+   [
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.2182,
+    0.3818,
+    0.1091,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0
+   ],
+   [
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.5818,
+    0.3818,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0
+   ],
+   [
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0182,
+    0.4364,
+    0.7273,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0364,
+    0.1273
+   ],
+   [
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0727,
+    0.2545,
+    1.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0
+   ],
+   [
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0182,
+    0.1273,
+    0.7091,
+    0.1818,
+    0.1091,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0
+   ],
+   [
+    0.0,
+    0.0,
+    0.1636,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0364,
+    0.4182,
+    0.9636,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0
+   ],
+   [
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0364,
+    0.1091,
+    0.3455,
+    0.0182,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0
+   ],
+   [
+    0.0,
+    0.0,
+    0.0,
+    0.0182,
+    0.0364,
+    0.0182,
+    0.0364,
+    0.0182,
+    0.0364,
+    0.0545,
+    0.1091,
+    0.1273,
+    0.2545,
+    0.0182,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0
+   ],
+   [
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0364,
+    0.0,
+    0.3818,
+    0.4727,
+    0.0545,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0
+   ],
+   [
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.5636,
+    0.1091,
+    0.4364,
+    0.3455,
+    0.0364,
+    0.0364,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0
+   ],
+   [
+    0.0,
+    0.0182,
+    0.0182,
+    0.0182,
+    0.0182,
+    0.0364,
+    0.0364,
+    0.0545,
+    0.0727,
+    0.0,
+    0.4,
+    0.3455,
+    0.3636,
+    0.0545,
+    0.2182,
+    0.1273,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0
+   ],
+   [
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0182,
+    0.3455,
+    0.7455,
+    0.1273,
+    0.2364,
+    0.0,
+    0.0182,
+    0.3273,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0
+   ],
+   [
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0182,
+    0.3818,
+    0.3636,
+    0.1091,
+    0.3455,
+    0.0182,
+    0.0,
+    0.1273,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0
+   ],
+   [
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.1091,
+    0.5818,
+    0.4,
+    0.3455,
+    0.0182,
+    0.0364,
+    0.1091,
+    0.0909,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0
+   ],
+   [
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0364,
+    0.2182,
+    0.3818,
+    0.5455,
+    0.0909,
+    0.7273,
+    0.1455,
+    0.0182,
+    0.1636,
+    0.2182,
+    0.0545,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0
+   ],
+   [
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0182,
+    0.0,
+    0.0364,
+    0.0182,
+    0.0,
+    0.5091,
+    0.3818,
+    0.0182,
+    0.1273,
+    0.0,
+    0.0727,
+    0.0182,
+    0.2364,
+    0.0545,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0
+   ],
+   [
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0182,
+    0.0182,
+    0.0545,
+    0.1273,
+    0.0,
+    0.0,
+    0.0,
+    0.0364,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0
+   ],
+   [
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.1455,
+    0.0909,
+    0.2545,
+    0.1818,
+    0.0,
+    0.0727,
+    0.0,
+    0.1455,
+    0.1091,
+    0.0727,
+    0.0909,
+    0.1091,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0
+   ]
+  ]
+ },
+ "delivery_table": [
+  {
+   "video_id": "b7d571183e2c4f24b10768c7f1c15be1",
+   "delivery_id": 0,
+   "start_time": 0.84,
+   "end_time": 2.28,
+   "bowler_track_id": 2,
+   "batsman_track_id": 1,
+   "shot_type": null,
+   "shot_confidence": null,
+   "ball_speed_px_s": 2150.223,
+   "ball_speed_kmh": null,
+   "bounce_x": 637.4666913713725,
+   "bounce_y": 485.42857230050197,
+   "length": null,
+   "line": null,
+   "contact_frame": null,
+   "detection_rate": 0.647,
+   "front_elbow_angle": null,
+   "front_knee_angle": null,
+   "trunk_lean": null,
+   "runs": null,
+   "outcome": null
+  },
+  {
+   "video_id": "b7d571183e2c4f24b10768c7f1c15be1",
+   "delivery_id": 1,
+   "start_time": 2.32,
+   "end_time": 3.32,
+   "bowler_track_id": 11,
+   "batsman_track_id": 10,
+   "shot_type": "cover",
+   "shot_confidence": 0.9100931286811829,
+   "ball_speed_px_s": 910.507,
+   "ball_speed_kmh": null,
+   "bounce_x": 555.5809674944194,
+   "bounce_y": 508.3142996651783,
+   "length": null,
+   "line": null,
+   "contact_frame": null,
+   "detection_rate": 0.933,
+   "front_elbow_angle": null,
+   "front_knee_angle": null,
+   "trunk_lean": null,
+   "runs": null,
+   "outcome": null
+  },
+  {
+   "video_id": "b7d571183e2c4f24b10768c7f1c15be1",
+   "delivery_id": 2,
+   "start_time": 3.8,
+   "end_time": 4.8,
+   "bowler_track_id": 19,
+   "batsman_track_id": 18,
+   "shot_type": null,
+   "shot_confidence": null,
+   "ball_speed_px_s": 676.034,
+   "ball_speed_kmh": null,
+   "bounce_x": 647.3619210379461,
+   "bounce_y": 479.5523943219864,
+   "length": null,
+   "line": null,
+   "contact_frame": null,
+   "detection_rate": 0.933,
+   "front_elbow_angle": null,
+   "front_knee_angle": null,
+   "trunk_lean": null,
+   "runs": null,
+   "outcome": null
+  },
+  {
+   "video_id": "b7d571183e2c4f24b10768c7f1c15be1",
+   "delivery_id": 3,
+   "start_time": 4.84,
+   "end_time": 5.68,
+   "bowler_track_id": 65,
+   "batsman_track_id": 155,
+   "shot_type": null,
+   "shot_confidence": null,
+   "ball_speed_px_s": 603.029,
+   "ball_speed_kmh": null,
+   "bounce_x": null,
+   "bounce_y": null,
+   "length": null,
+   "line": null,
+   "contact_frame": null,
+   "detection_rate": 0.588,
+   "front_elbow_angle": null,
+   "front_knee_angle": null,
+   "trunk_lean": null,
+   "runs": null,
+   "outcome": null
+  },
+  {
+   "video_id": "b7d571183e2c4f24b10768c7f1c15be1",
+   "delivery_id": 4,
+   "start_time": 6.48,
+   "end_time": 7.72,
+   "bowler_track_id": 36,
+   "batsman_track_id": 31,
+   "shot_type": null,
+   "shot_confidence": null,
+   "ball_speed_px_s": 2303.165,
+   "ball_speed_kmh": null,
+   "bounce_x": null,
+   "bounce_y": null,
+   "length": null,
+   "line": null,
+   "contact_frame": null,
+   "detection_rate": 0.588,
+   "front_elbow_angle": null,
+   "front_knee_angle": null,
+   "trunk_lean": null,
+   "runs": null,
+   "outcome": null
+  },
+  {
+   "video_id": "b7d571183e2c4f24b10768c7f1c15be1",
+   "delivery_id": 5,
+   "start_time": 9.76,
+   "end_time": 11.08,
+   "bowler_track_id": 48,
+   "batsman_track_id": 47,
+   "shot_type": "late_cut",
+   "shot_confidence": 0.8485602736473083,
+   "ball_speed_px_s": 464.692,
+   "ball_speed_kmh": null,
+   "bounce_x": 535.4809709821426,
+   "bounce_y": 277.88096324375687,
+   "length": null,
+   "line": null,
+   "contact_frame": null,
+   "detection_rate": 0.833,
+   "front_elbow_angle": null,
+   "front_knee_angle": null,
+   "trunk_lean": null,
+   "runs": null,
+   "outcome": null
+  },
+  {
+   "video_id": "b7d571183e2c4f24b10768c7f1c15be1",
+   "delivery_id": 6,
+   "start_time": 11.12,
+   "end_time": 11.76,
+   "bowler_track_id": 65,
+   "batsman_track_id": 59,
+   "shot_type": "late_cut",
+   "shot_confidence": 0.5143392086029053,
+   "ball_speed_px_s": 196.222,
+   "ball_speed_kmh": null,
+   "bounce_x": null,
+   "bounce_y": null,
+   "length": null,
+   "line": null,
+   "contact_frame": null,
+   "detection_rate": 1.0,
+   "front_elbow_angle": null,
+   "front_knee_angle": null,
+   "trunk_lean": null,
+   "runs": null,
+   "outcome": null
+  },
+  {
+   "video_id": "b7d571183e2c4f24b10768c7f1c15be1",
+   "delivery_id": 7,
+   "start_time": 11.88,
+   "end_time": 14.92,
+   "bowler_track_id": 65,
+   "batsman_track_id": 64,
+   "shot_type": "sweep",
+   "shot_confidence": 0.9085069298744202,
+   "ball_speed_px_s": 1112.113,
+   "ball_speed_kmh": null,
+   "bounce_x": 530.4381094796314,
+   "bounce_y": 325.82382529122475,
+   "length": null,
+   "line": null,
+   "contact_frame": null,
+   "detection_rate": 0.905,
+   "front_elbow_angle": null,
+   "front_knee_angle": null,
+   "trunk_lean": null,
+   "runs": null,
+   "outcome": null
+  },
+  {
+   "video_id": "b7d571183e2c4f24b10768c7f1c15be1",
+   "delivery_id": 8,
+   "start_time": 15.68,
+   "end_time": 17.04,
+   "bowler_track_id": 74,
+   "batsman_track_id": 73,
+   "shot_type": null,
+   "shot_confidence": null,
+   "ball_speed_px_s": 427.309,
+   "ball_speed_kmh": null,
+   "bounce_x": null,
+   "bounce_y": null,
+   "length": null,
+   "line": null,
+   "contact_frame": null,
+   "detection_rate": 1.0,
+   "front_elbow_angle": null,
+   "front_knee_angle": null,
+   "trunk_lean": null,
+   "runs": null,
+   "outcome": null
+  },
+  {
+   "video_id": "b7d571183e2c4f24b10768c7f1c15be1",
+   "delivery_id": 9,
+   "start_time": 17.12,
+   "end_time": 18.12,
+   "bowler_track_id": 85,
+   "batsman_track_id": 84,
+   "shot_type": null,
+   "shot_confidence": null,
+   "ball_speed_px_s": 265.888,
+   "ball_speed_kmh": null,
+   "bounce_x": null,
+   "bounce_y": null,
+   "length": null,
+   "line": null,
+   "contact_frame": null,
+   "detection_rate": 0.957,
+   "front_elbow_angle": null,
+   "front_knee_angle": null,
+   "trunk_lean": null,
+   "runs": null,
+   "outcome": null
+  },
+  {
+   "video_id": "b7d571183e2c4f24b10768c7f1c15be1",
+   "delivery_id": 10,
+   "start_time": 18.16,
+   "end_time": 19.48,
+   "bowler_track_id": 97,
+   "batsman_track_id": 96,
+   "shot_type": "pull",
+   "shot_confidence": 0.9451287388801575,
+   "ball_speed_px_s": 493.284,
+   "ball_speed_kmh": null,
+   "bounce_x": null,
+   "bounce_y": null,
+   "length": null,
+   "line": null,
+   "contact_frame": null,
+   "detection_rate": 0.692,
+   "front_elbow_angle": null,
+   "front_knee_angle": null,
+   "trunk_lean": null,
+   "runs": null,
+   "outcome": null
+  },
+  {
+   "video_id": "b7d571183e2c4f24b10768c7f1c15be1",
+   "delivery_id": 11,
+   "start_time": 19.52,
+   "end_time": 20.12,
+   "bowler_track_id": 65,
+   "batsman_track_id": 155,
+   "shot_type": null,
+   "shot_confidence": null,
+   "ball_speed_px_s": 614.5,
+   "ball_speed_kmh": null,
+   "bounce_x": null,
+   "bounce_y": null,
+   "length": null,
+   "line": null,
+   "contact_frame": null,
+   "detection_rate": 0.5,
+   "front_elbow_angle": null,
+   "front_knee_angle": null,
+   "trunk_lean": null,
+   "runs": null,
+   "outcome": null
+  },
+  {
+   "video_id": "b7d571183e2c4f24b10768c7f1c15be1",
+   "delivery_id": 12,
+   "start_time": 20.36,
+   "end_time": 22.72,
+   "bowler_track_id": 122,
+   "batsman_track_id": 108,
+   "shot_type": "defense",
+   "shot_confidence": 0.9178234338760376,
+   "ball_speed_px_s": 1685.018,
+   "ball_speed_kmh": null,
+   "bounce_x": 547.7047773088725,
+   "bounce_y": 352.1857278006416,
+   "length": null,
+   "line": null,
+   "contact_frame": null,
+   "detection_rate": 0.909,
+   "front_elbow_angle": null,
+   "front_knee_angle": null,
+   "trunk_lean": null,
+   "runs": null,
+   "outcome": null
+  },
+  {
+   "video_id": "b7d571183e2c4f24b10768c7f1c15be1",
+   "delivery_id": 13,
+   "start_time": 22.84,
+   "end_time": 26.28,
+   "bowler_track_id": 131,
+   "batsman_track_id": 130,
+   "shot_type": "lofted",
+   "shot_confidence": 0.8477730751037598,
+   "ball_speed_px_s": 976.201,
+   "ball_speed_kmh": null,
+   "bounce_x": 561.3762141636437,
+   "bounce_y": 419.80953761509465,
+   "length": null,
+   "line": null,
+   "contact_frame": null,
+   "detection_rate": 0.821,
+   "front_elbow_angle": null,
+   "front_knee_angle": null,
+   "trunk_lean": null,
+   "runs": null,
+   "outcome": null
+  },
+  {
+   "video_id": "b7d571183e2c4f24b10768c7f1c15be1",
+   "delivery_id": 14,
+   "start_time": 26.32,
+   "end_time": 27.56,
+   "bowler_track_id": 65,
+   "batsman_track_id": 155,
+   "shot_type": "lofted",
+   "shot_confidence": 0.8805199861526489,
+   "ball_speed_px_s": 217.052,
+   "ball_speed_kmh": null,
+   "bounce_x": null,
+   "bounce_y": null,
+   "length": null,
+   "line": null,
+   "contact_frame": null,
+   "detection_rate": 0.577,
+   "front_elbow_angle": null,
+   "front_knee_angle": null,
+   "trunk_lean": null,
+   "runs": null,
+   "outcome": null
+  },
+  {
+   "video_id": "b7d571183e2c4f24b10768c7f1c15be1",
+   "delivery_id": 15,
+   "start_time": 28.2,
+   "end_time": 28.52,
+   "bowler_track_id": 154,
+   "batsman_track_id": 155,
+   "shot_type": null,
+   "shot_confidence": null,
+   "ball_speed_px_s": 779.247,
+   "ball_speed_kmh": null,
+   "bounce_x": null,
+   "bounce_y": null,
+   "length": null,
+   "line": null,
+   "contact_frame": null,
+   "detection_rate": 1.0,
+   "front_elbow_angle": null,
+   "front_knee_angle": null,
+   "trunk_lean": null,
+   "runs": null,
+   "outcome": null
+  }
+ ]
+}

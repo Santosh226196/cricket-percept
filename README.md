@@ -6,13 +6,27 @@ Runs fully on your own computer. No cloud, no API keys.
 - Python 3.10+
 - Node.js 18+ (npm)
 
-## One command to start everything
-    bash run-all.sh            # Mac / Linux: starts service (8000) + web app (3000); Ctrl+C stops both
+## One command: test and run everything
+    bash run-and-test-all.sh   # Mac / Linux: sets up, tests, then starts the one app
+
+This installs dependencies, runs the web and Python service test suites,
+smoke-tests the integrated shot classifier, player/ball detection and pose
+bones, then starts a **single app** at:
+
+    http://localhost:3000
+
+From a phone or tablet on the same Wi-Fi: `http://YOUR-COMPUTER-IP:3000`.
+The Python service runs internally on port 8000 behind this app; there are no
+separate dashboards, ports or URLs to open. Press Ctrl+C to stop everything.
+
+For a quick start without the tests:
+
+    bash run-all.sh            # same one app, skips the test suite
     run-all.bat                # Windows
 
 Or one at a time, in two terminals:
 
-    bash run-service.sh        # Python service
+    bash run-service.sh        # internal Python service
     bash run-web.sh            # React app
 
 ## Run it (Windows)
@@ -137,6 +151,8 @@ Wire it with a qualified person. Keep the machine's own emergency stop working. 
 - **3D cricket ground** (inspired by the game-ready street-pitch style of the Sketchfab reference): procedural hand-painted-style grass/pitch textures, mowing stripes, boundary rope + posts, 30-yard circle, sightscreen, live scoreboard, floodlights, perimeter fence, hoardings, bowler and batter figures (helmet, pads, gloves, animated bat). No external model is downloaded — the reference's NoAI licence is respected and the app stays fully offline.
 - **3D flight replay:** play, pause and scrub the ball along its video track; reconstructed paths are labelled as estimates. A single-camera clip cannot provide true 3D depth without calibration or additional views.
 - **Match centre** ("live matches" style): switch **Bowling / Batting** in the header. Record or drop **one ball at a time** — including dot balls — and every delivery is analysed and logged automatically. **Only a real delivery is accepted:** bowling needs a tracked ball travelling from release to the batter with a plausible bounce and duration; batting looks for the bat strike (a sudden forward rise, a sharp direction change or a speed gain after the bounce) and a measurable post-contact flight. A real ball the batter misses is logged as a **dot ball**, never a fake shot; idle clips, camera shake and a bat swing with no ball show "No valid delivery" instead of inventing batting speed/power. If the tracker splits a fast delivery and the shot into two tracks — or drops a few frames at the bounce — the fragments are stitched back together before ranking, and a delivery/shot pair is analysed and merged into one scorecard row. Bowling mode shows release speed, length (m/zone), line, **swing in cm** and swing kind (in/out/straight) with a 3D blue swing path and dashed straight reference. Batting mode fits launch from post-contact flight and shows shot region, carry, exit speed, power, fielding-zone fan, and a highlighted fielder most likely to collect the ball. Scoreboard with runs/wickets, overs, run rate, dot balls, 4s/6s, over-by-over summary, ball-by-ball table, and per-ball **analysis time in ms**. Runs are classified from carry, exit speed, launch and the gap to the nearest fielder (6/4/3/2/1/dot — not always 1 after contact), explained under a broadcast-style commentary line, and can be corrected with one click (0/1/2/3/4/6/W). Bowling pace is projected from the tracked flight to the batting crease, so short clips no longer read as 300 km/h. **One TV-style wagon wheel + fielding map** is the primary view (with 3D ground and a bowling bounce map as alternates). It has a clean batter card (runs, balls, SR, 4s+6s, control), mow stripes, boundary rope, 30-yard and 15-yard circles, vertical pitch, striker/keeper/bowler, a realistic eleven-player field chosen from Attacking/Balanced/Defensive/Spin presets, optional shot-zone guides, optional field/shots layers, animated shot lines coloured by run value, left-hand mirroring, clickable run chips as the legend and filter, and hover tooltips. The default view hides zone guides so the ground and your shots read first; extra layers are one tap away. Below it, a **Tactical analysis** panel gives local expected-runs (next 5 overs), wicket risk, batter projection, powerplay/death-over reads, batter weak/strong zones, bowling matchups and a field plan. The projection slots are shaped for LightGBM (runs), XGBoost (wicket risk) and a player-contribution model, but run on a deterministic local form model today so no trained artifacts are required. After **6 balls** the Match centre shows last-over analysis (runs, dots, avg swing cm, avg speed). On the 3D ground: ball movement is a red ground line; bowling shows blue swing path vs dashed straight line; batting shows red shot direction arrow to the highlighted fielder/zone, last-6-ball wagon spokes on the ground, and run lanes between creases for 1/2/3 runs. View presets: **Bowler (broadcast)** / **Batting** / **Top** / **Shot cam** — every preset sits behind the bowler so the striker's end stays at the **top** of the screen, exactly like the wagon wheel (off side on the left for a right-hander, mirrored for a left-hander). The shot cam follows the measured shot without flipping the pitch, and the default field uses realistic square, cover, mid-off/on, mid-wicket, fine-leg and third-man positions. All of these controls sit in a toolbar above the ground box, never on top of the field. Drag to orbit, scroll to zoom, **Zones** toggles sectors, **Fielders** shows named positions, **Place fielder** lets you tap to drop a marker. The match centre is mobile-responsive: segmented buttons share the full width and the scorecard/table stack cleanly.
+- **Unified AI vision:** as soon as a playable clip loads, the same Match Centre video shows only six cricket detections — labelled **batsman** and **bowler** boxes, the **ball**, **bat**, **wicket/stumps** and the **pitch** — with 17-point pose bones attached to those two players. Fielders, keepers and unrelated COCO objects are dropped. Detections are sampled by the service and interpolated at video time, so boxes and ball/bat positions move smoothly with the footage instead of jumping between sampled frames. Toggle **Players / Bones / Ball / Bat / Wicket / Pitch** on the video, or press **Expand** to fit the clip to the screen while keeping every overlay aligned; press **Fit screen** or **Esc** to return. The overlay is always present: it says “Detecting…” while the service works and “No batsman/bowler/ball/bat/wicket/pitch in window” when nothing is found. Detection is independent of the **Engine** selector — choosing browser ball tracking does not remove the overlay while the Python service is running. The shot classifier also starts automatically on upload like the reference classifier: the **Unified AI vision** card first shows “CricVision is analysing”, then the large predicted shot, model confidence and the full ten-class probability distribution. **Classify again** re-runs the deep **EfficientNet-B0 + BiGRU attention** model on the current start/end window; full delivery analysis fills it in too. All inference is local and optional — best-effort overlays never invalidate the measured ball call.
+- **Velodrome UI:** every screen uses the shared light-grey canvas, white rounded cards, lime/violet accents, pill controls, tabular metrics, responsive 3→2→1 grid and reduced-motion/focus states defined in `DESIGN.md`. The hero, Overview / Video analysis / AI vision tabs, KPI row and Unified AI vision panel are the single entry point for all three integrated reference projects — there are no separate-looking apps or dashboards.
 - Session logs persist in browser localStorage. Estimates come from ball size in the image: calibrate the lens and shoot 60 fps or better. The service uses a free local cricket-ball detector (see below). Not built yet: line/length in live tablet mode, ball-by-ball lip sync with a real broadcast feed.
 
 ## Free local cricket-ball model
@@ -200,7 +216,7 @@ Two more models make the ball and bat more accurate (both used automatically
 when present in `service/models/`):
 
     curl -L -o service/models/yolo11s.pt https://github.com/ultralytics/assets/releases/download/v8.3.0/yolo11s.pt
-    curl -L -o service/models/yolo11s-pose.pt https://github.com/ultralytics/assets/releases/download/v8.3.0/yolo11s-pose.pt
+    curl -L -o service/models/yolo11n-pose.pt https://github.com/ultralytics/assets/releases/download/v8.3.0/yolo11n-pose.pt
 
 - `yolo11s.pt` (ball assist): after a first colour/motion pass, its "sports
   ball" class looks for the ball around that movement (from 1.3 s before it, so
@@ -208,9 +224,19 @@ when present in `service/models/`):
   steady ball size, which is what depth, distance and pace come from.
   `BALL_ASSIST=off` turns it off; `BALL_ASSIST_IMGSZ=960` is faster, 1280 sees
   a smaller ball. Costs about 0.3 s a frame on a Mac CPU.
-- `yolo11s-pose.pt` (wrists): the bat is followed from the batter's hands,
-  half a bat length along the detected bat (or the forearms). `POSE_MODEL=off`
-  turns it off.
+- `yolo11n-pose.pt` (wrists and bones): the bat is followed from the batter's
+  hands, half a bat length along the detected bat (or the forearms), and the
+  same weights power the 17-point skeleton overlay. `POSE_MODEL=off` turns off
+  this Python model; it does not disable the browser MediaPipe fallback.
+
+When a clip has a detected batter but no YOLO pose points, the Match Centre can
+use MediaPipe Pose Landmarker Lite as a browser fallback. It processes video
+frames locally in `VIDEO` mode and uses the batter's 33 landmarks to estimate
+the wrist/elbow swing path; the existing ball and shot checks remain unchanged.
+The WASM runtime and model are fetched from jsDelivr and Google on first use;
+video frames are not uploaded. If those assets are unavailable, analysis
+continues without pose-derived swing data and shows a warning. Shot labels are
+still geometric estimates, not predictions from a trained shot classifier.
 
 A delivery and a shot seen apart (the bowler or the bat hid the ball, or it was
 only caught coming back off a net) are joined when the batter's swing falls
@@ -276,8 +302,9 @@ pixel track to a ball is one tested function: `web/src/lib/clipAnalysis.js`.
     curl http://localhost:8000/health
 
 ## Tests
+    bash run-and-test-all.sh   # full setup + all tests + smoke tests, then starts the app
     cd web && npm test && npm run build
-    python3 -m unittest discover -s service -p 'test_*.py'
+    cd service && .venv/bin/python -m pytest -q
 
 ## Layout
     service/   Python: main.py (API), detect.py, track.py, yolo.py, metrics.py, call.py, source.py, machines/
@@ -301,3 +328,50 @@ The ball maths needs one fixed camera filming one delivery. The clip engine
   stay lit, the ball is logged as **W — bowled (to confirm)**. This works even
   when the flight could not be measured. Tap W to confirm, or set the runs to
   overrule it. Wooden stumps, catches, LBW and run-outs are not detected: use W.
+
+## All three references, inside the one app
+
+Everything from the three desktop projects is now a feature of this app, not a
+separate URL:
+
+- **Shot classification** (`cricket-shot-classification`): EfficientNet-B0 +
+  BiGRU + temporal attention, with the trained checkpoint in
+  `service/models/shot-classifier-exp04-best.pth`. `service/shot_model.py` serves
+  `POST /predict-shot`; `/health` reports `shotModel`. The Match Centre calls it
+  after an analysed batting clip and shows the label plus top probabilities in
+  the **Unified AI vision** card.
+- **Batsman, bowler, ball, bat, wicket, pitch and pose bones**
+  (`Cricket-Vision-AI` + `CricPose360`): `service/vision.py` samples the selected
+  video window with local YOLO weights, returning per-frame boxes for exactly
+  those six classes plus 17-point COCO skeletons for the two named players via
+  `POST /detect-pose`. Fielders, keepers and unrelated objects are filtered out;
+  tracks are smoothed, one-frame flickers are rejected and the client rebuilds
+  each frame with cubic interpolation at exact video time. Boxes and ball/bat
+  marks carry confidence labels, held detections fade, and the ball gets a
+  short fading trail. `web/src/components/VisionOverlay.jsx` draws them directly
+  on the Match Centre video with Players / Bones / Ball / Bat / Wicket / Pitch
+  toggles; the overlay stays visible while detecting and says explicitly when a
+  window has no detections. The CricPose360 demo is preserved in
+  `service/reference/cricpose360_pose_demo.py`.
+- **Browser pose fallback** (`web/src/lib/poseLandmarker.js`): MediaPipe Pose
+  Landmarker Lite still estimates wrist/elbow swing points when Python pose
+  points are missing, without sending video frames anywhere.
+- **Physics and provenance** (`Cricket-Vision-AI` design): ball tracking,
+  `BroadcastChecks`, `DeliveryInsight`, canonical results and engine diagnostics
+  keep inferences separate from measurements and say when a fallback was used.
+
+Notes:
+
+- Set `SHOT_MODEL=/path/to/weights.pth` or `POSE_MODEL=/path/to/yolo-pose.pt`
+  to override the bundled weights; `POSE_MODEL=off` disables Python pose.
+- If a model is missing, its endpoint returns a structured `ok:false` result and
+  the rest of the analysis continues. The deep shot label is a **second
+  opinion**, not a replacement for measured angle, exit speed, carry and
+  contact; its confidence is model probability, not ground truth.
+- `service/requirements.txt` includes PyTorch/torchvision and Ultralytics, so
+  the first run installs the local model dependencies.
+- Verified by `bash run-and-test-all.sh`: web tests + build, all Python service
+  tests, and `/health`, `/predict-shot`, `/detect-pose` smoke tests.
+
+The original full project sources are kept as read-only references under
+`ports/`. They are not started by any app command. See `ports/README.md`.

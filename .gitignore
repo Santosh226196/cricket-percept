@@ -13,3 +13,19 @@ web/dist/
 
 # Misc
 .DS_Store
+
+# Full ports: keep sources, skip installed dependencies and generated artifacts.
+ports/**/node_modules/
+ports/**/.venv/
+ports/**/.next/
+ports/**/.pytest_cache/
+ports/**/__pycache__/
+ports/**/*.pyc
+ports/**/outputs/**/*.mp4
+ports/**/data/processed/
+ports/**/data/samples/*_pose.mp4
+
+# Ported model weights are intentionally not duplicated; the shared shot model
+# lives in service/models/ and is already ignored above.
+ports/**/*.pt
+ports/**/*.pth

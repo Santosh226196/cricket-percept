@@ -1,0 +1,14 @@
+# merged 7-class dataset (placeholder for tests). Replace with prepared data via scripts/prepare_detection_dataset.py.
+path: .
+train: images/train
+val: images/val
+test: images/test
+nc: 7
+names:
+  0: ball
+  1: batsman
+  2: bowler
+  3: fielder
+  4: wicket
+  5: wicket_keeper
+  6: umpire

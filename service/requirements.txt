@@ -4,3 +4,7 @@ numpy>=1.26
 opencv-python-headless>=4.9
 pyserial>=3.5
 ultralytics>=8.4,<9
+
+# Optional local PyTorch shot classifier (uses exp04 checkpoint in models/)
+torch>=2.0
+torchvision>=0.15

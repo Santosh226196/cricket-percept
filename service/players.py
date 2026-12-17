@@ -176,6 +176,11 @@ def _yolo_person():
 
 
 COCO_PERSON, COCO_BAT = 0, 34     # COCO "baseball bat" is the nearest class to a cricket bat
+# Backyard and net clips often use a racket-shaped bat (tennis-ball cricket
+# with a swatter or racket); COCO's "tennis racket" finds it where "baseball
+# bat" does not (10 of 16 batter crops against 2 of 16 on the test clips).
+COCO_RACKET = 38
+BAT_CLASSES = [COCO_BAT, COCO_RACKET]
 
 
 def detect_people(frame, bats=None):
@@ -186,12 +191,12 @@ def detect_people(frame, bats=None):
     model = _yolo_person()
     if model is not None:
         out = []
-        classes = [COCO_PERSON, COCO_BAT] if bats is not None else [COCO_PERSON]
+        classes = [COCO_PERSON] + BAT_CLASSES if bats is not None else [COCO_PERSON]
         for res in model.predict(frame, conf=0.25, classes=classes, verbose=False):
             for box in getattr(res, 'boxes', []) or []:
                 x1, y1, x2, y2 = [float(v) for v in box.xyxy[0]]
                 cls = int(box.cls[0]) if getattr(box, 'cls', None) is not None else COCO_PERSON
-                (bats if cls == COCO_BAT and bats is not None else out).append([x1, y1, x2, y2, float(box.conf[0])])
+                (bats if cls in BAT_CLASSES and bats is not None else out).append([x1, y1, x2, y2, float(box.conf[0])])
         return out, 'yolo'
     hog = _hog_detector()
     if hog is None:
@@ -226,7 +231,7 @@ def detect_bat_near(frame, batter_box, conf=0.15):
     if cx2 - cx1 < 16 or cy2 - cy1 < 16:
         return []
     out = []
-    for res in model.predict(frame[cy1:cy2, cx1:cx2], conf=conf, classes=[COCO_BAT], imgsz=640, verbose=False):
+    for res in model.predict(frame[cy1:cy2, cx1:cx2], conf=conf, classes=BAT_CLASSES, imgsz=640, verbose=False):
         for box in getattr(res, 'boxes', []) or []:
             bx1, by1, bx2, by2 = [float(v) for v in box.xyxy[0]]
             if (bx2 - bx1) * (by2 - by1) > (cx2 - cx1) * (cy2 - cy1) * 0.5:
@@ -235,7 +240,7 @@ def detect_bat_near(frame, batter_box, conf=0.15):
     return out
 
 
-POSE_MODEL = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'models', 'yolo11s-pose.pt')
+POSE_MODEL = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'models', 'yolo11n-pose.pt')
 _pose = None
 _pose_error = ''
 BAT_LEN_M = 0.86          # blade + handle
@@ -535,6 +540,12 @@ def _candidate_scores(clusters, norm_frames, idx, ball_pts, frame_w, frame_h, ca
             score -= 8.0 * min(1.0, bh / (0.35 * frame_h))
             if camera_end == 'bowler' and bh > 0.30 * frame_h:
                 score -= 10.0                         # front view: the batter is the far, smaller figure
+            if camera_end == 'bowler' and _is_near_camera_bowler(box, frame_h, frame_w):
+                # The bowler running past a camera behind the stumps: huge,
+                # bottom-anchored, cut by the frame. He was picked as the batter
+                # on IMG_3235 and every later step keyed off him.
+                score -= 60.0
+                reasons.append('near-camera bowler (large, bottom-anchored)')
             reasons.append(f'late-hits={hr:.2f} early-hits={er:.2f} end-dist={dc:.0f}px')
         else:
             motion = 0.0 if vis is None else max(0.0, min(1.0, (0.95 - vis['nccMean']) / 0.5))
@@ -544,6 +555,9 @@ def _candidate_scores(clusters, norm_frames, idx, ball_pts, frame_w, frame_h, ca
             reasons.append(f'visual-motion={motion:.2f} ncc={vis["nccMean"] if vis else None}')
             if camera_end == 'bowler':
                 score += 6.0 * (1.0 - bottom)       # front view: the batter is the far figure
+                if _is_near_camera_bowler(box, frame_h, frame_w):
+                    score -= 60.0
+                    reasons.append('near-camera bowler (large, bottom-anchored)')
             elif camera_end == 'batter':
                 score += 6.0 * bottom + 5.0 * min(1.0, bh / (0.4 * frame_h))
 
@@ -729,7 +743,7 @@ def swing_track(colors, times, batter_box, centre_t, ball_pts, window=0.4, bats_
     return out
 
 
-def peak_motion_time(stab, times, batter_box, t0, t1):
+def peak_motion_time(stab, times, batter_box, t0, t1, with_energy=False):
     """Time of the strongest movement in the batter's area (the swing), or None."""
     h, w = stab.colors[0].shape[:2]
     x1, y1, x2, y2 = batter_box[:4]
@@ -748,7 +762,9 @@ def peak_motion_time(stab, times, batter_box, t0, t1):
     # Smooth over three frames so one flicker cannot win.
     sm = [(energy[k][0], sum(e for _, e in energy[max(0, k - 1):k + 2])) for k in range(len(energy))]
     t, e = max(sm, key=lambda x: x[1])
-    return round(t, 4) if e >= (zx2 - zx1) * (zy2 - zy1) * 0.01 else None
+    if e < (zx2 - zx1) * (zy2 - zy1) * 0.01:
+        return None
+    return (round(t, 4), e) if with_energy else round(t, 4)
 
 
 def analyse_players(colors, times, ball_pts, scale=1.0, max_frames=40, camera_end=None):
@@ -802,6 +818,29 @@ def analyse_players(colors, times, ball_pts, scale=1.0, max_frames=40, camera_en
         # came before the first point, so the ball cannot time the swing.
         centre_t = inside[0] if inside and inside[0] > ball_pts[0]['t'] + 1e-6 else None
     swing_centre = 'contact' if contact.get('t') is not None else 'ball' if centre_t is not None else None
+    if ball_pts and centre_t is None and batter and len(ball_pts) >= 6:
+        # The ball never entered the batter's zone. It is either the shot
+        # leaving the bat (swing BEFORE the track) or a delivery lost just
+        # before it reached him (swing AFTER it: IMG_3235, filmed from behind
+        # the bowler, the track ends 0.1 s before the swing). Geometry alone
+        # cannot tell them apart there, so search both sides for the batter's
+        # biggest movement and let the footage decide.
+        t0, t1 = ball_pts[0]['t'], ball_pts[-1]['t']
+        bw = max(1.0, batter[2] - batter[0])
+        steps = sorted(math.hypot(b_['u'] - a_['u'], b_['v'] - a_['v']) / max(1e-3, b_['t'] - a_['t'])
+                       for a_, b_ in zip(ball_pts, ball_pts[1:]))
+        sizes = [float(p.get('d') or 0) for p in ball_pts if p.get('d')]
+        # A delivery seen along the line of sight crawls across the image
+        # (IMG_3235: 2.5 batter widths a second) and does not grow; a shot off
+        # the bat crosses it (IMG_3205: 13 widths a second) or, hit back at
+        # the camera, grows.
+        crawls = steps[len(steps) // 2] < 5.0 * bw
+        grows = len(sizes) >= 4 and sizes[-1] > 1.5 * sizes[0]
+        before = peak_motion_time(stab, times, batter, t0 - 0.6, t0, with_energy=True)
+        after = peak_motion_time(stab, times, batter, t1 - 0.1, t1 + 0.5, with_energy=True)
+        late = after is not None and after[0] >= t0 + 0.75 * (t1 - t0)
+        if crawls and not grows and late and (not before or after[1] > 1.25 * before[1]):
+            centre_t, swing_centre = after[0], 'after-track'
     if centre_t is None and batter:
         # The ball was not seen reaching the batter (a track that starts with
         # the shot, or no ball at all): the swing is the batter's biggest

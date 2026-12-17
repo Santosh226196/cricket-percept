@@ -1,0 +1,10 @@
+{
+  "experiment": "E4",
+  "name": "medium-832-merged",
+  "run_dir": "<port-root>\\runs\\detect\\E4_medium-832-merged",
+  "source_weights": "<port-root>\\runs\\detect\\E4_medium-832-merged\\weights\\best.pt",
+  "promoted_at": "2026-09-09T14:50:01+00:00",
+  "sha256": "5e344e26c3d0ea9037624aa91b7cae114871bee668eb32da2eb7b25570473328",
+  "val_mAP50": 0.9298279262288457,
+  "val_mAP50_95": 0.7109222671359757
+}

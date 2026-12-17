@@ -1,0 +1,94 @@
+# ---------------------------------------------------------------------------
+# Cricket shot classification (spec §27-§30).
+# Dataset: rokmr/cricket-shot on Hugging Face, ~1,750 clips, 10 classes.
+# ---------------------------------------------------------------------------
+
+dataset:
+  root: datasets/shots
+  index: datasets/shots/index.csv       # written by prepare_shot_dataset.py
+  # Canonical order = the dataset's own class_mapping.json, so trained
+  # checkpoints stay compatible with the raw labels.
+  classes: [cover, defense, flick, hook, late_cut, lofted, pull, square_cut, straight, sweep]
+  display_names:
+    cover: Cover Drive
+    defense: Defensive Shot
+    flick: Flick
+    hook: Hook
+    late_cut: Late Cut
+    lofted: Lofted Drive
+    pull: Pull
+    square_cut: Square Cut
+    straight: Straight Drive
+    sweep: Sweep
+  splits: { train: 0.72, val: 0.14, test: 0.14 }   # ~1250/250/250 (spec §27)
+  seed: 42
+  # Clip sampling
+  clip_len: 16
+  frame_stride: 2
+  # Left unset on purpose: the trainer uses the size the chosen architecture's
+  # pretrained weights expect (112 for the Kinetics 3D ResNets, 224 for the
+  # ImageNet-backed 2D encoders). Set a number here only to override that, and
+  # expect a warning saying which architecture it disagrees with.
+  imgsz: null
+  # NOT APPLIED. Clip sampling is centred in code and the training loader picks
+  # its own random offset; this key selected neither.
+  #   temporal_crop: center    # center | random
+
+model:
+  # cnn_lstm  — spec §29 baseline: frozen-ish CNN encoder + LSTM head
+  # r3d18     — 3D ResNet, Kinetics-400 pretrained (torchvision)
+  # r2plus1d  — (2+1)D ResNet, usually the best accuracy/VRAM trade-off here
+  # timesformer_lite — divided space-time attention over CNN features
+  arch: r2plus1d
+  pretrained: true
+  dropout: 0.5
+  freeze_backbone_epochs: 2      # warm up the head before unfreezing
+
+train:
+  epochs: 40
+  batch_size: 8
+  accumulate: 2                  # effective batch 16 within 12 GB VRAM
+  lr: 0.0003
+  head_lr_mult: 10.0
+  weight_decay: 0.01
+  optimizer: adamw
+  scheduler: cosine
+  warmup_epochs: 2
+  label_smoothing: 0.1
+  amp: true
+  # Zero, not four — and on this machine that is faster as well as safer.
+  #
+  # Each clip is decoded from a 720p video with OpenCV. On Windows a dataloader
+  # worker is a *spawned* process that re-imports torch, numpy and cv2 before it
+  # decodes a single frame, and the decode buffers are ~2.6 MB per frame on top.
+  # With workers the run died inside `cv2.VideoCapture.read` with
+  # `numpy._core._exceptions._ArrayMemoryError: Unable to allocate 2.64 MiB for
+  # an array with shape (720, 1280, 3)` — and at four workers it took CUDA down
+  # with it, aborting in the pinned-memory allocator before the first epoch.
+  #
+  # Measured on the RTX 3080 Ti: 170 s/epoch at 0 workers, 198 s/epoch at 2.
+  # The GPU is not the bottleneck, so paying for worker processes buys nothing.
+  # On Linux, where `fork` shares pages, raise this.
+  num_workers: 0
+  patience: 12
+  device: cuda:0
+  seed: 42
+  class_balanced_sampling: true
+
+augmentation:
+  train:
+    horizontal_flip: 0.5         # a mirrored right-hander reads as a left-hander;
+                                 # acceptable here because we classify the shot
+                                 # shape, not the handedness. Set to 0.0 if you
+                                 # later add handedness as a label.
+    random_resized_crop: [0.75, 1.0]
+    colour_jitter: { brightness: 0.3, contrast: 0.3, saturation: 0.2, hue: 0.02 }
+    random_erasing: 0.2
+    temporal_jitter: true
+  normalise:
+    mean: [0.43216, 0.394666, 0.37645]   # Kinetics-400 statistics
+    std:  [0.22803, 0.22145, 0.216989]
+
+output:
+  dir: models/shots
+  report_dir: outputs/shots

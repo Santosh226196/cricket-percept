@@ -161,7 +161,7 @@ function shotBall(world, shot, { side = "batting", contact = null, bowlAngles = 
  */
 export function analyseDelivery(world, {
   side = "bowling", hand = "right", pitchLen = PITCH_M, ropeM = 65,
-  id, n, ms,
+  id, n, ms, trackIsDelivery = false,
 } = {}) {
   if (!Array.isArray(world) || world.length < 4) {
     return { ok: false, reason: "Not enough tracked ball frames — record from release to the batter." };
@@ -186,6 +186,9 @@ export function analyseDelivery(world, {
     !descendsFromRelease(world.slice(0, contact + 1))) contact = 0;
   if (contact == null && !bowlCheck.ok && headingZ(world.slice(0, 8)) > -8 && !bounceShape(world) &&
     !descendsFromRelease(world)) contact = 0;
+  // The engine saw the swing after this track ended: every point is before
+  // the bat, so there is no shot in it (and no contact to report).
+  if (trackIsDelivery) contact = null;
   // Only the bounce of a valid delivery gates the contact (a frame or two of
   // slack for projected bounces); a low point inside a shot is not a bounce.
   const gateT = bowlCheck.ok ? bounceT : null;
@@ -220,7 +223,7 @@ export function analyseDelivery(world, {
       // Without a contact, the whole track may be read as a shot only when it
       // is not the delivery itself still coming down the pitch. Otherwise a
       // delivery cut short after the bounce is logged as a "straight drive".
-      const leavesBatter = world.length >= 4 && headingZ(world) > -8 &&
+      const leavesBatter = !trackIsDelivery && world.length >= 4 && headingZ(world) > -8 &&
         !deliveryContinuation(world.slice(0, 14)) && !descendsFromRelease(world);
       const salvagePost = post.length >= 4 ? post : (leavesBatter ? world : []);
       const salvage = salvagePost.length >= 4 ? shotReport(salvagePost, { hand, ropeM }) : null;

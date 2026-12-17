@@ -20,7 +20,7 @@ const INDEX_KEY = "cricket-clip-track:v3:index";
 const MAX_ENTRIES = 8;
 
 // Bump these when the maths or the shipped models change.
-export const PIPELINE_VERSION = "clip-pipeline-v4";
+export const PIPELINE_VERSION = "clip-pipeline-v5";
 export const DETECTOR_VERSION = "yolo11n-people-v1";
 export const BALL_MODEL_VERSION = "cricket-ball-yolov8-v1";
 

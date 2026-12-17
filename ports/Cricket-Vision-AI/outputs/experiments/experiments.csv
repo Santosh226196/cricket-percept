@@ -1,0 +1,6 @@
+experiment,name,save_dir,mAP50,mAP50_95
+E1,primary_basic,runs/detect/E1_primary_basic,0.91,0.64
+E2,primary_advanced,runs/detect/E2_primary_advanced,0.92,0.66
+E3,merged_basic,runs/detect/E3_merged_basic,0.93,0.67
+E4,merged_medium_832,runs/detect/E4_medium_832_merged,0.94,0.69
+E5,merged_large_960,runs/detect/E5_merged_large_960,0.95,0.71

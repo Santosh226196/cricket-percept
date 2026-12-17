@@ -202,7 +202,11 @@ export function analyseClipTracks(res, {
   const earliest = [...tracks].sort((a, b) => a[0].t - b[0].t)[0];
   let detected = detectCameraEnd(earliest);
   let endInfo = resolveCameraEnd(cameraEnd, detected);
-  const analysis = { side, hand, ropeM, n, ms };
+  // The engine found the batter's swing AFTER the ball track ended: the track
+  // is the delivery, lost just before the bat (camera behind the bowler).
+  // It must never be re-read as a shot that starts at "contact".
+  const trackIsDelivery = res?.players?.swingCentre === "after-track";
+  const analysis = { side, hand, ropeM, n, ms, trackIsDelivery };
   let run = runEnd(endInfo.end, tracks, camC, pitchLen, analysis, calib);
 
   // Then re-read the end from every ball position before bat contact only.

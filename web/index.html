@@ -3,30 +3,32 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
-  <meta name="theme-color" content="#020202" />
-  <title>Cricket Percept | CricCross</title>
+  <meta name="theme-color" content="#F1F1F3" />
+  <meta name="description" content="Local cricket shot classification, ball tracking and pose detection in one Match Centre." />
+  <title>CricCross | Cricket Percept</title>
+  <link rel="icon" type="image/svg+xml" href="/velodrome-mark.svg" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=Archivo:wght@400;500;600;700;800&family=Big+Shoulders+Display:wght@700;800;900&display=swap" rel="stylesheet" />
+  <link href="https://fonts.googleapis.com/css2?family=Inter+Tight:ital,wght@0,300;0,400;0,500;0,600;0,700;1,700&display=swap" rel="stylesheet" />
   <style>
     :root{
-      --bg:#020202; --bg-1:#0b0b0b; --bg-2:#121212; --bg-3:#181818;
-      --line:#262626; --line-hi:#383838;
-      --ink:#f4f4f1; --muted:#a2a29c;
-      --lime:#d0fd20; --lime-ink:#020202;
-      --red:#ee3533;
-      --font:"Archivo", system-ui, -apple-system, sans-serif;
-      --display:"Big Shoulders Display","Arial Narrow",sans-serif;
+      --bg:#f1f1f3; --bg-1:#ffffff; --bg-2:#f3f6f8; --bg-3:#f1f3f6;
+      --line:rgba(0,0,0,.06); --line-hi:rgba(0,0,0,.12);
+      --ink:#0e0e10; --muted:#6b6f76;
+      --lime:#9cbc3c; --lime-ink:#0a0a0a;
+      --red:#d4574e;
+      --font:"Inter Tight","Geist",ui-sans-serif,system-ui,-apple-system,sans-serif;
+      --display:var(--font);
     }
     *,*::before,*::after{box-sizing:border-box}
-    html,body{margin:0;background:var(--bg);color:var(--ink);font-family:var(--font);-webkit-font-smoothing:antialiased}
+    html,body{margin:0;background:var(--bg);color:var(--ink);font-family:var(--font);font-variant-numeric:tabular-nums;-webkit-font-smoothing:antialiased}
     body{min-height:100vh}
     button,input,select,textarea{font:inherit}
-    ::selection{background:var(--lime);color:var(--lime-ink)}
+    ::selection{background:#b5d23f;color:#0a0a0a}
     ::-webkit-scrollbar{width:10px;height:10px}
-    ::-webkit-scrollbar-track{background:#020202}
-    ::-webkit-scrollbar-thumb{background:#262626;border-radius:99px}
-    ::-webkit-scrollbar-thumb:hover{background:#d0fd20}
+    ::-webkit-scrollbar-track{background:#f1f1f3}
+    ::-webkit-scrollbar-thumb{background:#c9cbd0;border-radius:99px}
+    ::-webkit-scrollbar-thumb:hover{background:#9cbc3c}
   </style>
 </head>
 <body>

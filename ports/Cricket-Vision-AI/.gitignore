@@ -1,0 +1,109 @@
+# --- Python ---------------------------------------------------------------
+__pycache__/
+*.py[cod]
+*.egg-info/
+.eggs/
+build/
+dist/
+.venv/
+.deps-ok
+venv/
+env/
+.pytest_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+.ipynb_checkpoints/
+
+# --- Environment ----------------------------------------------------------
+.env
+.env.local
+frontend/.env.local
+
+# --- Local database (SQLite dev default) ----------------------------------
+*.db
+*.db-shm
+*.db-wal
+
+# --- Data & model weights (large binaries, never committed) ---------------
+data/raw/**
+data/interim/**
+data/processed/**
+datasets/**
+models/**
+outputs/**
+runs/
+mlruns/
+wandb/
+*.pt
+*.pth
+*.onnx
+*.engine
+*.tar.gz
+*.zip
+*.mp4
+*.avi
+*.mov
+!data/**/.gitkeep
+!datasets/.gitkeep
+# Ported test fixtures: these tiny YAMLs let the experiment-resolution and CLI
+# tests run on a fresh clone. Real data still stays ignored.
+!datasets/cricket/
+!datasets/cricket/cricket.yaml
+!datasets/cricket_primary/
+!datasets/cricket_primary/cricket.yaml
+!models/.gitkeep
+!outputs/.gitkeep
+# Tiny provenance fixture so promotion tests run on a fresh clone.
+!outputs/experiments/
+!outputs/experiments/experiments.csv
+!docs/assets/**
+# Calibrations and their landmark files are a few hundred bytes of text and are
+# the only way to reproduce a run's physical units, so they are kept even though
+# everything else under models/ and data/ is not.
+!models/pitch_calibration*.json
+!data/samples/*.json
+# Likewise the promotion record: the weights it describes are 40 MB and stay
+# out, but which experiment produced the promoted detector is a fact about the
+# repository, and the README's figures are selected from it. The directory has
+# to be re-included first — git does not descend into an excluded directory, so
+# a negation for a file inside one never gets the chance to match.
+!models/detector/
+!models/detector/best.json
+
+# --- Node / Next.js -------------------------------------------------------
+node_modules/
+.next/
+out/
+next-env.d.ts
+*.tsbuildinfo
+npm-debug.log*
+yarn-error.log*
+
+# --- Editors / OS ---------------------------------------------------------
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+
+# --- Local tooling / assistant scratch ------------------------------------
+.aider*
+.cursor/
+*.log
+scratch/
+tmp/
+
+# --- Jupyter / notebook noise ---------------------------------------------
+notebooks/.ipynb_checkpoints/
+
+# --- Misc regenerable -----------------------------------------------------
+.mypy_cache/
+frontend/tsconfig.tsbuildinfo
+
+# --- Working documents, kept locally but not published --------------------
+# The specification this project was written against is the brief, not the
+# work, and session handoff notes go stale within a day. The `spec §N`
+# references throughout the code and docs point at the former's numbered
+# sections; docs/STATUS.md is the maintained equivalent of the latter.
+CricketVision AI.md
+HANDOFF.md

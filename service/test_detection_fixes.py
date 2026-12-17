@@ -120,3 +120,88 @@ class FlickerBatterTests(unittest.TestCase):
         box, dbg = _pick_batter(people, ball, None, list(range(47)), 2160, 3840, camera_end='bowler')
         self.assertEqual([round(v) for v in box[:4]], batter[:4], dbg['chosen']['reason'])
         self.assertTrue(any('flicker' in c['reason'] for c in dbg['rejected']))
+
+
+class VisionTimingTests(unittest.TestCase):
+    def test_frame_times_are_exact_video_times(self):
+        """The overlay maps each sample onto video.currentTime: t must be
+        index / fps, in order, inside the requested window."""
+        import cv2
+        from vision import analyze_video
+        cap = cv2.VideoCapture('sample.mp4'); fps = cap.get(cv2.CAP_PROP_FPS); cap.release()
+        r = analyze_video('sample.mp4', 0.5, 1.5, max_frames=10)
+        ts = [f['t'] for f in r['frames']]
+        self.assertEqual(ts, sorted(ts))
+        self.assertGreaterEqual(len(ts), 8)
+        for t in ts:
+            self.assertAlmostEqual(t * fps, round(t * fps), delta=0.05)
+            self.assertTrue(0.5 - 1e-6 <= t <= 1.5 + 1 / fps)
+
+    def test_ball_coordinates_survive_the_4k_downscale(self):
+        import numpy as np
+        from vision import detect_frame
+
+        class Fake:
+            available = True
+            def __init__(self): self.shape = None
+            def detect(self, frame):
+                self.shape = frame.shape
+                h, w = frame.shape[:2]
+                return [{'u': w / 2, 'v': h / 4, 'd': 10, 'conf': 0.9}]
+
+        det = Fake()
+        r = detect_frame(np.zeros((3840, 2160, 3), np.uint8), ball_detector=det)
+        self.assertLessEqual(max(det.shape[:2]), 1600)
+        b = [x for x in r['balls'] if x['source'] == 'ball-model'][0]
+        self.assertAlmostEqual(b['u'], 1080, delta=2)
+        self.assertAlmostEqual(b['v'], 960, delta=2)
+        self.assertAlmostEqual(b['d'], 24, delta=1)
+
+
+class BehindBowlerTests(unittest.TestCase):
+    """IMG_3235: camera low behind the bowler's stumps, batter far away."""
+
+    def _arc(self, source, conf=0.55):
+        # 44 frames, 50 px sideways, up 48 px then down 42: the real track's shape.
+        pts = []
+        for i in range(44):
+            s = i / 43
+            pts.append({'i': i, 't': 2.1 + i / 60, 'u': 190 - 50 * s, 'v': 478 - 192 * s + 186 * s * s,
+                        'source': source, 'conf': conf})
+        return pts
+
+    def test_model_confirmed_arc_along_line_of_sight_is_kept(self):
+        from track import pick_ball_track
+        self.assertIsNotNone(pick_ball_track([self._arc('yolo')], 640))
+
+    def test_same_shape_from_blobs_is_still_rejected(self):
+        from track import pick_ball_track
+        self.assertIsNone(pick_ball_track([self._arc('colour')], 640))
+        self.assertIsNone(pick_ball_track([self._arc('yolo', conf=0.2)], 640))
+
+    def test_bat_box_on_a_foreground_stump_is_dropped(self):
+        from vision import _select_bat
+        batter = {'role': 'batsman', 'box': [710, 1422, 899, 1852]}
+        stump = {'box': [60, 2400, 260, 3300], 'score': 0.4, 'label': 'bat pose-wood'}
+        held = {'box': [749, 1416, 908, 1536], 'score': 0.5, 'label': 'bat'}
+        frames = [{'people': [batter], 'bats': [stump]}, {'people': [batter], 'bats': [stump, held]}]
+        _select_bat(frames, 2160, 3840)
+        self.assertEqual(frames[0]['bats'], [])
+        self.assertEqual(frames[1]['bats'][0]['box'], held['box'])
+
+    def test_wood_mask_skips_fluorescent_yellow(self):
+        from vision import _infer_bat_from_pose
+        frame = np.full((200, 320, 3), (55, 145, 65), dtype=np.uint8)
+        frame[76:86, 160:220] = (0, 255, 230)  # fluorescent yellow plastic (hue 30, sat 255)
+        person = {'box': [100, 50, 150, 110], 'keypoints': [[0, 0, 0] for _ in range(17)]}
+        person['keypoints'][7] = [120, 80, 0.9]
+        person['keypoints'][9] = [145, 80, 0.9]
+        self.assertEqual(_infer_bat_from_pose(frame, person), [])
+
+    def test_near_camera_bowler_is_not_the_batter(self):
+        from players import _pick_batter
+        far = [710 / 3.375, 1422 / 3.375, 899 / 3.375, 1852 / 3.375, 0.8]
+        bowler = [0, 220, 250, 1138, 0.9]   # huge, bottom-anchored, cut by the frame
+        people = [(i / 60, [far] + ([bowler] if i < 20 else [])) for i in range(40)]
+        box, dbg = _pick_batter(people, [], None, list(range(40)), 640, 1138, camera_end='bowler')
+        self.assertEqual([round(v) for v in box[:4]], [round(v) for v in far[:4]], dbg)

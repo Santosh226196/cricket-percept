@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" role="img" aria-label="CricketVision AI">
+  <!--
+    A cricket ball, in the dashboard's own palette (ground #0f172a, pitch #38bdf8).
+    Drawn for 16px first. At favicon size a ball is just a red disc, so the seam
+    is the only detail that can carry the meaning — and it has to stay a thin
+    stitched line. An earlier version used a thick white band with bars through
+    it, which reads as a barcode at 64px and as a smudge at 16px.
+  -->
+  <rect width="32" height="32" rx="7" fill="#0f172a"/>
+  <circle cx="16" cy="16" r="10.5" fill="#c81e26"/>
+  <!-- lit side, so the disc reads as a sphere rather than a dot -->
+  <path d="M16 5.5a10.5 10.5 0 0 0 0 21A13.5 13.5 0 0 1 16 5.5Z" fill="#e0343c"/>
+  <!-- the seam: a single curved line of stitches across the middle -->
+  <g fill="none" stroke="#f1f5f9" stroke-linecap="round">
+    <path d="M6.2 17.6C9.6 15.1 22.4 15.1 25.8 17.6" stroke-width="1.15" opacity=".9"/>
+    <g stroke-width="1.05" opacity=".8">
+      <path d="M9.7 15.9v1.9"/>
+      <path d="M13.2 15.15v1.9"/>
+      <path d="M16.8 15.15v1.9"/>
+      <path d="M20.3 15.9v1.9"/>
+    </g>
+  </g>
+  <circle cx="16" cy="16" r="10.5" fill="none" stroke="#38bdf8" stroke-width="1.7"/>
+</svg>

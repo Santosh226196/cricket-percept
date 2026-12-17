@@ -7,9 +7,9 @@
 // each timestamp; the frames sampled are identical every time. Playback is kept
 // only for non-seekable blobs (e.g. a just-recorded MediaRecorder stream).
 import { motionCandidates, buildTracks, rankStitchedTracks } from "./autoDetect";
+import { seekTo } from "./videoSeek.js";
 
 const CANNED = () => new DOMException("cancelled", "AbortError");
-const SEEK_TIMEOUT_MS = 2500;
 
 /** True when the browser can seek this video to arbitrary times. */
 function seekLimit(video) {
@@ -20,33 +20,6 @@ function seekLimit(video) {
     if (Number.isFinite(end) && end > 0) return end;
   } catch { /* not seekable */ }
   return null;
-}
-
-/** One seek to an exact time. Rejects instead of drawing a stale frame. */
-function seekTo(video, t) {
-  return new Promise((resolve, reject) => {
-    let finished = false;
-    const finish = (ok) => {
-      if (finished) return;
-      finished = true;
-      video.removeEventListener("seeked", onSeeked);
-      clearTimeout(timer);
-      ok ? resolve() : reject(new Error("video seek stalled"));
-    };
-    const onSeeked = () => finish(true);
-    const timer = setTimeout(() => {
-      // Some browsers update currentTime but never fire `seeked` when the seek
-      // target is already buffered; accept only if the position really moved.
-      finish(Math.abs(video.currentTime - t) < 0.05);
-    }, SEEK_TIMEOUT_MS);
-    video.addEventListener("seeked", onSeeked, { once: true });
-    try {
-      if (Math.abs(video.currentTime - t) > 0.002) video.currentTime = t;
-      else finish(true);
-    } catch {
-      finish(false);
-    }
-  });
 }
 
 /**

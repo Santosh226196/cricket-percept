@@ -1,0 +1,12 @@
+node_modules
+.next
+out
+.env
+.env.local
+npm-debug.log*
+Dockerfile
+.dockerignore
+tests
+vitest.config.ts
+tsconfig.tsbuildinfo
+coverage

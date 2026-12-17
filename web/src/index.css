@@ -15,3 +15,20 @@
   --font-display: "Big Shoulders Display", "Arial Narrow", sans-serif;
   --font-sans: "Archivo", system-ui, -apple-system, sans-serif;
 }
+
+/* Unified AI vision card (all three references in the main app) */
+.mc-vision-summary { display:grid; grid-template-columns:repeat(auto-fit,minmax(180px,1fr)); gap:8px; margin:8px 0 4px; }
+.mc-vision-summary > div { border:1px solid var(--color-cc-line-hi); background:var(--color-cc-bg-2); border-radius:8px; padding:8px 10px; }
+.mc-vision-summary span { display:block; font-size:10px; text-transform:uppercase; letter-spacing:.8px; color:var(--color-cc-muted); }
+.mc-vision-summary strong { display:block; margin-top:3px; font-size:13px; color:var(--color-cc-ink); }
+
+/* Reference-model integration cards (cricket-shot-classification, CricPose360) */
+.mc-shot-ml { padding: 2px 0; }
+.mc-shot-ml-main { display:flex; align-items:baseline; gap:10px; flex-wrap:wrap; }
+.mc-shot-ml-label { font-family:var(--font-display); font-size:28px; line-height:1; color:var(--color-cc-lime); text-transform:uppercase; letter-spacing:.5px; }
+.mc-shot-ml-conf { color:var(--color-cc-muted); font-size:12px; font-weight:700; }
+.mc-shot-ml-top { display:flex; gap:6px; flex-wrap:wrap; margin-top:8px; }
+.mc-shot-ml-chip { border:1px solid var(--color-cc-line-hi); background:var(--color-cc-bg-2); border-radius:999px; padding:3px 8px; font-size:11px; color:var(--color-cc-ink); }
+.mc-note.subtle { font-size:11px; color:var(--color-cc-muted); }
+.mc-engine-mini { width:100%; display:flex; gap:12px; flex-wrap:wrap; padding:8px 0 2px; font-size:11px; color:var(--color-cc-muted); }
+.mc-engine-mini b { color:var(--color-cc-ink); }

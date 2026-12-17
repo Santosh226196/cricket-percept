@@ -124,7 +124,7 @@ export default function DeliveryInsight({ ball, hand = "right" }) {
     <div className="di">
       {partialSwingOnly && (
         <div className="mc-note" style={{marginBottom:8}}>
-          <b>Swing detected{Number.isFinite(ball?.players?.swingT) ? ` at ${Number(ball.players.swingT).toFixed(2)}s` : ''}.</b> Ball not tracked — ball speed, direction and carry hidden. Delivery not logged.
+          <b>{ball?.players?.pose ? "Pose-derived bat path" : "Possible batter movement"}{Number.isFinite(ball?.players?.swingT) ? ` near ${Number(ball.players.swingT).toFixed(2)}s` : ''}.</b> Ball flight not tracked — speed, direction and carry are unavailable. Delivery not logged.
         </div>
       )}
       <div className="di-tabs" role="tablist" aria-label="Analysis">

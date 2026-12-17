@@ -58,7 +58,17 @@ def pick_ball_track(tracks, w):
         first, last = p[0], p[-1]
         net = math.hypot(last['u'] - first['u'], last['v'] - first['v'])
         path = sum(math.hypot(p[k]['u'] - p[k - 1]['u'], p[k]['v'] - p[k - 1]['v']) for k in range(1, len(p)))
-        if net < w * 0.12 or path == 0 or net / path < 0.8:
+        # A blob track must cross the frame (12% of its width, mostly one
+        # way). A track the ball MODEL confirmed in most frames may move far
+        # less: filmed from behind the stumps a delivery runs along the line
+        # of sight and only shrinks (IMG_3235: 48 px sideways, while the
+        # moving shadow of the bowler won). Its up-then-down (dip to the
+        # bounce) is allowed too.
+        model = sum(1 for q in p if q.get('source') == 'yolo') / len(p)
+        confs = [float(q.get('conf', 0) or 0) for q in p if q.get('source') == 'yolo']
+        confirmed = len(p) >= 6 and model >= 0.7 and confs and float(np.mean(confs)) >= 0.4
+        min_net, min_ratio = (0.04, 0.3) if confirmed else (0.12, 0.8)
+        if net < w * min_net or path == 0 or net / path < min_ratio:
             continue
         ts = np.array([q['t'] - first['t'] for q in p])
         res = 0.0
