@@ -41,10 +41,28 @@ DISPLAY = {
 _device = None
 _model = None
 _error = None
+_base_head = None          # the shipped BiGRU head, kept so "base" can be restored
+
+# A head fine-tuned on the user's own clips (see training.py). The shipped
+# checkpoint is never overwritten; the custom head is a separate small file.
+TRAINING_DIR = Path(os.getenv("TRAINING_DIR", Path(__file__).resolve().parent / "training_data"))
+CUSTOM_PATH = Path(os.getenv("SHOT_MODEL_CUSTOM", Path(__file__).resolve().parent / "models" / "shot-classifier-custom.pth"))
+ACTIVE_FILE = TRAINING_DIR / "active.json"
 
 
 def available():
     return MODEL_PATH.exists()
+
+
+def active_head():
+    """'custom' when the user switched to their own trained head, else 'base'."""
+    try:
+        import json
+        if CUSTOM_PATH.exists() and ACTIVE_FILE.exists():
+            return "custom" if json.loads(ACTIVE_FILE.read_text()).get("head") == "custom" else "base"
+    except Exception:  # noqa: BLE001
+        pass
+    return "base"
 
 
 def info():
@@ -54,11 +72,36 @@ def info():
         "path": str(MODEL_PATH),
         "error": _error,
         "classes": [DISPLAY[c] for c in CLASSES],
+        "head": active_head(),
+        "customAvailable": CUSTOM_PATH.exists(),
     }
 
 
+def _apply_head(model, head):
+    """Load the base or the custom BiGRU head into a loaded model."""
+    import torch
+    if head == "custom" and CUSTOM_PATH.exists():
+        ckpt = torch.load(CUSTOM_PATH, map_location=_device, weights_only=True)
+        model.bigru.load_state_dict(ckpt["bigru_state_dict"], strict=True)
+        return "custom"
+    if _base_head is not None:
+        model.bigru.load_state_dict(_base_head, strict=True)
+    return "base"
+
+
+def set_head(head):
+    """Switch the live model between the shipped head and the user's own."""
+    import json
+    TRAINING_DIR.mkdir(parents=True, exist_ok=True)
+    ACTIVE_FILE.write_text(json.dumps({"head": "custom" if head == "custom" else "base"}))
+    model = _load()
+    if model is not None:
+        _apply_head(model, active_head())
+    return active_head()
+
+
 def _load():
-    global _device, _model, _error
+    global _device, _model, _error, _base_head
     if _model is not None or _error:
         return _model
     if not MODEL_PATH.exists():
@@ -101,6 +144,8 @@ def _load():
         model = CricketModel().to(_device)
         model.load_state_dict(checkpoint["model_state_dict"], strict=True)
         model.eval()
+        _base_head = {k: v.detach().clone() for k, v in model.bigru.state_dict().items()}
+        _apply_head(model, active_head())
         _model = model
         return _model
     except Exception as exc:  # noqa: BLE001 - optional runtime dependency
@@ -153,6 +198,31 @@ def _preprocess(frames):
     return np.stack(out).astype(np.float32)
 
 
+def base_head_state():
+    """A copy of the shipped head's weights (the start point for fine-tuning)."""
+    _load()
+    return None if _base_head is None else {k: v.clone() for k, v in _base_head.items()}
+
+
+def extract_features(video_path, start_seconds=0.0, end_seconds=None):
+    """Frozen EfficientNet-B0 features for a clip window: float16 (NUM_FRAMES, 1280).
+
+    Training only touches the small BiGRU head, so a labelled clip is stored as
+    these features (~100 KB) instead of video, and training runs in seconds on CPU.
+    """
+    model = _load()
+    if model is None:
+        raise RuntimeError(_error or "shot model unavailable")
+    import torch
+    frames = _decode_frames(video_path, start_seconds=start_seconds, end_seconds=end_seconds)
+    x = torch.from_numpy(_preprocess(frames)).float().to(_device)
+    feats = []
+    with torch.inference_mode():
+        for s in range(0, NUM_FRAMES, 8):
+            feats.append(model.backbone(x[s:s + 8]))
+    return torch.cat(feats, dim=0).cpu().numpy().astype(np.float16), len(frames)
+
+
 def predict_video(video_path, start_seconds=0.0, end_seconds=None):
     model = _load()
     if model is None:
@@ -182,7 +252,8 @@ def predict_video(video_path, start_seconds=0.0, end_seconds=None):
             "top": [{"label": k, "confidence": v} for k, v in top],
             "framesUsed": len(frames),
             "window": {"startSeconds": float(start_seconds or 0.0), "endSeconds": None if end_seconds is None else float(end_seconds)},
-            "model": {"name": "EfficientNet-B0 + BiGRU Attention", "path": str(MODEL_PATH)},
+            "model": {"name": "EfficientNet-B0 + BiGRU Attention", "path": str(MODEL_PATH),
+                      "head": active_head()},
         }
     except Exception as exc:  # noqa: BLE001
         return {"ok": False, "reason": f"shot classification failed: {exc}", **info()}

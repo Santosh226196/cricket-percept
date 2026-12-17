@@ -117,7 +117,7 @@ export default function DeliveryInsight({ ball, hand = "right" }) {
   if (!ball) return null;
   const pane = open === "bat" && !bat ? "bowl" : open;
   const exit = partialSwingOnly ? null : (ball.exitSpeed ?? (ball.side === "batting" ? ball.speed : null));
-  const pace = partialSwingOnly ? null : (ball.side === "bowling" ? ball.speed : ball.pace?.kmh ? Math.round(ball.pace.kmh) : null);
+  const pace = partialSwingOnly ? null : (ball.side === "bowling" || ball.side === "both" ? ball.speed : ball.pace?.kmh ? Math.round(ball.pace.kmh) : null);
 
   const showBat = bat || partialSwingOnly;
   return (

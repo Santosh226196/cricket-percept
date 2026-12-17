@@ -9,6 +9,7 @@ const TABS = [
   { id: "overview", label: "Overview", target: ".vd-kpi-row, .mc-head" },
   { id: "analysis", label: "Video analysis", target: ".mc-video, .mc-start" },
   { id: "vision", label: "AI vision", target: "#ai-vision, .mc-vision-wrap" },
+  { id: "train", label: "Train model", target: ".tm" },
 ];
 
 function greet() {

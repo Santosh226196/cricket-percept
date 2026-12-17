@@ -21,6 +21,8 @@ from remote import RemoteHub, normalize_code, normalize_role
 from source import make_source
 from yolo import make_assist, make_detector
 from shot_model import info as shot_model_info, predict_video as predict_shot_video
+import shot_model
+import training
 from vision import analyze_video as analyze_vision_video, info as vision_model_info
 
 SOURCE = os.getenv('SOURCE', 'sample.mp4')
@@ -246,6 +248,70 @@ async def predict_shot_endpoint(request: Request, start_seconds: float = 0.0, en
         except OSError:
             pass
     return result
+
+
+# ── Train the shot model on your own clips (local only) ─────────────────────
+@app.get('/training/status')
+def training_status():
+    return {**training.status(), 'classes': training.classes()}
+
+
+@app.post('/training/samples')
+async def training_add_sample(request: Request, label: str, start_seconds: float = 0.0, end_seconds: float = None, name: str = None, source: str = None):
+    """Labelled clip window in → frozen features stored for training (no video kept)."""
+    if not math.isfinite(start_seconds) or start_seconds < 0 or start_seconds > 3600:
+        return JSONResponse({'ok': False, 'reason': 'Invalid start time.'}, status_code=400)
+    if end_seconds is not None and (not math.isfinite(end_seconds) or end_seconds <= start_seconds or end_seconds > 3600):
+        return JSONResponse({'ok': False, 'reason': 'Invalid end time.'}, status_code=400)
+    body = await request.body()
+    if not body:
+        return JSONResponse({'ok': False, 'reason': 'Empty upload.'}, status_code=400)
+    if len(body) > MAX_CLIP_BYTES:
+        return JSONResponse({'ok': False, 'reason': 'Clip is larger than 250 MB.'}, status_code=413)
+    ctype = (request.headers.get('content-type') or '').split(';')[0].strip().lower()
+    if ctype and not (ctype.startswith('video/') or ctype == 'application/octet-stream'):
+        return JSONResponse({'ok': False, 'reason': 'Not a video upload.'}, status_code=415)
+    tmp = tempfile.NamedTemporaryFile(suffix=CLIP_EXT.get(ctype, '.mp4'), delete=False)
+    try:
+        tmp.write(body)
+        tmp.close()
+        result = await asyncio.to_thread(training.add_sample, tmp.name, label, start_seconds, end_seconds, name, source)
+    finally:
+        try:
+            os.unlink(tmp.name)
+        except OSError:
+            pass
+    return JSONResponse(result, status_code=200 if result.get('ok') else 400)
+
+
+@app.get('/training/samples')
+def training_samples():
+    return {'ok': True, 'samples': training.list_samples()}
+
+
+@app.delete('/training/samples/{sid}')
+def training_delete_sample(sid: str):
+    return training.delete_sample(sid)
+
+
+@app.post('/training/train')
+def training_train(epochs: int = 25, lr: float = 3e-4):
+    epochs = max(3, min(200, int(epochs)))
+    lr = float(lr) if math.isfinite(lr) and 1e-6 <= lr <= 1e-2 else 3e-4
+    result = training.start_training(epochs, lr)
+    return JSONResponse(result, status_code=200 if result.get('ok') else 400)
+
+
+@app.get('/training/job')
+def training_job():
+    return {'ok': True, 'job': training.job()}
+
+
+@app.post('/training/use')
+def training_use(head: str = 'base'):
+    if head == 'custom' and not shot_model.CUSTOM_PATH.exists():
+        return JSONResponse({'ok': False, 'reason': 'No trained model yet.'}, status_code=400)
+    return {'ok': True, 'head': shot_model.set_head(head)}
 
 
 @app.post('/detect-pose')

@@ -135,3 +135,30 @@ test("engine says the swing came after the track: no shot and no contact are inv
   const tracks = analyseTracks([world], { side: "batting", hand: "right", trackIsDelivery: true });
   if (tracks.ok) assert.notEqual(tracks.ball.contact, true);
 });
+
+test("Both mode: a delivery with no shot keeps pace and length, invents no shot", () => {
+  const out = analyseTracks([dotDelivery()], { side: "both", n: 1, ms: 40 });
+  const bowl = analyseTracks([dotDelivery()], { side: "bowling", n: 1, ms: 40 });
+  assert.equal(out.ok, bowl.ok, out.reason);
+  if (!out.ok) return;
+  assert.equal(out.ball.side, "both");
+  assert.equal(out.ball.lengthZone, bowl.ball.lengthZone);
+  assert.equal(out.ball.speed, bowl.ball.speed);
+  assert.notEqual(out.ball.contact, true);
+  assert.equal(out.ball.exitSpeed ?? null, null);
+});
+
+test("Both mode: a hit ball carries the shot as well", () => {
+  const out = analyseTracks([hitDelivery()], { side: "both", n: 1, ms: 40 });
+  const bat = analyseTracks([hitDelivery()], { side: "batting", n: 1, ms: 40 });
+  assert.equal(out.ok, true, out.reason);
+  assert.equal(out.ball.side, "both");
+  if (bat.ok && bat.ball.contact) {
+    assert.equal(out.ball.contact, true);
+    assert.ok(Number.isFinite(out.ball.angleDeg));
+  }
+});
+
+test("Both mode: nothing tracked is refused, not filled in", () => {
+  assert.equal(analyseTracks([[]], { side: "both" }).ok, false);
+});

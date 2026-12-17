@@ -256,7 +256,7 @@ export default function MobileRemote() {
               <option value="right">Right-hand</option><option value="left">Left-hand</option>
             </select></label>
             <label>Mode<select value={side} onChange={(e) => setSide(e.target.value)} disabled={recording}>
-              <option value="bowling">Bowling</option><option value="batting">Batting</option>
+              <option value="bowling">Bowling</option><option value="batting">Batting</option><option value="both">Both</option>
             </select></label>
           </div>
 
@@ -280,7 +280,7 @@ export default function MobileRemote() {
           <div className="mr-tips">
             <h2>Production flow</h2>
             <ol>
-              <li><b>Frame the pitch</b> from behind the bowler or side-on. Keep the stumps and bowler in shot.</li>
+              <li><b>Frame the pitch</b> from the front, behind the bowler (umpire side). Keep both sets of stumps and the bowler in shot.</li>
               <li><b>Start the phone camera</b>, then press record as the bowler releases.</li>
               <li><b>Watch the laptop</b> — it scans the clip, logs the delivery, updates the pitch map, wagon wheel and score strip.</li>
               <li><b>Review</b> the clip and correct runs or extras on the laptop if needed. The phone stays a camera remote.</li>

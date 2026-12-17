@@ -3,6 +3,9 @@ service/.venv/
 service/__pycache__/
 service/machines/
 service/models/*.pt
+# Your own training clips (features) and the head trained on them stay local.
+service/training_data/
+service/models/shot-classifier-custom.pth
 *.pyc
 *.pyo
 __pycache__/

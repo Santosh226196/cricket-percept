@@ -120,7 +120,7 @@ export function broadcastChecks(ball, { pitchLen = 20.12, ropeM = 65, duplicate 
   const bowl = ball.angles?.bowl;
   const bat = ball.angles?.bat;
   const hasBowl = Number.isFinite(ball.lengthM);
-  const pace = ball.side === "bowling" ? ball.speed : ball.pace?.kmh ? Math.round(ball.pace.kmh) : null;
+  const pace = ball.side === "bowling" || ball.side === "both" ? ball.speed : ball.pace?.kmh ? Math.round(ball.pace.kmh) : null;
   const exit = ball.exitSpeed ?? (ball.side === "batting" && ball.contact ? ball.speed : null);
   const frames = (bowl?.frames?.pre || 0) + (bowl?.frames?.post || 0) + (ball.directionQuality?.frames || 0);
 
@@ -233,7 +233,7 @@ export function broadcastChecks(ball, { pitchLen = 20.12, ropeM = 65, duplicate 
             : "Ball track shows a clear deflection after contact; player model did not provide a separate confirmation."));
       } else if (pl.contact && !ball.contact) {
         checks.push(check("contact", "warn", "Ball changed direction at the batter", "No shot was tracked: possible edge or pad. Check the replay."));
-      } else if (!pl.ballReachedBatter && ball.side === "bowling") {
+      } else if (!pl.ballReachedBatter && (ball.side === "bowling" || ball.side === "both")) {
         checks.push(check("contact", "warn", "Ball not seen reaching the batter", "Line at the stumps is projected."));
       }
     }

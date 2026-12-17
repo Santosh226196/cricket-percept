@@ -86,11 +86,13 @@ export default function CameraGuide({ children, videoRef, active, end = "bowler"
       <div className={`cg-panel cg-${tone}`} role="status" aria-live="polite">
         <div className="cg-head">
           <b>{green ? (count != null ? `GO in ${count}…` : "GO — ready to record") : state.ok ? "Hold still…" : "Set up the camera"}</b>
-          <div className="cg-end" role="group" aria-label="Where is the camera">
-            {[["bowler", "Behind bowler / umpire"], ["batter", "Behind batter"]].map(([k, label]) => (
-              <button key={k} type="button" className={end === k ? "on" : ""} aria-pressed={end === k} onClick={() => onEnd?.(k)}>{label}</button>
-            ))}
-          </div>
+          {onEnd ? (
+            <div className="cg-end" role="group" aria-label="Where is the camera">
+              {[["bowler", "Behind bowler / umpire"], ["batter", "Behind batter"]].map(([k, label]) => (
+                <button key={k} type="button" className={end === k ? "on" : ""} aria-pressed={end === k} onClick={() => onEnd?.(k)}>{label}</button>
+              ))}
+            </div>
+          ) : <span className="cg-end-fixed">Front camera · behind the bowler</span>}
         </div>
         <ul>
           {state.items.map((i) => (

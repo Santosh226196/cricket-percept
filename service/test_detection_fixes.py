@@ -205,3 +205,54 @@ class BehindBowlerTests(unittest.TestCase):
         people = [(i / 60, [far] + ([bowler] if i < 20 else [])) for i in range(40)]
         box, dbg = _pick_batter(people, [], None, list(range(40)), 640, 1138, camera_end='bowler')
         self.assertEqual([round(v) for v in box[:4]], [round(v) for v in far[:4]], dbg)
+
+
+class NetRoleTests(unittest.TestCase):
+    """cric_analysis1: camera behind the bowler's stumps in an indoor net."""
+
+    @staticmethod
+    def _kp(box, swing=0.0):
+        x1, y1, x2, y2 = box
+        h = y2 - y1
+        k = [[(x1 + x2) / 2, y1 + h * 0.5, 0.9] for _ in range(17)]
+        k[9] = [x1 + swing * h, y1 + 0.4 * h, 0.9]
+        k[10] = [x2 - swing * h, y1 + 0.4 * h, 0.9]
+        return k
+
+    def _clip(self, balls=None):
+        from vision import _track_people
+        frames = []
+        for i in range(32):
+            # Bowler: runs in from the camera (big, low) and away up the pitch.
+            s = 1 - (1 - i / 31) ** 2   # fast run-in, slowing after release
+            # (real boxes at 0.33 s and 2.33 s: [78,644,179,1077] -> [93,520,174,766])
+            bow = [78 + 15 * s, 644 - 124 * s, 179 - 5 * s, 1077 - 311 * s]
+            # Batsman: holds the far crease, swinging his arms.
+            bat = [318, 556, 358, 660]
+            frames.append({
+                't': i / 12,
+                'people': [{'box': list(bow), 'keypoints': self._kp(bow, 0.3 * (i % 2))},
+                           {'box': list(bat), 'keypoints': self._kp(bat, 0.15 * (i % 2))}],
+                # stray "bat" boxes on the runner, as pose-wood gave
+                'bats': [{'box': [bow[0], bow[1] + 100, bow[0] + 30, bow[1] + 200]}] if i % 3 == 0 else [],
+                'balls': [b for b in (balls or []) if b['fi'] == i],
+            })
+        return frames, _track_people(frames, 720, 1280)
+
+    def test_runner_is_bowler_and_far_player_is_batsman(self):
+        from vision import _assign_roles
+        frames, tracks = self._clip()
+        roles = _assign_roles(frames, tracks, 720, 1280)
+        by_role = {v: k for k, v in roles.items()}
+        self.assertIn('batsman', by_role)
+        bat_track = next(t for t in tracks if str(t['id']) == by_role['batsman'])
+        self.assertLess(bat_track['box'][3] - bat_track['box'][1], 150, 'the far, small player')
+        self.assertTrue(next(t for t in tracks if t['ran'])['role'] in (None, 'bowler'))
+
+    def test_three_release_sightings_do_not_name_the_bowler_batsman(self):
+        from vision import _assign_roles
+        balls = [{'u': 132 + 50 * k, 'v': 527 + 55 * k, 'd': 8, 'fi': 8 + k} for k in range(3)]
+        frames, tracks = self._clip(balls)
+        roles = _assign_roles(frames, tracks, 720, 1280)
+        runner = next(t for t in tracks if t['ran'])
+        self.assertNotEqual(roles.get(str(runner['id'])), 'batsman')

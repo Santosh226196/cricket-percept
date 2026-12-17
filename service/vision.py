@@ -432,6 +432,40 @@ def _detect_objects(frame, conf=0.22, max_people=6):
     return out
 
 
+POSE_CROP_MAX_H = 220      # people shorter than this (px) get a zoomed pose pass
+POSE_CROP_TARGET_H = 320
+
+
+def _pose_on_crop(model, frame, box, conf=0.25):
+    """17 keypoints in frame pixels for one small person, or None."""
+    x1, y1, x2, y2 = [float(v) for v in box[:4]]
+    bw, bh = x2 - x1, y2 - y1
+    if bh <= 8 or bh > POSE_CROP_MAX_H:
+        return None
+    fh, fw = frame.shape[:2]
+    cx0, cy0 = int(max(0, x1 - 0.6 * bw)), int(max(0, y1 - 0.25 * bh))
+    cx1, cy1 = int(min(fw, x2 + 0.6 * bw)), int(min(fh, y2 + 0.15 * bh))
+    crop = frame[cy0:cy1, cx0:cx1]
+    if crop.size == 0:
+        return None
+    k = POSE_CROP_TARGET_H / max(1.0, bh)
+    big = cv2.resize(crop, (max(8, int(crop.shape[1] * k)), max(8, int(crop.shape[0] * k))), interpolation=cv2.INTER_CUBIC)
+    try:
+        res = next(iter(model.predict(big, conf=conf, imgsz=max(320, (max(big.shape[:2]) + 31) // 32 * 32), verbose=False)), None)
+    except Exception:  # noqa: BLE001 - extra evidence only
+        return None
+    kps = getattr(getattr(res, "keypoints", None), "data", None)
+    boxes = getattr(getattr(res, "boxes", None), "xyxy", None)
+    if kps is None or boxes is None or not len(boxes):
+        return None
+    # The person nearest the crop centre is the one we zoomed on.
+    ccx, ccy = big.shape[1] / 2.0, big.shape[0] / 2.0
+    i = min(range(len(boxes)), key=lambda j: math.hypot(float(boxes[j][0] + boxes[j][2]) / 2 - ccx,
+                                                       float(boxes[j][1] + boxes[j][3]) / 2 - ccy))
+    return [[round(cx0 + float(x) / k, 1), round(cy0 + float(y) / k, 1), round(float(c), 3)]
+            for x, y, c in np.asarray(kps[i]).tolist()]
+
+
 def detect_frame(frame, ball_detector=None, conf=0.25, max_people=6):
     """Detect people with pose, plus ball, bat and role evidence in one frame."""
     people = []
@@ -468,6 +502,13 @@ def detect_frame(frame, ball_detector=None, conf=0.25, max_people=6):
             if len(people) >= max_people:
                 break
             if not any(_iou(p["box"], box) > 0.5 for box in known):
+                # A far player (the batsman at the other end of a net seen
+                # from behind the bowler) is ~50 px tall to the pose model at
+                # 640 px: no skeleton, so no wrist or bat-arm evidence and the
+                # bowler won "batsman". Pose the zoomed crop instead.
+                p = {**p, "keypoints": _pose_on_crop(model, frame, p["box"], conf) or [], }
+                if p["keypoints"]:
+                    p["source"] = "pose-crop"
                 people.append(p)
 
     balls = []
@@ -569,6 +610,11 @@ def _assign_roles(frames, tracks, width, height, wicket_zone=None):
          for fi, frame in enumerate(frames) for ball in frame.get("balls", []) if not ball.get("held")),
         key=lambda point: point["t"],
     )
+    # A few sightings in a tenth of a second (cric_analysis1: 3 points, all at
+    # release) cannot tell the release end from the striker's end: their
+    # "late" half landed on the bowler and named him batsman.
+    if len(ball_points) < 2 or ball_points[-1]["t"] - ball_points[0]["t"] < 0.25:
+        ball_points = []
     start = ball_points[0] if ball_points else None
     end = ball_points[-1] if ball_points else None
     half = max(1, len(ball_points) // 2)
@@ -584,14 +630,37 @@ def _assign_roles(frames, tracks, width, height, wicket_zone=None):
                     bat_hits += 1
             points = person.get("keypoints") or []
             if len(points) >= 11:
+                # Wrists relative to the body, in body heights: a bowler's
+                # whole body running across the frame is not a bat swing,
+                # and a far batsman's small swing still counts.
+                pcx, pcy = _centre(person["box"])
+                ph = max(1.0, person["box"][3] - person["box"][1])
                 for joint in (9, 10):
                     point = points[joint]
                     if len(point) >= 3 and float(point[2]) >= 0.25:
-                        wrist_moves.append((float(point[0]), float(point[1])))
+                        wrist_moves.append((joint, (float(point[0]) - pcx) / ph, (float(point[1]) - pcy) / ph))
         motion = 0.0
-        if len(wrist_moves) > 1:
-            moves = [math.hypot(b[0] - a[0], b[1] - a[1]) for a, b in zip(wrist_moves, wrist_moves[1:])]
-            motion = min(1.0, float(np.median(moves)) / max(10.0, height * 0.04))
+        moves = []
+        for joint in (9, 10):
+            seq = [m for m in wrist_moves if m[0] == joint]
+            moves += [math.hypot(b[1] - a[1], b[2] - a[2]) for a, b in zip(seq, seq[1:])]
+        if moves:
+            motion = min(1.0, float(np.median(moves)) / 0.06)
+        # Running along the pitch: the feet travel or the body grows/shrinks
+        # (towards/away from the camera). The batsman holds his crease until
+        # the ball arrives; the bowler runs in and walks back. Judged on the
+        # first 70% of the person's frames, before any run after a shot.
+        early = track["samples"][:max(2, int(math.ceil(0.7 * len(track["samples"]))))]
+        feet = [((p_["box"][0] + p_["box"][2]) / 2.0, p_["box"][3]) for _, p_ in early]
+        heights = [max(1.0, p_["box"][3] - p_["box"][1]) for _, p_ in early]
+        med_h = float(np.median(heights))
+        travel = (math.hypot(max(f[0] for f in feet) - min(f[0] for f in feet),
+                             max(f[1] for f in feet) - min(f[1] for f in feet)) / med_h) if feet else 0.0
+        scale_change = (max(heights) / min(heights)) if heights else 1.0
+        # Feet must travel: crouching into a stance changes the box height by
+        # 1.6x on its own (IMG_3209), with the feet moving 0.4 body heights.
+        # Measured: bowlers 1.0-1.1, batsmen holding the crease 0.1-0.54.
+        ran = len(early) >= 3 and (travel > 0.8 or (scale_change > 1.5 and travel > 0.6))
         # Each ball sighting against this person's box in the SAME frame (or
         # the nearest within 2 samples), with room above the head for a
         # bowling arm or a raised bat. The clip-averaged box missed a bowler
@@ -626,6 +695,11 @@ def _assign_roles(frames, tracks, width, height, wicket_zone=None):
 
         batter_score = bat_frac * 10 + late_hits * 8 + motion * 5 + freq * 2
         bowler_score = early_hits * 8 + freq * 2 - bat_frac * 6
+        if ran:
+            # cric_analysis1: the bowler (#10) running in from the camera was
+            # named batsman on arm motion and stray "bat" boxes.
+            batter_score -= 8
+            bowler_score += 2
         if start and end:
             # Ball end is where the bat/striker is; ball start is release end.
             batter_score += 5 * (1 - end_distance) - 2 * (1 - start_distance)
@@ -652,6 +726,9 @@ def _assign_roles(frames, tracks, width, height, wicket_zone=None):
         track["earlyHits"] = early_hits
         track["lateHits"] = late_hits
         track["wristMotion"] = round(motion, 3)
+        track["travel"] = round(travel, 2)
+        track["scaleChange"] = round(scale_change, 2)
+        track["ran"] = ran
         track["startDistance"] = round(start_distance, 3)
         track["endDistance"] = round(end_distance, 3)
 
@@ -673,10 +750,18 @@ def _assign_roles(frames, tracks, width, height, wicket_zone=None):
     def looks_like_batsman(track):
         # Bat/ball-end evidence is decisive. Wrist motion alone is not enough
         # because bowlers and non-strikers also move arms.
-        if track["batFrac"] >= 0.3 or track["lateHits"]:
+        if track["lateHits"]:
+            return True
+        if track["ran"]:
+            # Someone running along the pitch before the ball arrives is the
+            # bowler or a fielder, whatever stray bat boxes touch him.
+            return False
+        if track["batFrac"] >= 0.3:
             return True
         if not (start and end):
-            return track["wristMotion"] > 0.35
+            # No ball seen: a player holding his ground who swings (relative
+            # to his own body) with a bat seen on him at least twice.
+            return track["wristMotion"] > 0.35 or (track["wristMotion"] > 0.15 and track["batHits"] >= 2)
         # With ball trajectory, striker must be meaningfully closer to ball end.
         if track["endDistance"] + 0.08 < track["startDistance"]:
             # A person at striker end with any bat/wrist cue is batsman.
@@ -701,7 +786,9 @@ def _assign_roles(frames, tracks, width, height, wicket_zone=None):
                 return track["startDistance"] + 0.08 < track["endDistance"]
             return True
         if not (start and end):
-            return False
+            # No ball seen: only the one who ran along the pitch (run-up /
+            # walk back) while a batsman was found holding his crease.
+            return bool(track["ran"]) and track["scaleChange"] > 1.3 and batter is not None
         # Release-side cue: close to ball start and clearly not the striker end.
         return (track["startDistance"] <= 0.45
                 and track["startDistance"] + 0.08 < track["endDistance"]
@@ -717,6 +804,11 @@ def _assign_roles(frames, tracks, width, height, wicket_zone=None):
     if batter and start and end and batter["startDistance"] + 0.08 < batter["endDistance"]:
         alt = next((t for t in by_batter if t is not batter and looks_like_batsman(t)
                     and t["endDistance"] + 0.05 < t["startDistance"]), None)
+        # Never hand the role from a player holding a bat in most frames to
+        # one with no bat: IMG_3209's last ball points were still specks by
+        # the right edge, and the bystander there took the batsman's role.
+        if alt is not None and batter["batFrac"] >= 0.3 and alt["batFrac"] < 0.3:
+            alt = None
         if alt is not None:
             if bowler is None and looks_like_bowler(batter):
                 bowler = batter

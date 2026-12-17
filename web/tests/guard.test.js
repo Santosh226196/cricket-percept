@@ -318,3 +318,23 @@ test("shot-only clip from the wrong end: bat contact at the striker corrects the
   assert.equal(out.ball.camera.end, "batter");
   assert.ok(out.ball.angleDeg > 0, `off side expected, got ${out.ball.angleDeg}`);
 });
+
+test("front-only app (lockEnd): the camera end is never flipped to the back", () => {
+  // Same clip that the unlocked pipeline re-reads as "behind the batter".
+  const marks = noisy(flight(45).map((p) => project(p, camForEnd("batter", BASE))));
+  const out = analyseClipTracks({ pts: marks, width: 1280, height: 720 },
+    { cam: BASE, cameraEnd: "bowler", lockEnd: true, side: "batting", hand: "right" });
+  if (!out.ok) return;                                   // refusing is fine; flipping is not
+  assert.equal(out.ball.camera.end, "bowler");
+  assert.notEqual(out.ball.camera.source, "contact");
+});
+
+test("front-only app (lockEnd): a front clip keeps its own reading", () => {
+  const marks = noisy(flight(45).map((p) => project(p, camForEnd("bowler", BASE))));
+  const locked = analyseClipTracks({ pts: marks, width: 1280, height: 720 },
+    { cam: BASE, cameraEnd: "bowler", lockEnd: true, side: "batting", hand: "right" });
+  const free = analyseClipTracks({ pts: marks, width: 1280, height: 720 },
+    { cam: BASE, cameraEnd: "bowler", side: "batting", hand: "right" });
+  assert.equal(locked.ok, free.ok);
+  if (locked.ok && free.ok && free.ball.camera.end === "bowler") assert.equal(locked.ball.angleDeg, free.ball.angleDeg);
+});

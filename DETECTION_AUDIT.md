@@ -156,3 +156,21 @@ the "What a Delivery" broadcast clip, "Open net session".
   motion-blurred and edge-on bats are missed.
 - The bowler is not named when only half of him is in frame.
 - Analysis takes about 35 s for 1.3 s of 4K video on this machine.
+
+## Roles in an indoor net (cric_analysis1.mp4), 2026-12-17
+
+Seen: the bowler (#10), running in from behind the camera and walking back, was
+labelled "Batsman 85%"; the real batsman at the far crease got no label.
+
+| Cause | Fix |
+|---|---|
+| The far batsman is ~50 px tall to the pose model: no skeleton, so no wrist or swing evidence. | People under 220 px tall are posed again on a zoomed crop (`_pose_on_crop`): 15-16 joints instead of none. |
+| Wrist motion was measured in frame pixels, so a body running across the frame scored as a swing. | Wrists are measured relative to the body, in body heights. |
+| Stray "bat" boxes on the runner (pose-wood, crops) gave him bat evidence. | A player whose feet travel > 0.8 body heights in the first 70% of his frames (bowlers measured 1.0-1.1, batsmen 0.1-0.54) cannot be batsman before the ball arrives; with no usable ball track he can be the bowler. |
+| 3 ball sightings within 0.1 s at release were split into "early" and "late", and the late half named the bowler batsman. | Ball tracks spanning < 0.25 s are not used to tell the two ends apart. |
+| (IMG_3209) A swap rule moved the batsman role to a bystander near stray ball specks. | No swap from a player holding a bat in 30%+ of frames to one without. |
+
+Now: cric_analysis1 batsman = far player, bowler = #10, skeletons on both.
+IMG_3205, IMG_3209, IMG_3235 and "What a Delivery" unchanged and correct.
+Still wrong: "Open net session" (the phone zooms 2-4x mid-clip and three people
+stand near bats); the striker is missed and a waiting player is named.

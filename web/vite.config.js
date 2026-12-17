@@ -20,6 +20,7 @@ export default defineConfig({
       "/analyse-clip": { target: serviceTarget, changeOrigin: true },
       "/predict-shot": { target: serviceTarget, changeOrigin: true },
       "/detect-pose": { target: serviceTarget, changeOrigin: true },
+      "/training": { target: serviceTarget, changeOrigin: true },
     },
   },
   preview: {
@@ -34,6 +35,7 @@ export default defineConfig({
       "/analyse-clip": { target: serviceTarget, changeOrigin: true },
       "/predict-shot": { target: serviceTarget, changeOrigin: true },
       "/detect-pose": { target: serviceTarget, changeOrigin: true },
+      "/training": { target: serviceTarget, changeOrigin: true },
     },
   },
 });

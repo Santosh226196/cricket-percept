@@ -24,10 +24,12 @@ import RemoteDock from "./RemoteDock";
 import DeliveryInsight from "./DeliveryInsight";
 import BallTracking from "./BallTracking";
 import BattingCharts from "./BattingCharts";
+import TrainModel from "./TrainModel";
 import VisionOverlay from "./VisionOverlay";
 import { useDashboardTab } from "./VelodromeShell";
 
 const Field3D = lazy(() => import("./Field3D"));
+const Wagon3D = lazy(() => import("./Wagon3D"));
 const fmt = (n, d = 1) => (Number.isFinite(n) ? n.toFixed(d) : "–");
 
 const loadLog = () => {
@@ -91,6 +93,8 @@ const uniqueIssues = (items) => [...new Map((items || []).filter(Boolean)
 const liveCameraAvailable = () => typeof window !== "undefined" && window.isSecureContext && !!navigator.mediaDevices?.getUserMedia;
 
 /** Live-match style ball-by-ball analysis, including dot balls. */
+const sideLabel = (side) => (side === "both" ? "Batting + bowling" : side === "bowling" ? "Bowling" : "Batting");
+
 export default function MatchCentre() {
   const { tab: dashTab, setTab: setDashTab } = useDashboardTab();
   const videoRef = useRef(null);
@@ -120,9 +124,11 @@ export default function MatchCentre() {
   const [hand, setHand] = useState("right");
   const handRef = useRef(hand);
   handRef.current = hand;
-  const [side, setSide] = useState("batting");           // batting | bowling
+  const [side, setSide] = useState("batting");           // batting | bowling | both
   const [cam, setCam] = useState({ f: 1068, height: 1.6, tiltDeg: 5, z0: PITCH_M + 4, facing: -1 });
-  const [cameraEnd, setCameraEnd] = useState("bowler");   // bowler | batter (front/back camera angle)
+  // Clips are always filmed from the front (umpire / non-striker side, behind
+  // the bowler). There is no back-camera mode: the analysis never flips ends.
+  const cameraEnd = "bowler";
   const [engine, setEngine] = useState("auto");          // auto (Python when running) | browser
   const [engineUsed, setEngineUsed] = useState("");
   const [engineInfo, setEngineInfo] = useState(null);
@@ -132,6 +138,7 @@ export default function MatchCentre() {
   const [vision, setVision] = useState(null);
   const [visionStatus, setVisionStatus] = useState("idle");
   const srcBlobRef = useRef(null);
+  const srcNameRef = useRef("");
   const [rope, setRope] = useState(65);
   const [pitchLen, setPitchLen] = useState(PITCH_M);
   const [cameraState, setCameraState] = useState("off");
@@ -153,7 +160,7 @@ export default function MatchCentre() {
   const settingsRef = useRef(null);
   const [current, setCurrent] = useState(null);        // full current delivery + path
   const [deliveries, setDeliveries] = useState(loadLog);
-  const [view, setView] = useState("field");            // field | 3d | bounce
+  const [view, setView] = useState("field");            // field | wagon3d | 3d | bounce
   const [fieldKey, setFieldKey] = useState("attacking");
   const [powerplay, setPowerplay] = useState(false);
   const [remoteState, setRemoteState] = useState("idle");
@@ -347,7 +354,7 @@ export default function MatchCentre() {
       setShotModel({ status: "idle" });
       setVision(null);
       setVisionStatus("idle");
-      srcBlobRef.current = blob;
+      srcBlobRef.current = blob; srcNameRef.current = "";
       setSrc(URL.createObjectURL(blob));
     };
     recorderRef.current = rec;
@@ -389,6 +396,7 @@ export default function MatchCentre() {
     setAnalysisStart(0); analysisStartRef.current = 0;
     setAnalysisEnd(0); analysisEndRef.current = 0;
     srcBlobRef.current = f;
+    srcNameRef.current = f.name || "";
     setSrc(URL.createObjectURL(f));
   };
 
@@ -403,7 +411,7 @@ export default function MatchCentre() {
     if (!blob) return;
     if (cameraState !== "off") stopCamera();
     if (meta.hand === "left" || meta.hand === "right") setHand(meta.hand);
-    if (meta.side === "batting" || meta.side === "bowling") setSide(meta.side);
+    if (meta.side === "batting" || meta.side === "bowling" || meta.side === "both") setSide(meta.side);
     setReady(false);
     setCurrent(null);
     analysisRequestedRef.current = false;
@@ -416,7 +424,7 @@ export default function MatchCentre() {
     setAnalysisStart(0); analysisStartRef.current = 0;
     setSrc(URL.createObjectURL(blob));
     setRemoteState("analysing");
-    srcBlobRef.current = blob;
+    srcBlobRef.current = blob; srcNameRef.current = meta.name || "Phone clip";
   };
 
   const addManualBall = (ball) => {
@@ -567,7 +575,7 @@ export default function MatchCentre() {
             ...server,
             width: server.width || video?.videoWidth,
             height: server.height || video?.videoHeight,
-          }, { cam, cameraEnd, side, hand: handRef.current, pitchLen, ropeM: rope });
+          }, { cam, cameraEnd, lockEnd: true, side, hand: handRef.current, pitchLen, ropeM: rope });
           return !candidate.ok;
         },
       });
@@ -697,7 +705,7 @@ export default function MatchCentre() {
         ? { ok: false, reason: "The ball could not be followed in this footage." }
         : analyseClipTracks(
           { ...res, width: res.width || v?.videoWidth, height: res.height || v?.videoHeight },
-          { cam, cameraEnd, side, hand: handRef.current, pitchLen, ropeM: rope, n: deliveries.length + 1, ms },
+          { cam, cameraEnd, lockEnd: true, side, hand: handRef.current, pitchLen, ropeM: rope, n: deliveries.length + 1, ms },
         );
       // What the engine saw besides the flight: camera shots, camera motion, the wicket.
       const events = { scenes: res.scenes || null, scene: res.scene || null, cameraMotion: res.cameraMotion || null };
@@ -1020,7 +1028,7 @@ export default function MatchCentre() {
   const lastChip = latest?.dot ? 'Dot ball'
     : latest?.runs >= 4 ? 'Boundary'
     : latest?.runs === -1 ? 'Wicket'
-    : latest ? `${latest.side === 'bowling' ? 'Bowling' : 'Batting'}` : 'Awaiting clip';
+    : latest ? sideLabel(latest.side) : 'Awaiting clip';
   const paceValue = latest?.speed ? Number(latest.speed).toFixed(0) : '–';
   const paceChip = latest?.pace?.method ? latest.pace.method : latest ? 'Observed' : 'No ball yet';
 
@@ -1162,7 +1170,7 @@ export default function MatchCentre() {
   const liveCamera = (
     <div className="mc-live">
       <CameraGuide videoRef={camVideoRef} active={cameraState === "live"}
-        end={cameraEnd === "batter" ? "batter" : "bowler"} onEnd={setCameraEnd}
+        end="bowler"
         onGo={recordBall} autoStart={autoGo} onAutoStart={setAutoGo}>
         <video ref={camVideoRef} muted playsInline autoPlay />
         {cameraState === "recording" && <div className="cg-rec-dot" aria-hidden="true" />}
@@ -1326,7 +1334,8 @@ export default function MatchCentre() {
     if (busy) items.push("Analyzing selected video section...");
     if (d) {
       items.push(`Engine: ${d.engine || engineUsed || "—"}`);
-      if (d.side) items.push(`Mode: ${d.side === "batting" ? "Batting" : "Bowling"}`);
+      if (d.side) items.push(`Mode: ${sideLabel(d.side)}`);
+      if (d.side === "both" && d.exitSpeed != null) items.push(`Exit speed: ${d.exitSpeed} km/h`);
       if (d.speed != null) items.push(`Speed: ${d.speed} km/h`);
       if (d.lengthZone && d.lengthZone !== "–") items.push(`Length: ${d.lengthZone}`);
       if (d.line && d.line !== "–") items.push(`Line: ${d.line}`);
@@ -1347,7 +1356,7 @@ export default function MatchCentre() {
       <section className="mt-2 rounded-xl border border-[#26384a] bg-[#101b24] px-3 py-2" aria-label="What was analyzed">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <h3 className="m-0 text-[0.9rem] text-[#eaf2f7]">What was analyzed</h3>
-          <span className="text-[0.72rem] text-[#9fb2c4]">Config: {cameraEnd === "batter" ? "Back camera" : cameraEnd === "bowler" ? "Front camera" : "Auto"} · {side === "batting" ? "Batting" : "Bowling"} · {hand === "left" ? "Left hand" : "Right hand"}</span>
+          <span className="text-[0.72rem] text-[#9fb2c4]">Config: Front camera · {sideLabel(side)} · {hand === "left" ? "Left hand" : "Right hand"}</span>
         </div>
         {d && checksFor(d).status === "hold" && <p className="mt-2 mb-0 rounded-md border border-[#7a2f2f] bg-[#3a1717] px-2.5 py-2 text-[0.78rem] font-semibold text-[#ffd0d0]">Result unreliable (HOLD): camera movement / weak tracking. Do not trust shot/speed/direction until Start/End and camera are fixed.</p>}
         <p className="m-0 mt-1.5 text-[0.8rem] leading-5 text-[#9fb2c4]"><b className="text-[#eaf2f7]">Selected section:</b> {windowText}{d?.ms ? ` · ${d.ms} ms` : ""}{engineUsed ? ` · ${engineUsed}` : ""}</p>
@@ -1435,7 +1444,7 @@ export default function MatchCentre() {
       <ol>
         <li><b>01</b><span><strong>Frame one ball</strong>Keep the release, ball flight and batter in view until the shot or wicket.</span></li>
         <li><b>02</b><span><strong>Keep the camera steady</strong>Use landscape, good light and 60 FPS if available; avoid zooming or panning.</span></li>
-        <li><b>03</b><span><strong>Set the camera end</strong>Behind the bowler is easiest. If behind the batter, select it in Camera &amp; ground settings.</span></li>
+        <li><b>03</b><span><strong>Film from the front</strong>Stand behind the bowler (umpire / non-striker side) with both sets of stumps in view.</span></li>
       </ol>
     </section>
   );
@@ -1456,6 +1465,7 @@ export default function MatchCentre() {
     <div className="mc-seg" role="group" aria-label="What to analyse">
       <button type="button" className={side === "bowling" ? "on" : ""} aria-pressed={side === "bowling"} onClick={() => setSide("bowling")}>Bowling</button>
       <button type="button" className={side === "batting" ? "on" : ""} aria-pressed={side === "batting"} onClick={() => setSide("batting")}>Batting</button>
+      <button type="button" className={side === "both" ? "on" : ""} aria-pressed={side === "both"} onClick={() => setSide("both")} title="Delivery (pace, length, line) and the shot (direction, runs) from the same ball">Both</button>
     </div>
   );
 
@@ -1473,14 +1483,13 @@ export default function MatchCentre() {
   );
 
   const setupFlow = (
-    <div className="mb-3 grid gap-3 rounded-xl border border-[#26384a] bg-[#101b24] p-3">
+    <div className="mc-setup mb-3 grid gap-3 rounded-xl border border-[#26384a] bg-[#101b24] p-3">
       <div>
         <div className="mb-1.5 text-[0.72rem] font-bold uppercase tracking-[0.08em] text-[#8fa3b5]">1. Camera angle</div>
         <div className="mc-seg" role="group" aria-label="Camera angle">
-          <button type="button" className={cameraEnd === "bowler" ? "on" : ""} aria-pressed={cameraEnd === "bowler"} onClick={() => setCameraEnd("bowler")} title="Umpire side / non-striker side">Front (umpire / non-striker side)</button>
-          <button type="button" className={cameraEnd === "batter" ? "on" : ""} aria-pressed={cameraEnd === "batter"} onClick={() => setCameraEnd("batter")} title="Behind wicket keeper">Back (behind wicket keeper)</button>
+          <button type="button" className="on" aria-pressed="true" title="The only recording position: umpire side / non-striker side">Front (umpire / non-striker side)</button>
         </div>
-        <p className="mt-1.5 mb-0 text-[0.78rem] text-[#8fa3b5]">Front = umpire/non-striker side. Back = behind wicket keeper.</p>
+        <p className="mt-1.5 mb-0 text-[0.78rem] text-[#8fa3b5]">Clips are recorded from the front: behind the bowler, umpire / non-striker side.</p>
       </div>
       <div>
         <div className="mb-1.5 text-[0.72rem] font-bold uppercase tracking-[0.08em] text-[#8fa3b5]">2. Analysis mode</div>
@@ -1549,6 +1558,7 @@ export default function MatchCentre() {
         {!compact && <h2>Wagon wheel + fielding map · {hand === "left" ? "left-hander" : "right-hander"}</h2>}
         <div className="mc-seg">
           <button className={view === "field" ? "on" : ""} onClick={() => setView("field")}>Wagon</button>
+          <button className={view === "wagon3d" ? "on" : ""} onClick={() => setView("wagon3d")}>3D wagon</button>
           <button className={view === "3d" ? "on" : ""} onClick={() => setView("3d")}>3D ground</button>
           {anyBounce && (
             <button className={view === "bounce" ? "on" : ""} onClick={() => setView("bounce")}>Pitch map</button>
@@ -1580,6 +1590,10 @@ export default function MatchCentre() {
             </Suspense>
           ) : <p className="mc-note">This ball has no tracked flight (entered by hand). Pick an analysed ball from the ball list to see it in 3D.</p>}
         </div>
+      ) : view === "wagon3d" ? (
+        <Suspense fallback={<p className="mc-note">Loading 3D wagon wheel…</p>}>
+          <Wagon3D deliveries={handBalls} hand={hand} ropeM={rope} labelOf={labelOf} />
+        </Suspense>
       ) : view === "bounce" && anyBounce ? (
         <BounceHeat deliveries={handBalls} />
       ) : (
@@ -1750,11 +1764,6 @@ export default function MatchCentre() {
               {liveOk && <label>Live clip <select value={recordSecs} onChange={(e) => setRecordSecs(+e.target.value)}>
                 {[3, 4, 6, 8, 10, 15].map((n) => <option key={n} value={n}>{n} s</option>)}
               </select></label>}
-              <label>Camera angle <select value={cameraEnd} onChange={(e) => setCameraEnd(e.target.value)}>
-                <option value="bowler">Front (umpire / non-striker side)</option>
-                <option value="batter">Back (behind wicket keeper)</option>
-                <option value="auto">Auto-detect</option>
-              </select></label>
               <label>Engine <select value={engine} onChange={(e) => setEngine(e.target.value)}>
                 <option value="auto">Python if running</option>
                 <option value="browser">Browser only</option>
@@ -1773,7 +1782,7 @@ export default function MatchCentre() {
           <section ref={resultRef} className="mcx-card mcx-result" aria-live="polite">
             <div className="mcx-result-top">
               <div className="mc-big">{latest.partialSwingOnly ? "HOLD" : latest.runs === -1 ? "W" : latest.dot ? "DOT" : latest.runs}<small>{latest.partialSwingOnly ? " not logged" : latest.runs === -1 ? (latest.wicket?.kind ? ` ${latest.wicket.kind}${latest.wicket.confirmed ? "" : "?"}` : " wicket") : latest.dot ? " ball" : " runs"}</small></div>
-              <span className="mc-side-tag mcx-tag">{latest.side === "batting" ? "BATTING" : "BOWLING"} · ball {labelOf.get(latest.id) || deliveries.length}</span>
+              <span className="mc-side-tag mcx-tag">{sideLabel(latest.side).toUpperCase()} · ball {labelOf.get(latest.id) || deliveries.length}</span>
             </div>
             <p className="mc-commentary">{latest.broadcast || broadcastCall(latest)}</p>
             <BroadcastChecks key={`bc-${latest.id}`} result={checksFor(latest)} engine={latest.engine} />
@@ -1816,7 +1825,7 @@ export default function MatchCentre() {
                               <button className="mcx-ballrow" onClick={() => (open ? setSelId(null) : openBall(d.id))} aria-expanded={open}>
                                 <b className={chip === "W" ? "w" : /^[46]$/.test(chip) ? "big" : /[a-z]/.test(chip) ? "x" : ""}>{chip}</b>
                                 <div>
-                                  <span>{label} · {d.side === "batting" ? "Bat" : "Bowl"}{d.extraType ? ` · ${d.extraType}` : ""}{d.power != null ? ` · power ${d.power}` : ""}</span>
+                                  <span>{label} · {d.side === "batting" ? "Bat" : d.side === "both" ? "Bat + bowl" : "Bowl"}{d.extraType ? ` · ${d.extraType}` : ""}{d.power != null ? ` · power ${d.power}` : ""}</span>
                                   <em>{detail}</em>
                                 </div>
                                 <i aria-hidden="true">{open ? "▴" : "▾"}</i>
@@ -1945,11 +1954,6 @@ export default function MatchCentre() {
                 <label>FPS <select value={fps} onChange={(e) => setFps(+e.target.value)}>
                   {[24, 30, 60, 120, 240].map((f) => <option key={f}>{f}</option>)}
                 </select></label>
-                <label>Camera angle <select value={cameraEnd} onChange={(e) => setCameraEnd(e.target.value)}>
-                  <option value="bowler">Front (umpire / non-striker side)</option>
-                  <option value="batter">Back (behind wicket keeper)</option>
-                  <option value="auto">Auto-detect</option>
-                </select></label>
                 <label>Engine <select value={engine} onChange={(e) => setEngine(e.target.value)}>
                   <option value="auto">Python if running</option>
                   <option value="browser">Browser only</option>
@@ -1976,9 +1980,10 @@ export default function MatchCentre() {
               <div className="mc-last">
                 <div className="mc-big">{latest.dot ? "DOT" : latest.runs}<small>{latest.dot ? " ball" : " runs"}</small></div>
                 <div className="mc-tags">
-                  <span className="mc-side-tag">{latest.side === "batting" ? "BAT" : "BOWL"}</span>
+                  <span className="mc-side-tag">{latest.side === "batting" ? "BAT" : latest.side === "both" ? "BAT + BOWL" : "BOWL"}</span>
                   <span>{latest.speed ? `${latest.speed} km/h ${latest.side === "batting" ? "exit" : ""}` : "–"}</span>
-                  {latest.side === "bowling" ? (
+                  {latest.side === "both" && latest.exitSpeed ? <span>{latest.exitSpeed} km/h exit</span> : null}
+                  {latest.side !== "batting" ? (
                     <>
                       <span>{latest.lengthZone} · {fmt(latest.lengthM, 1)} m</span>
                       <span>{latest.line}</span>
@@ -2065,7 +2070,7 @@ export default function MatchCentre() {
                   <td>{labelOf.get(d.id) || deliveries.length - i}</td>
                   <td><b>{d.runs === -1 ? "W" : d.runs}</b></td>
                   <td>{d.extraType ? d.extraType : "–"}</td>
-                  <td>{d.side === "batting" ? "BAT" : "BOWL"}</td>
+                  <td>{d.side === "batting" ? "BAT" : d.side === "both" ? "BOTH" : "BOWL"}</td>
                   <td>{d.speed ?? "–"}</td>
                   <td>{d.lengthZone}</td>
                   <td>{d.line}</td>
@@ -2096,6 +2101,18 @@ export default function MatchCentre() {
       {dashTab === "overview" && overviewSection}
       {dashTab === "analysis" && analysisSection}
       {dashTab === "vision" && visionSection}
+      {dashTab === "train" && (
+        <TrainModel
+          getOpenClip={() => (srcBlobRef.current ? {
+            blob: srcBlobRef.current,
+            name: srcNameRef.current || "Recorded clip",
+            start: analysisStartRef.current || 0,
+            end: analysisEndRef.current || null,
+          } : null)}
+          suggestLabel={(current || selected)?.shotPrediction?.label}
+          approvedCount={deliveries.filter((d) => d.reviewStatus === "approved").length}
+        />
+      )}
     </div>
   );
 }

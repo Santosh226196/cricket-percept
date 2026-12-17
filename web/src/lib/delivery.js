@@ -361,6 +361,7 @@ function mergeTracks(delivery, shot, side) {
  * @returns {{ok:true, ball:object}|{ok:false, reason:string}}
  */
 export function analyseTracks(worlds, opts = {}) {
+  if (opts.side === "both") return analyseBoth(worlds, opts);
   const side = opts.side || "bowling";
   const list = (Array.isArray(worlds) ? worlds : [])
     .filter((w) => Array.isArray(w) && w.length >= 4);
@@ -416,4 +417,35 @@ export function analyseTracks(worlds, opts = {}) {
   }
   if (side === "batting") return bestShot || bestBowl || results[0];
   return bestBowl || bestShot || results[0];
+}
+
+
+/**
+ * "Both" mode: one ball read as the delivery (pace, length, line) AND the
+ * shot (direction, carry, runs). The two reads are glued only when they can
+ * be the same ball (mergeCheck); otherwise the side that was measured is kept
+ * and the other is left empty — never filled in.
+ */
+function analyseBoth(worlds, opts = {}) {
+  const bowl = analyseTracks(worlds, { ...opts, side: "bowling" });
+  const bat = analyseTracks(worlds, { ...opts, side: "batting" });
+  const mark = (ball, extra = {}) => ({ ...ball, side: "both", ...extra });
+  const bowlOk = bowl.ok && hasBowlData(bowl.ball);
+  const batOk = bat.ok && hasShotData(bat.ball);
+  if (bowlOk && hasShotData(bowl.ball)) {
+    return { ok: true, ball: mark(bowl.ball, { pace: bowl.ball.pace, exitSpeed: bowl.ball.exitSpeed ?? null }) };
+  }
+  if (bowlOk && batOk) {
+    const mc = mergeCheck(bowl.ball, bat.ball);
+    if (mc.ok) {
+      const merged = mergeTracks(bowl.ball, bat.ball, "bowling");
+      return { ok: true, ball: mark(merged, { merge: { gapS: mc.gapS } }) };
+    }
+    return { ok: true, ball: mark(bowl.ball, { mergeRejected: mc.reason }) };
+  }
+  if (bowlOk) return { ok: true, ball: mark(bowl.ball) };
+  if (batOk) return { ok: true, ball: mark(bat.ball) };
+  if (bowl.ok) return { ok: true, ball: mark(bowl.ball) };
+  if (bat.ok) return { ok: true, ball: mark(bat.ball) };
+  return bowl.reason ? bowl : bat;
 }

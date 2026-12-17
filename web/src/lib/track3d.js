@@ -72,7 +72,7 @@ function synthBowl(ball, hand) {
   const p = ball.angles?.bowl?.points;
   if (!p?.release || !p?.bounce) return null;
   const s = handSign(hand);
-  const kmh = ball.pace?.kmh || (ball.side === "bowling" ? ball.speed : null) || 110;
+  const kmh = ball.pace?.kmh || (ball.side === "bowling" || ball.side === "both" ? ball.speed : null) || 110;
   const v = Math.max(8, kmh / 3.6);
   const tb = Math.max(0.05, (p.release.z - p.bounce.z) / v);
   const stumps = ball.angles.bowl.stumps;

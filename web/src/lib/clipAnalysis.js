@@ -157,7 +157,12 @@ function runEnd(end, tracks, cam, pitchLen, opts, calib = null) {
  */
 export function analyseClipTracks(res, {
   cam = {}, cameraEnd = "auto", side = "bowling", hand = "right", pitchLen = PITCH_M, ropeM = 65, n, ms,
+  lockEnd = false,
 } = {}) {
+  // lockEnd: the user films from one known end (the app records from the
+  // front only). Nothing may flip it: a shot coming back at the camera looks
+  // like a delivery from the other end and mirrored every label.
+  if (lockEnd && cameraEnd !== "bowler" && cameraEnd !== "batter") lockEnd = false;
   const w = res?.width, h = res?.height;
   if (!(w > 0 && h > 0)) {
     return { ok: false, reason: "Could not read the video size, so the ball cannot be placed on the pitch. Try another file." };
@@ -201,7 +206,7 @@ export function analyseClipTracks(res, {
   // mirror every label. First guess: the earliest track (the delivery comes first).
   const earliest = [...tracks].sort((a, b) => a[0].t - b[0].t)[0];
   let detected = detectCameraEnd(earliest);
-  let endInfo = resolveCameraEnd(cameraEnd, detected);
+  let endInfo = lockEnd ? { end: cameraEnd, source: "setting", overridden: false } : resolveCameraEnd(cameraEnd, detected);
   // The engine found the batter's swing AFTER the ball track ended: the track
   // is the delivery, lost just before the bat (camera behind the bowler).
   // It must never be re-read as a shot that starts at "contact".
@@ -231,7 +236,7 @@ export function analyseClipTracks(res, {
   const firstIsDelivery = tracks.length > 1 && earliest.length >= 6 && Number.isFinite(ct) && earliest[earliest.length - 1].t < ct;
   // Delivery not seen: a shot coming toward the camera looks exactly like a
   // delivery filmed from the other end, so the clip cannot decide the end.
-  if (run.result.ok) {
+  if (run.result.ok && !lockEnd) {
     detected = deliverySeen ? detectCameraEnd(pre, { firstHalf: false })
       : firstIsDelivery ? detected : { end: null, confidence: "low", trend: 0 };
     const again = resolveCameraEnd(cameraEnd, detected);
@@ -245,7 +250,12 @@ export function analyseClipTracks(res, {
   const endWarning = [];
   // Physical cross-check: the delivery must travel toward the batter. If it runs
   // the other way, try the other end; switch only when that flight is valid.
-  if (run.result.ok && headingWrong(run.result.ball)) {
+  if (lockEnd) {
+    // Fixed end: report a wrong-way flight, never switch.
+    if (run.result.ok && headingWrong(run.result.ball)) {
+      endWarning.push({ id: "camera-end-mismatch", level: "warn", label: "Ball direction unusual", detail: "The ball does not travel from the bowler to the batter as seen from the front camera. Check the selected section." });
+    }
+  } else if (run.result.ok && headingWrong(run.result.ball)) {
     const other = endInfo.end === "batter" ? "bowler" : "batter";
     const alt = runEnd(other, tracks, camC, pitchLen, analysis, calib);
     const canSwitch = alt.result.ok && !headingWrong(alt.result.ball) && alt.result.ball.flight?.ok && Number.isFinite(alt.result.ball.lengthM);
@@ -272,7 +282,7 @@ export function analyseClipTracks(res, {
   // Shot-only clips (delivery hidden) cannot use the heading check above, and a
   // shot coming at the camera looks like a delivery from the other end; where
   // the contact lands on the pitch settles it.
-  if (run.result.ok && contactAtWrongEnd(run.result.ball, pitchLen)) {
+  if (!lockEnd && run.result.ok && contactAtWrongEnd(run.result.ball, pitchLen)) {
     const other = camera.end === "batter" ? "bowler" : "batter";
     const alt = runEnd(other, tracks, camC, pitchLen, analysis, calib);
     const canSwitch = alt.result.ok && alt.result.ball.contact && !contactAtWrongEnd(alt.result.ball, pitchLen) && !headingWrong(alt.result.ball);
@@ -290,7 +300,7 @@ export function analyseClipTracks(res, {
   if (!run.result.ok) {
     // Batting shot-only windows (camera behind batter, selected around contact):
     // accept a clear post-contact shot even when delivery was not visible.
-    if (side === "batting") {
+    if (side === "batting" || side === "both") {
       const battingRuns = [];
       // Height does not depend on the camera end: a ball released high that
       // only comes down is a delivery. Read from the other end it would look
@@ -299,7 +309,7 @@ export function analyseClipTracks(res, {
       const probe = trackToWorld(earliest, camForEnd(endInfo.end, camC, pitchLen)).map((p) => p.y).filter(Number.isFinite);
       const deliveryShape = probe.length >= 4 && probe[0] > 1.2 && probe[probe.length - 1] < probe[0] - 0.5;
       const other = endInfo.end === "batter" ? "bowler" : "batter";
-      for (const end of deliveryShape ? [endInfo.end] : [endInfo.end, other]) {
+      for (const end of (deliveryShape || lockEnd) ? [endInfo.end] : [endInfo.end, other]) {
         const camTry = (calib && calibrateFromBatter(calib.players, camForEnd(end, camC, pitchLen), calib.height)) || camForEnd(end, camC, pitchLen);
         const worldsTry = tracks.map((pts) => trackToWorld(pts, camTry)).filter((wl) => wl.length >= 4);
         const r = analyseTracks(worldsTry, { ...analysis, side: "batting", pitchLen });
@@ -318,7 +328,7 @@ export function analyseClipTracks(res, {
   if (!run.result.ok) {
     return {
       ok: false,
-      reason: endInfo.source === "clip" ? run.result.reason
+      reason: endInfo.source === "clip" || lockEnd ? run.result.reason
         : `${run.result.reason} If the camera was behind the batter, set it under Camera & ground settings.`,
     };
   }
@@ -326,6 +336,7 @@ export function analyseClipTracks(res, {
   const sampleFps = t.length > 1 ? (t.length - 1) / Math.max(1e-3, t[t.length - 1] - t[0]) : null;
   const ball = {
     ...run.result.ball,
+    ...(side === "both" ? { side: "both" } : {}),
     hand,
     camera,
     sampleFps: sampleFps ? Math.round(sampleFps) : null,

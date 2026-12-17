@@ -125,11 +125,17 @@ export function broadcastCall(b = {}) {
   const held = b.measurementsHeld || (b.fallbacks || []).some((f) => f.id === "server-camera-moving");
   if (held) {
     // nothing measured to say
-  } else if (b.side === "bowling") {
+  } else if (b.side === "bowling" || (b.side === "both" && !b.contact)) {
     if (b.speed) bits.push(`${b.speed} km/h`);
     if (b.lengthZone && b.lengthZone !== "–") bits.push(b.lengthZone.toLowerCase());
     if (b.line && b.line !== "–") bits.push(b.line.toLowerCase());
     if (b.movement && b.movement !== "–") bits.push(b.movement.toLowerCase());
+  } else if (b.side === "both") {
+    // Delivery and shot from the same ball: pace and length, then the shot.
+    if (b.speed) bits.push(`${b.speed} km/h`);
+    if (b.lengthZone && b.lengthZone !== "–") bits.push(b.lengthZone.toLowerCase());
+    if (b.exitSpeed) bits.push(`${b.exitSpeed} km/h off the bat`);
+    if (b.shot && b.shot !== "NO CONTACT" && b.shot !== "DOT BALL" && b.directionQuality?.ok !== false) bits.push(`to ${b.shot.toLowerCase()}`);
   } else {
     if (b.speed) bits.push(`${b.speed} km/h off the bat`);
     if (b.shot && b.shot !== "NO CONTACT" && b.shot !== "DOT BALL") {

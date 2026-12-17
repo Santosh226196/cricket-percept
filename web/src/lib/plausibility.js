@@ -20,7 +20,7 @@ export function evaluatePlausibility(ball, { pitchLen = 20.12, warnings = [] } =
   const launch = n(bat?.launchDeg ?? b.launchDeg ?? b.angles?.launchDeg);
   const maxH = n(bat?.maxHeightM ?? b.maxHeightM);
   const carry = n(b.carry);
-  const exit = n(b.exitSpeed ?? (b.side === 'batting' ? b.speed : null) ?? b.speed);
+  const exit = n(b.exitSpeed ?? (b.side === 'batting' ? b.speed : null) ?? (b.side === 'both' ? null : b.speed));
   const hasFullSwing = Boolean((players.swing?.count || 0) >= 4 || (players.batterTrack?.length || 0) >= 4 || swingT != null);
   const trackShort = path.length > 0 && path.length < 8;
   const shortTrackWarn = trackShort || hasWarning(warnings, /short track|only \d+ ball positions|too short/i);
