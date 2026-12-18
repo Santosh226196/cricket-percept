@@ -24,7 +24,8 @@ import RemoteDock from "./RemoteDock";
 import DeliveryInsight from "./DeliveryInsight";
 import BallTracking from "./BallTracking";
 import BattingCharts from "./BattingCharts";
-import TrainModel from "./TrainModel";
+import TrainModel, { uploadSample } from "./TrainModel";
+import { fuseShot, shotWindow, SHOT_LABELS } from "../lib/shotFusion";
 import VisionOverlay from "./VisionOverlay";
 import { useDashboardTab } from "./VelodromeShell";
 
@@ -132,6 +133,7 @@ export default function MatchCentre() {
   const [engine, setEngine] = useState("auto");          // auto (Python when running) | browser
   const [engineUsed, setEngineUsed] = useState("");
   const [engineInfo, setEngineInfo] = useState(null);
+  const [shotFixState, setShotFixState] = useState({ status: 'idle' });
   const [shotModel, setShotModel] = useState({ status: "idle" });
   const shotPreviewCtlRef = useRef(null);
   const shotAutoForRef = useRef(null);
@@ -200,8 +202,13 @@ export default function MatchCentre() {
     const key = `${analysisMeta?.start ?? 0}-${analysisMeta?.end ?? 0}-${current.id || current.n || 'x'}`;
     let dead = false;
     setShotModel({ status: 'loading', key });
-    const start = Number.isFinite(analysisMeta?.start) ? analysisMeta.start : 0;
-    const end = Number.isFinite(analysisMeta?.end) ? analysisMeta.end : null;
+    // The model was trained on single-shot clips: give it the swing, not the
+    // whole selection (contact − 1.0 s … + 0.8 s when the contact is known).
+    const win = shotWindow(current, {
+      start: Number.isFinite(analysisMeta?.start) ? analysisMeta.start : 0,
+      end: Number.isFinite(analysisMeta?.end) ? analysisMeta.end : null,
+    });
+    const start = win.start, end = win.end;
     predictShotOnServer(blob, { startSeconds: start, endSeconds: end, timeoutMs: 120000 })
       .then((res) => {
         if (dead) return;
@@ -218,6 +225,9 @@ export default function MatchCentre() {
       });
     return () => { dead = true; };
   }, [current?.id, current?.side, current?.contact, current?.partialSwingOnly, analysisMeta?.start, analysisMeta?.end]);
+
+  // A shot correction belongs to one ball.
+  useEffect(() => { setShotFixState({ status: 'idle' }); }, [current?.id, src]);
 
   // A manual shot classification belongs to one clip only.
   useEffect(() => () => shotPreviewCtlRef.current?.abort(), [src]);
@@ -1077,6 +1087,9 @@ export default function MatchCentre() {
 
   const shotPredictionPanel = (ball) => {
     const pred = ball?.shotPrediction || (shotModel.status === 'ready' ? shotModel.result : null);
+    const shotBall = ball || current || null;
+    const modelTrusted = (pred?.model?.head || engineInfo?.health?.shotModel?.head) === 'custom';
+    const fused = fuseShot(shotBall || {}, pred, { modelTrusted });
     const loading = shotModel.status === 'loading';
     const unavailable = shotModel.status === 'unavailable';
     return (
@@ -1085,7 +1098,7 @@ export default function MatchCentre() {
         <div className="mc-vision-summary">
           <div>
             <span>Shot AI</span>
-            <strong>{pred ? `${pred.label || pred.prediction} · ${Number(pred.confidence || 0).toFixed(1)}%` : loading ? 'Classifying…' : unavailable ? 'Unavailable' : 'Not run'}</strong>
+            <strong>{fused ? `${fused.label} · ${fused.confidence.toFixed(0)}%` : loading ? 'Classifying…' : unavailable ? 'Unavailable' : 'Not run'}</strong>
           </div>
           <div>
             <span>Detection</span>
@@ -1105,11 +1118,36 @@ export default function MatchCentre() {
             </div>
           </div>
         )}
+        {fused && (
+          <div className={`mc-shot-fused is-${fused.agreement}`}>
+            <span className="mc-shot-result-label">Shot · {fused.source} · estimate</span>
+            <strong className="mc-shot-result-name">{fused.label}</strong>
+            <span className="mc-shot-result-confidence">
+              Combined confidence <b>{fused.confidence.toFixed(0)}%</b>
+              {fused.agreement === 'agree' && ' · model and measured ball agree'}
+              {fused.agreement === 'disagree' && ' · model and measured ball disagree'}
+              {fused.agreement === 'model-only' && ' · video model only, unverified'}
+              {fused.agreement === 'measured-only' && ' · from the measured ball only'}
+            </span>
+            {fused.measured && (
+              <span className="mc-note">Measured: {Math.abs(fused.measured.angle)}° {fused.measured.angle >= 0 ? 'off' : 'leg'} side
+                {Number.isFinite(fused.measured.launch) ? ` · launch ${Math.round(fused.measured.launch)}°` : ''}
+                {Number.isFinite(fused.measured.carry) ? ` · carry ${Math.round(fused.measured.carry)} m` : ''}
+                {Number.isFinite(fused.measured.contactH) ? ` · contact ${fused.measured.contactH.toFixed(2)} m` : ''}
+                {fused.measured.foot ? ` · ${fused.measured.foot} foot` : ''}</span>
+            )}
+            {fused.note && <span className="mc-note">{fused.note}</span>}
+            <div className="mc-shot-ml-top">
+              {fused.ranked.map((r) => <span key={r.label} className="mc-shot-ml-chip">{r.label} {r.p.toFixed(0)}%</span>)}
+            </div>
+            {shotFix(shotBall, fused)}
+          </div>
+        )}
         {pred && (
           <div className="mc-shot-result">
-            <span className="mc-shot-result-label">✦ Analysis complete · predicted cricket shot</span>
+            <span className="mc-shot-result-label">Video model scores {modelTrusted ? '(your trained model)' : '(not yet verified on front-camera clips)'}</span>
             <strong className="mc-shot-result-name">{pred.label || pred.prediction}</strong>
-            <span className="mc-shot-result-confidence">Model confidence <b>{Number(pred.confidence || 0).toFixed(2)}%</b></span>
+            <span className="mc-shot-result-confidence">Model score <b>{Number(pred.confidence || 0).toFixed(1)}%</b>{pred.window ? ` · clip ${Number(pred.window.startSeconds).toFixed(1)}–${pred.window.endSeconds != null ? Number(pred.window.endSeconds).toFixed(1) : 'end'} s` : ''}</span>
             <div className="mc-shot-ml">
               <div className="mc-shot-ml-top">
                 {(pred.top || []).map((t) => (
@@ -1148,6 +1186,34 @@ export default function MatchCentre() {
         </div>
         <div className="mc-note subtle">All local in this one app: shot = EfficientNet-B0 + BiGRU attention; detection/bones = local YOLO models. The physics call remains the primary evidence.</div>
       </section>
+    );
+  };
+
+  /* Correct the shot and keep the clip for training (Train model tab). */
+  const shotFix = (ball, fused) => {
+    const blob = srcBlobRef.current;
+    if (!blob) return null;
+    const win = shotWindow(ball || {}, { start: analysisStartRef.current || 0, end: analysisEndRef.current || null });
+    const save = async (label) => {
+      setShotFixState({ status: 'saving', label });
+      try {
+        await uploadSample(blob, { label, start: win.start, end: win.end || undefined, name: srcNameRef.current || 'Analysed clip', source: 'correction' });
+        setShotFixState({ status: 'saved', label });
+        if (ball?.id != null) setDeliveries((log) => log.map((d) => (d.id === ball.id ? { ...d, shotConfirmed: label } : d)));
+      } catch (e) { setShotFixState({ status: 'error', label, reason: e.message }); }
+    };
+    return (
+      <div className="mc-shot-fix">
+        <span>Right shot?</span>
+        <button type="button" onClick={() => save(fused.label)} disabled={shotFixState.status === 'saving'}>Yes, save for training</button>
+        <select value="" onChange={(e) => e.target.value && save(e.target.value)} aria-label="Correct the shot type and save for training">
+          <option value="">No, it was…</option>
+          {SHOT_LABELS.map((l) => <option key={l} value={l}>{l}</option>)}
+        </select>
+        {shotFixState.status === 'saving' && <span className="mc-note">Saving…</span>}
+        {shotFixState.status === 'saved' && <span className="mc-note">Saved as {shotFixState.label} ({win.start.toFixed(1)}–{win.end != null ? win.end.toFixed(1) : 'end'} s). Train it in the Train model tab.</span>}
+        {shotFixState.status === 'error' && <span className="mc-note">Not saved: {shotFixState.reason}</span>}
+      </div>
     );
   };
 

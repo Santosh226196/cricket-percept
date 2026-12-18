@@ -16,7 +16,7 @@ async function api(path, opts = {}) {
   return body;
 }
 
-function uploadSample(blob, { label, start, end, name, source }) {
+export function uploadSample(blob, { label, start, end, name, source }) {
   const q = new URLSearchParams({ label, start_seconds: String(Math.max(0, start || 0)) });
   if (Number.isFinite(end) && end > (start || 0)) q.set("end_seconds", String(end));
   if (name) q.set("name", name);

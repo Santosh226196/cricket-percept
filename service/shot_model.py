@@ -162,6 +162,10 @@ def _decode_frames(video_path, start_seconds=0.0, end_seconds=None, max_frames=2
     end = float(end_seconds) if end_seconds is not None else None
     frames = []
     i = 0
+    # Jump near the window instead of decoding every frame before it (long
+    # 1080p clips took minutes). Land 1 s early: seeks snap to a keyframe.
+    if start > 1.5 and cap.set(cv2.CAP_PROP_POS_MSEC, (start - 1.0) * 1000.0):
+        i = int(round((start - 1.0) * fps))
     while True:
         ok, frame = cap.read()
         if not ok:

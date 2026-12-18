@@ -174,3 +174,22 @@ Now: cric_analysis1 batsman = far player, bowler = #10, skeletons on both.
 IMG_3205, IMG_3209, IMG_3235 and "What a Delivery" unchanged and correct.
 Still wrong: "Open net session" (the phone zooms 2-4x mid-clip and three people
 stand near bats); the striker is missed and a waiting player is named.
+
+## Shot prediction, part 3: 2026-12-17
+
+Reference studied: `~/Desktop/cricket-ai-analyzer` (Cricket AI Studio Pro).
+- Its shot classifiers are hand-written decision trees with fixed confidences (e.g. Cover Drive always 0.94). Its bat tracker places a bat at a fixed offset from the wrist, and its swing speed uses a fixed 0.025 m/px. Its zones assume a side-on broadcast camera.
+- Its README benchmark (0.42 km/h MAE against a radar over 200 deliveries) has no data or validation code in the repo.
+- **Adopted as ideas only:** read the shot from body movement (foot, contact height), return "unknown" when evidence is weak, and centre the shot on the swing phase. No code was copied.
+
+Measured problem: the shipped video model (EfficientNet-B0 + BiGRU) returned **Sweep at 88–100 % for every window of IMG_3205, 3207, 3208 and 3209**. The app showed that as "Model confidence 99 %". On other clips its answers vary. There are no ground-truth shot labels, so its accuracy is unmeasured.
+
+| Fix | Where |
+|---|---|
+| One combined shot: video-model scores (softened while unverified) × how well each shot type fits the measured direction, launch, carry, contact height and foot. A model answer the ball rules out is shown as ruled out, with the reason. | `web/src/lib/shotFusion.js`, shot panel in `MatchCentre.jsx` |
+| Model-only answers are capped at 50 % and labelled unverified. The user's own trained head counts fully. | same |
+| The model gets the swing window (contact − 1.0 s to + 0.8 s), not the whole selection. | `shotWindow`, auto-classify effect |
+| "Right shot? Yes / No, it was…" saves the swing window as a labelled training clip. | shot panel, Train model tab |
+| The shot model seeks to the window instead of decoding from frame 0 (2 s of a long 1080p clip: minutes → 0.3 s). | `service/shot_model.py` |
+
+Limit: the combined answer is still an estimate. The real fix for the camera-view gap is training on your own front-camera clips (Train model tab). Accuracy can only be reported once labelled clips exist.

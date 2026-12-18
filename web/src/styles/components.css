@@ -1768,3 +1768,10 @@ details.mc-advanced-tools summary { padding: 4px 0; }
 /* Setup choices sit on a dark panel: make the selected option readable. */
 .vd-shell .mc .mc-setup .mc-seg button.on,.mc-setup .mc-seg button.on{background:#c7f36b!important;color:#0e1a08!important;border-color:#c7f36b!important;font-weight:700}
 .mc-setup .mc-seg button:not(.on){background:#f4f7fa;color:#0e0e10}
+
+/* Combined shot reading */
+.mc-shot-fused{display:grid;gap:6px;padding:12px;border-radius:12px;border:1px solid #c9d6a3;background:#f6faea}
+.mc-shot-fused.is-disagree{border-color:#e8b04b;background:#fff7e6}
+.mc-shot-fused.is-model-only{border-color:#c8ced6;background:#f4f6f8}
+.mc-shot-fix{display:flex;flex-wrap:wrap;align-items:center;gap:8px;font-size:.8rem}
+.mc-shot-fix button,.mc-shot-fix select{min-height:30px;padding:3px 10px;border-radius:999px;border:1px solid #c8d1da;background:#fff;font-size:.78rem;cursor:pointer}
