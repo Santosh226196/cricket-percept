@@ -18,22 +18,37 @@ const LINE_COLOUR = "#D8E36A";
  */
 export default function VisionOverlay({ videoRef, vision, ballPath = [], visionStatus = "idle", children }) {
   const canvasRef = useRef(null);
+  const wrapRef = useRef(null);
   const [layers, setLayers] = useState({
     players: true, bones: true, ball: true, bat: true, wicket: true,
   });
-  const [expanded, setExpanded] = useState(false);
+  const [isFullscreen, setIsFullscreen] = useState(false);
 
+  // Keep the overlay inside the real fullscreen element. If the browser puts
+  // only the <video> in fullscreen (native controls), promote the wrapper so
+  // the canvas and layer buttons stay in the same top layer as the picture.
   useEffect(() => {
-    if (!expanded) return undefined;
-    const previousOverflow = document.body.style.overflow;
-    document.body.style.overflow = "hidden";
-    const onKey = (event) => { if (event.key === "Escape") setExpanded(false); };
-    window.addEventListener("keydown", onKey);
-    return () => {
-      document.body.style.overflow = previousOverflow;
-      window.removeEventListener("keydown", onKey);
+    const syncFullscreen = () => {
+      const root = document.fullscreenElement || document.webkitFullscreenElement || null;
+      const wrap = wrapRef.current;
+      const video = videoRef?.current;
+      setIsFullscreen(root === wrap);
+      if (root === video && wrap) {
+        try {
+          const exit = document.exitFullscreen || document.webkitExitFullscreen;
+          const enter = wrap.requestFullscreen || wrap.webkitRequestFullscreen;
+          Promise.resolve(exit?.call(document)).then(() => enter?.call(wrap)).catch(() => {});
+        } catch { /* fullscreen promotion is best-effort */ }
+      }
     };
-  }, [expanded]);
+    document.addEventListener("fullscreenchange", syncFullscreen);
+    document.addEventListener("webkitfullscreenchange", syncFullscreen);
+    syncFullscreen();
+    return () => {
+      document.removeEventListener("fullscreenchange", syncFullscreen);
+      document.removeEventListener("webkitfullscreenchange", syncFullscreen);
+    };
+  }, [videoRef]);
 
   useEffect(() => {
     const video = videoRef?.current;
@@ -361,6 +376,8 @@ export default function VisionOverlay({ videoRef, vision, ballPath = [], visionS
     const events = ["timeupdate", "seeking", "seeked", "loadeddata", "canplay", "play", "playing", "pause", "ended", "resize"];
     events.forEach((name) => video.addEventListener(name, wake));
     window.addEventListener("resize", wake);
+    document.addEventListener("fullscreenchange", wake);
+    document.addEventListener("webkitfullscreenchange", wake);
     const observer = typeof ResizeObserver !== "undefined" ? new ResizeObserver(wake) : null;
     observer?.observe(video);
     if (canvas.parentElement) observer?.observe(canvas.parentElement);
@@ -370,9 +387,11 @@ export default function VisionOverlay({ videoRef, vision, ballPath = [], visionS
       if (vfc && hasVfc) video.cancelVideoFrameCallback?.(vfc);
       events.forEach((name) => video.removeEventListener(name, wake));
       window.removeEventListener("resize", wake);
+      document.removeEventListener("fullscreenchange", wake);
+      document.removeEventListener("webkitfullscreenchange", wake);
       observer?.disconnect();
     };
-  }, [videoRef, vision, ballPath, layers, expanded]);
+  }, [videoRef, vision, ballPath, layers, isFullscreen]);
 
   const frames = Array.isArray(vision?.frames) ? vision.frames : [];
   const ballCount = frames.some((f) => (f.balls || []).length) ? 1 : 0;
@@ -396,9 +415,23 @@ export default function VisionOverlay({ videoRef, vision, ballPath = [], visionS
       className={layers[key] ? "on" : ""}>{label}</button>
   );
 
+  const toggleFullscreen = (event) => {
+    if (event?.target?.closest?.("button, input")) return;
+    event?.preventDefault?.();
+    const wrap = wrapRef.current;
+    if (!wrap) return;
+    const root = document.fullscreenElement || document.webkitFullscreenElement || null;
+    if (root) {
+      const exit = document.exitFullscreen || document.webkitExitFullscreen;
+      try { Promise.resolve(exit?.call(document)).catch(() => {}); } catch { /* ignore */ }
+      return;
+    }
+    const enter = wrap.requestFullscreen || wrap.webkitRequestFullscreen;
+    try { Promise.resolve(enter?.call(wrap)).catch(() => {}); } catch { /* ignore */ }
+  };
+
   return (
-    <div className={`mc-vision-wrap${expanded ? " expanded" : ""}`}
-      onClick={(event) => { if (expanded && event.target === event.currentTarget) setExpanded(false); }}>
+    <div ref={wrapRef} className="mc-vision-wrap" onDoubleClick={toggleFullscreen}>
       {children}
       <canvas ref={canvasRef} className="mc-vision-canvas" aria-label="Cricket detection overlay" />
       <div className={`mc-vision-bar${visionStatus === "loading" ? " scanning" : ""}`}>
@@ -407,8 +440,8 @@ export default function VisionOverlay({ videoRef, vision, ballPath = [], visionS
         {toggle("ball", "Ball")}
         {toggle("bat", "Bat")}
         {toggle("wicket", "Wicket/Line")}
-        <button type="button" className="mc-vision-expand" aria-pressed={expanded}
-          onClick={() => setExpanded((value) => !value)}>{expanded ? "Fit screen" : "Expand"}</button>
+        <button type="button" className="mc-vision-expand" aria-pressed={isFullscreen}
+          onClick={toggleFullscreen}>{isFullscreen ? "Exit full" : "Fullscreen"}</button>
         <span className="mc-vision-status">{overlayLabel}</span>
       </div>
     </div>
