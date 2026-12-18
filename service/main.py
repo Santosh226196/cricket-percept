@@ -3,14 +3,16 @@ import asyncio
 import hashlib
 import math
 import os
+import shutil
 import socket
+import subprocess
 import time
 
 import tempfile
 from collections import OrderedDict
 
 from fastapi import FastAPI, Request, WebSocket, WebSocketDisconnect
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, Response
 from fastapi.middleware.cors import CORSMiddleware
 
 from call import build_call
@@ -141,7 +143,43 @@ def health():
 
 MAX_CLIP_BYTES = 250 * 1024 * 1024
 CLIP_EXT = {'video/mp4': '.mp4', 'video/quicktime': '.mov', 'video/webm': '.webm', 'video/x-matroska': '.mkv',
-            'video/3gpp': '.3gp'}
+            'video/3gpp': '.3gp', 'application/octet-stream': '.mp4'}
+
+FFMPEG = shutil.which('ffmpeg') or '/opt/homebrew/bin/ffmpeg'
+
+
+def _run_ffmpeg_mp4(src: str, dst: str) -> tuple[bool, str]:
+    """Transcode any clip to a browser-friendly MP4 (H.264/AAC, faststart)."""
+    if not os.path.exists(FFMPEG):
+        return False, 'ffmpeg is not installed on the service machine.'
+    cmd = [
+        FFMPEG, '-y', '-i', src,
+        '-map', '0:v:0', '-map', '0:a?',
+        '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '23',
+        '-pix_fmt', 'yuv420p',
+        '-movflags', '+faststart',
+        '-c:a', 'aac', '-b:a', '128k',
+        '-vf', 'scale=trunc(iw/2)*2:trunc(ih/2)*2',
+        dst,
+    ]
+    proc = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=300)
+    if proc.returncode != 0 or not os.path.exists(dst) or os.path.getsize(dst) == 0:
+        err = (proc.stderr or '').strip()
+        low = err.lower()
+        if 'moov atom not found' in low or ('invalid data found when processing input' in low and 'moov' in low):
+            return False, (
+                'The video file looks incomplete/corrupted (missing MP4/MOV "moov" header). '
+                'This usually happens when recording/export was interrupted or the file did not copy fully. '
+                'Re-export the original video as MP4 (H.264) and try again.'
+            )
+        if 'invalid data found when processing input' in low or 'error opening input' in low:
+            return False, (
+                'The file could not be read as a valid video (it may be corrupted or incomplete). '
+                'Re-export it as MP4 (H.264/AAC) and try again.'
+            )
+        tail = err.splitlines()[-6:]
+        return False, 'ffmpeg could not convert this video. ' + (' | '.join(tail) if tail else '')
+    return True, ''
 
 # Same bytes in → same track out. The track is a few KB, so caching it is cheap
 # and makes re-uploading a clip instant *and* byte-for-byte identical. The key
@@ -345,6 +383,39 @@ async def detect_pose_endpoint(request: Request, start_seconds: float = 0.0, end
         except OSError:
             pass
     return result
+
+
+@app.post('/convert-video')
+async def convert_video_endpoint(request: Request):
+    """Convert an uploaded video (e.g. MOV/HEVC/ProRes) to browser-playable MP4."""
+    body = await request.body()
+    if not body:
+        return JSONResponse({'ok': False, 'reason': 'Empty upload.'}, status_code=400)
+    if len(body) > MAX_CLIP_BYTES:
+        return JSONResponse({'ok': False, 'reason': 'Clip is larger than 250 MB.'}, status_code=413)
+    ctype = (request.headers.get('content-type') or '').split(';')[0].strip().lower()
+    src = tempfile.NamedTemporaryFile(suffix=CLIP_EXT.get(ctype, '.mp4'), delete=False)
+    dst = tempfile.NamedTemporaryFile(suffix='.mp4', delete=False)
+    dst.close()
+    try:
+        src.write(body)
+        src.close()
+        ok, reason = await asyncio.to_thread(_run_ffmpeg_mp4, src.name, dst.name)
+        if not ok:
+            return JSONResponse({'ok': False, 'reason': reason}, status_code=422)
+        with open(dst.name, 'rb') as fh:
+            data = fh.read()
+        return Response(content=data, media_type='video/mp4', headers={'X-Video-Converted': '1'})
+    except subprocess.TimeoutExpired:
+        return JSONResponse({'ok': False, 'reason': 'Video conversion timed out.'}, status_code=504)
+    except Exception as exc:  # noqa: BLE001
+        return JSONResponse({'ok': False, 'reason': f'Video conversion error: {exc}'}, status_code=500)
+    finally:
+        for p in (src.name, dst.name):
+            try:
+                os.unlink(p)
+            except OSError:
+                pass
 
 
 @app.get('/local-ip')

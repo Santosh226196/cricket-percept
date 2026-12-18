@@ -8,7 +8,7 @@ import { applyPlausibilityGate } from "../lib/plausibility";
 import { compactTrack, fixReversedShot, view3D } from "../lib/track3d";
 import { heightBand } from "../lib/batterMotion";
 import { broadcastChecks, clipKey, switchBallHand, thinWorld } from "../lib/broadcast";
-import { analyseClipWithFallback, detectPoseOnServer, predictShotOnServer, serverEngineInfo } from "../lib/serverEngine";
+import { analyseClipWithFallback, convertVideoForPlayback, detectPoseOnServer, predictShotOnServer, serverEngineInfo } from "../lib/serverEngine";
 import { analysisCacheKey, clipCacheGet, clipCacheSet, hashBlob } from "../lib/analysisCache";
 import { issue } from "../lib/trackGuard";
 import { analyseClipTracks } from "../lib/clipAnalysis";
@@ -104,6 +104,8 @@ export default function MatchCentre() {
   const streamRef = useRef(null);
   const recorderRef = useRef(null);
   const chunksRef = useRef([]);
+  const convertedTriedRef = useRef(false);
+  const originalBlobRef = useRef(null);
 
   const compact = useCompact();
   const [src, setSrc] = useState(null);
@@ -379,7 +381,7 @@ export default function MatchCentre() {
     }, 100);
   };
 
-  const loadVideoFile = (f) => {
+  const loadVideoFile = async (f) => {
     if (!f) return;
     if (!isVideoFile(f)) {
       setStatus("invalid"); setValidation("That file is not a video. Record or choose a video clip.");
@@ -405,15 +407,44 @@ export default function MatchCentre() {
     reviewEndRef.current = null;
     setAnalysisStart(0); analysisStartRef.current = 0;
     setAnalysisEnd(0); analysisEndRef.current = 0;
-    srcBlobRef.current = f;
+    originalBlobRef.current = f;
+    convertedTriedRef.current = false;
     srcNameRef.current = f.name || "";
-    setSrc(URL.createObjectURL(f));
+
+    let usable = f;
+    let converted = false;
+    const name = (f.name || "").toLowerCase();
+    const type = (f.type || "").toLowerCase();
+    // MOV/HEVC/ProRes/MKV/AVI often can't play in browsers; convert proactively.
+    // MP4/M4V may also be HEVC (common on Mac/iPhone) — those are handled by the
+    // video onError fallback below if the browser can't decode them.
+    const maybeNeedsConvert = /\.(mov|mkv|avi|3gp|3gpp|mts|m2ts|wmv)$/i.test(name)
+      || type.includes("quicktime") || type === "application/octet-stream" || type === "";
+    if (maybeNeedsConvert) {
+      setValidation("Converting video for browser playback (ffmpeg)…");
+      const res = await convertVideoForPlayback(f);
+      if (res?.blob) {
+        usable = res.blob;
+        converted = true;
+        convertedTriedRef.current = true;
+        setValidation("Video converted for playback.");
+      } else if (res?.reason) {
+        // Keep original; browser may still play it (e.g. Safari). onError will retry.
+        setValidation(`Could not convert video automatically (${res.reason}). Trying the original file…`);
+      }
+    } else {
+      setValidation("");
+    }
+
+    srcBlobRef.current = usable;
+    setSrc(URL.createObjectURL(usable));
+    if (converted) setStatus("idle");
   };
 
   const onFile = (e) => {
     const f = e.target.files?.[0];
     e.target.value = "";                                  // allow picking / recording again
-    loadVideoFile(f);
+    void loadVideoFile(f);
   };
 
   /** A clip sent by the paired phone enters the exact same analysis pipeline. */
@@ -1255,7 +1286,7 @@ export default function MatchCentre() {
 
   const clipPlayer = src && (
     <VisionOverlay videoRef={videoRef} vision={vision} visionStatus={visionStatus} ballPath={current?.path || latest?.path || []}>
-    <video ref={videoRef} src={src} muted playsInline controls preload="auto" className="mc-video"
+    <video ref={videoRef} src={src} muted playsInline controls controlsList="nofullscreen nodownload noremoteplayback" disablePictureInPicture preload="auto" className="mc-video"
       onTimeUpdate={(event) => {
         const end = reviewEndRef.current;
         if (Number.isFinite(end) && event.currentTarget.currentTime >= end) {
@@ -1265,10 +1296,34 @@ export default function MatchCentre() {
       }}
       onPause={() => { reviewEndRef.current = null; }}
       onEnded={() => { reviewEndRef.current = null; }}
-      onError={() => {
+      onError={async () => {
+        // Many MP4/MOV files use HEVC/ProRes which browsers can't decode.
+        // If we haven't converted yet, transcode locally via ffmpeg and retry once.
+        const original = originalBlobRef.current;
+        if (!convertedTriedRef.current && original) {
+          convertedTriedRef.current = true;
+          setBusy(false);
+          setStatus("idle");
+          setValidation("Browser can't play this codec — converting to MP4 (H.264) for playback…");
+          const res = await convertVideoForPlayback(original);
+          if (res?.blob) {
+            srcBlobRef.current = res.blob;
+            setValidation("Video converted for playback.");
+            setSrc((prev) => {
+              if (prev) URL.revokeObjectURL(prev);
+              return URL.createObjectURL(res.blob);
+            });
+            return;
+          }
+          setStatus("invalid");
+          setValidation(res?.reason
+            ? `This video can't be played in the browser and auto-conversion failed: ${res.reason}`
+            : "This browser can't play that video. Record again, or convert to MP4 (H.264).");
+          return;
+        }
         setBusy(false);
         setStatus("invalid");
-        setValidation("This browser can't play that video. Record again with the camera, or export the clip as MP4 (H.264).");
+        setValidation("This browser can't play that video. Export it as MP4 (H.264/AAC) or record again with the camera.");
       }}
       onLoadedMetadata={(e) => {
         setReady(true);

@@ -51,6 +51,39 @@ export async function predictShotOnServer(blob, { signal, timeoutMs = 120000, st
 }
 
 
+/**
+ * Convert a video to a browser-playable MP4 (H.264/AAC) via local ffmpeg service.
+ * Used for MOV/HEVC/ProRes files that browsers cannot decode.
+ */
+export async function convertVideoForPlayback(blob, { signal, timeoutMs = 300000 } = {}) {
+  if (!blob) return { reason: "no video file to upload" };
+  const ctl = new AbortController();
+  const timer = setTimeout(() => ctl.abort(), timeoutMs);
+  signal?.addEventListener("abort", () => ctl.abort(), { once: true });
+  try {
+    const r = await fetch("/convert-video", {
+      method: "POST",
+      headers: { "Content-Type": blob.type || "application/octet-stream" },
+      body: blob,
+      signal: ctl.signal,
+    });
+    if (!r.ok) {
+      const err = await r.json().catch(() => null);
+      return { reason: err?.reason || `conversion failed (HTTP ${r.status})` };
+    }
+    const out = await r.blob();
+    if (!out || out.size === 0) return { reason: "conversion produced an empty file" };
+    const mp4 = new File([out], ((blob.name || "clip").replace(/\.[^.]+$/, "") || "clip") + ".mp4", { type: "video/mp4" });
+    mp4.__converted = true;
+    return { blob: mp4 };
+  } catch (e) {
+    if (signal?.aborted) throw new DOMException("cancelled", "AbortError");
+    return { reason: ctl.signal.aborted ? "video conversion timed out" : "video conversion service not reachable" };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 /** Ask the local Python service for player boxes, ball candidates and pose bones. */
 export async function detectPoseOnServer(blob, { signal, timeoutMs = 300000, startSeconds = 0, endSeconds = null, maxFrames = 120 } = {}) {
   if (!blob) return { ok: false, reason: "no video file to upload" };

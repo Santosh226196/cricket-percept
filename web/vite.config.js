@@ -21,6 +21,7 @@ export default defineConfig({
       "/predict-shot": { target: serviceTarget, changeOrigin: true },
       "/detect-pose": { target: serviceTarget, changeOrigin: true },
       "/training": { target: serviceTarget, changeOrigin: true },
+      "/convert-video": { target: serviceTarget, changeOrigin: true },
     },
   },
   preview: {
@@ -36,6 +37,7 @@ export default defineConfig({
       "/predict-shot": { target: serviceTarget, changeOrigin: true },
       "/detect-pose": { target: serviceTarget, changeOrigin: true },
       "/training": { target: serviceTarget, changeOrigin: true },
+      "/convert-video": { target: serviceTarget, changeOrigin: true },
     },
   },
 });
