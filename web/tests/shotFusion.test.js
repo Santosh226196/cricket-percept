@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { fuseShot, shotWindow, SHOT_LABELS } from "../src/lib/shotFusion.js";
+import { fuseShot, measuredShotType, shotWindow, SHOT_LABELS } from "../src/lib/shotFusion.js";
 
 // What the shipped model returned on the reference front-camera clips.
 const sweep99 = { probabilities: { Sweep: 99, Flick: 0.4, Hook: 0.3, "Straight drive": 0.2, "Cover drive": 0.1 } };
@@ -55,6 +55,16 @@ test("an unreliable direction is not used as evidence", () => {
   assert.equal(f.agreement, "model-only");
 });
 
+test("an approximate direction narrows the answer but is clearly marked", () => {
+  const ball = hit(40, { directionQuality: { ok: false, approx: true, depth: "weak" } });
+  const f = fuseShot(ball, sweep99);
+  assert.equal(f.measured.angleApprox, true);
+  assert.notEqual(f.agreement, "model-only");
+  assert.equal(f.label, "Cover drive");
+  assert.match(f.note, /approximate/);
+  assert.equal(measuredShotType(ball).label, "Cover drive");
+});
+
 test("a hard hit is not a defensive shot; a high launch favours lofted", () => {
   const def = { probabilities: { "Defensive shot": 90, "Straight drive": 10 } };
   assert.notEqual(fuseShot(hit(5, { carry: 50, exitSpeed: 110 }), def).label, "Defensive shot");
@@ -66,6 +76,27 @@ test("probabilities cover all ten labels and sum to ~100", () => {
   assert.equal(SHOT_LABELS.length, 10);
   const f = fuseShot(hit(40), sweep99);
   assert.ok(f.ranked.length === 4 && f.ranked[0].p >= f.ranked[1].p);
+});
+
+test("measured shot type gives a finer, clearly heuristic label", () => {
+  const cut = measuredShotType(hit(95, { angles: { bat: { foot: "back foot" } } }));
+  assert.equal(cut.id, "square_cut");
+  assert.equal(cut.family, "CUT");
+  assert.match(cut.basis, /heuristic/);
+  const upper = measuredShotType(hit(115, { angles: { bat: { launchDeg: 28 } } }));
+  assert.equal(upper.label, "Upper cut");
+  const cover = measuredShotType(hit(42, { lengthM: 2.5, angles: { bat: { foot: "front foot" } } }));
+  assert.equal(cover.label, "Cover drive");
+  const paddle = measuredShotType(hit(-115, { carry: 10, angles: { bat: { contactHeightM: 0.35 } } }));
+  assert.equal(paddle.label, "Paddle sweep");
+  assert.equal(measuredShotType({ contact: true, angleDeg: 40, directionQuality: { ok: false } }), null);
+});
+
+test("fused result carries the measured shot type beside the ten model labels", () => {
+  const ball = hit(25, { lengthM: 2.5, angles: { bat: { foot: "front foot" } } });
+  const f = fuseShot(ball, sweep99);
+  assert.equal(f.detailed.label, "Off drive");
+  assert.equal(SHOT_LABELS.includes(f.detailed.label), false);
 });
 
 test("shot window centres on the contact and stays inside the selection", () => {

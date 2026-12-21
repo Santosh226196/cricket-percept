@@ -4,7 +4,7 @@ from unittest.mock import patch
 
 import numpy as np
 
-from clip import _blob_pass, _sampled_model_frames, analyse_clip, read_clip
+from clip import _blob_pass, _range_decision, _sampled_model_frames, analyse_clip, read_clip
 from yolo import _candidate
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -61,6 +61,31 @@ class ClipEngineTest(unittest.TestCase):
     def test_yolo_box_diameter_ignores_motion_blur(self):
         streak = _candidate(0, 0, 40, 10, 0.9)       # blurred ball: long box
         self.assertEqual(streak['d'], 10.0)
+
+
+class RangeDecisionTests(unittest.TestCase):
+    def test_one_track_in_a_slightly_long_clip_is_one_delivery(self):
+        # 4.3 s clip, one short coherent flight, as seen on IMG_3395/3383.
+        pts = [{'t': t / 60.0} for t in range(44)]
+        effective_long, windows, isolated = _range_decision(4.3, pts, [], 0.0, 4.3, 4.2, 4)
+        self.assertFalse(effective_long)
+        self.assertTrue(isolated)
+        self.assertEqual(len(windows), 1)
+
+    def test_several_deliveries_in_a_long_clip_stay_ambiguous(self):
+        pts = [{'t': 0.1 + i / 60.0} for i in range(30)]
+        alts = [[{'t': 3.0 + i / 60.0} for i in range(30)]]
+        effective_long, windows, isolated = _range_decision(12.0, pts, alts, 0.0, 12.0, 4.2, 4)
+        self.assertTrue(effective_long)
+        self.assertFalse(isolated)
+        self.assertGreaterEqual(len(windows), 2)
+
+    def test_short_range_never_produces_candidates(self):
+        pts = [{'t': 0.01 * i} for i in range(30)]
+        effective_long, windows, isolated = _range_decision(2.0, pts, [], 0.0, 2.0, 4.2, 4)
+        self.assertFalse(effective_long)
+        self.assertFalse(isolated)
+        self.assertEqual(windows, [])
 
 
 class WarningTests(unittest.TestCase):

@@ -18,7 +18,13 @@ import os
 import cv2
 import numpy as np
 
+from config import vision_config
+
 DEFAULT_MODEL = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'models', 'yolo11n.pt')
+# The bundled pose weights also emit person boxes (COCO class 0). Use them when
+# the plain detector weights are absent so batter picking still has a real
+# person model instead of falling back to motion blobs.
+POSE_FALLBACK_MODEL = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'models', 'yolo11n-pose.pt')
 _hog = None
 _yolo = None
 _yolo_error = ''
@@ -154,24 +160,40 @@ def stabilised_people(stab, i, span=3, min_frac=0.0015):
 
 
 def _yolo_person():
-    """Optional YOLO person model; None when not configured or not installed."""
+    """Optional YOLO person model; None when not configured or not installed.
+
+    PERSON_MODEL wins, but a missing/broken path must not silently downgrade the
+    engine to motion blobs: the bundled pose weights also emit COCO person boxes
+    and are tried next. PERSON_MODEL=off is the only way to disable the model.
+    """
     global _yolo, _yolo_error
-    # PERSON_MODEL wins; otherwise the weights in service/models/ when present.
-    # PERSON_MODEL=off turns the model off.
     path = os.getenv('PERSON_MODEL', '').strip()
     if path.lower() == 'off':
         return None
-    if not path and os.path.exists(DEFAULT_MODEL):
-        path = DEFAULT_MODEL
-    if not path or _yolo_error:
+    candidates = []
+    if path:
+        candidates.append(path)
+    elif os.path.exists(DEFAULT_MODEL):
+        candidates.append(DEFAULT_MODEL)
+    if os.path.exists(POSE_FALLBACK_MODEL) and POSE_FALLBACK_MODEL not in candidates:
+        candidates.append(POSE_FALLBACK_MODEL)
+    if not candidates or _yolo_error:
         return None
     if _yolo is None:
         try:
             from ultralytics import YOLO  # optional dependency
-            _yolo = YOLO(path)
         except Exception as exc:  # noqa: BLE001 - optional backend
             _yolo_error = str(exc)
             return None
+        last_error = ''
+        for candidate in candidates:
+            try:
+                _yolo = YOLO(candidate)
+                return _yolo
+            except Exception as exc:  # noqa: BLE001 - try the bundled weights next
+                last_error = str(exc)
+        _yolo_error = last_error
+        return None
     return _yolo
 
 
@@ -187,12 +209,16 @@ def detect_people(frame, bats=None):
     """Person boxes [x1, y1, x2, y2, score] in frame pixels.
 
     With the YOLO model, bat boxes are appended to `bats` (a list) when given.
+    The far-end batter is only ~1/4 the height of the near bowler in a front-on
+    phone clip, so a 0.25 threshold misses him; 0.12 keeps those real boxes and
+    the cluster/flicker filters below still reject one-off noise.
     """
     model = _yolo_person()
     if model is not None:
         out = []
         classes = [COCO_PERSON] + BAT_CLASSES if bats is not None else [COCO_PERSON]
-        for res in model.predict(frame, conf=0.25, classes=classes, verbose=False):
+        conf = vision_config().person_conf
+        for res in model.predict(frame, conf=conf, classes=classes, verbose=False):
             for box in getattr(res, 'boxes', []) or []:
                 x1, y1, x2, y2 = [float(v) for v in box.xyxy[0]]
                 cls = int(box.cls[0]) if getattr(box, 'cls', None) is not None else COCO_PERSON
@@ -338,6 +364,27 @@ def _expand(box, k=0.35):
     x1, y1, x2, y2 = box[:4]
     dw, dh = (x2 - x1) * k, (y2 - y1) * k * 0.5
     return [x1 - dw, y1 - dh, x2 + dw, y2 + dh]
+
+
+def _camera_proximity(box, frame_h, frame_w):
+    """0 = far end of the pitch, 1 = right in front of the camera.
+
+    A person near the lens is large, anchored to the bottom of the frame and
+    often cut by it; the far-end player is small and high in the picture. Used
+    as a soft prior for *which* of two detected people is the batter: the app
+    always knows which end filmed the clip, and ball evidence alone cannot tell
+    when a shot leaves the frame (both ends then look like the ball's origin).
+    """
+    if not box or len(box) < 4:
+        return 0.5
+    _, y1, _, y2 = [float(v) for v in box[:4]]
+    bw, bh = max(1.0, box[2] - box[0]), max(1.0, box[3] - box[1])
+    bottom = y2 / max(1.0, frame_h)
+    height = bh / max(1.0, frame_h)
+    width = bw / max(1.0, frame_w)
+    return (0.60 * min(1.0, bottom / 0.85)
+            + 0.25 * min(1.0, height / 0.40)
+            + 0.15 * min(1.0, width / 0.25))
 
 
 def _is_near_camera_bowler(box, frame_h, frame_w):
@@ -504,7 +551,7 @@ def _candidate_scores(clusters, norm_frames, idx, ball_pts, frame_w, frame_h, ca
     """
     cands = []
     total = max(1, len(idx))
-    for cl in clusters:
+    for cl_no, cl in enumerate(clusters):
         box = cl['box']
         if not _person_like(box, frame_w, frame_h):
             continue
@@ -515,12 +562,28 @@ def _candidate_scores(clusters, norm_frames, idx, ball_pts, frame_w, frame_h, ca
         bw, bh = box[2] - box[0], box[3] - box[1]
         aspect = bw / max(1e-6, bh)
         bottom = box[3] / max(1.0, frame_h)
+        proximity = _camera_proximity(box, frame_h, frame_w)
         vis = _box_visual_motion(norm_frames, idx, box, frame_w, frame_h) if norm_frames else None
+        # A real person changes pixels frame to frame; a printed board does not.
+        # This is a weak vote (the ball and bat are stronger) but it stops a
+        # static figure from winning when the ball track is short.
+        activity = 0.0 if vis is None else max(0.0, min(1.0, (0.95 - vis['nccMean']) / 0.5))
         # jitter of the box centre between detections (px)
         cs = [_box_center(d[1]) for d in det]
         motion_px = float(np.median([math.hypot(b[0] - a[0], b[1] - a[1]) for a, b in zip(cs, cs[1:])])) if len(cs) > 1 else 0.0
         reasons = []
-        score = 8.0 * freq + 4.0 * min(1.0, conf)
+        score = 8.0 * freq + 4.0 * min(1.0, conf) + 12.0 * activity
+        # Which end is the batter at is known from the camera, not guessed from
+        # the ball: a shot that leaves the frame gives no reliable "end" clue.
+        # Behind the bowler the batter is the small, far figure; from behind the
+        # batter he is the large near figure. A soft vote (never absolute) that
+        # ball/contact evidence can still override.
+        if camera_end == 'bowler':
+            score += 22.0 * (1.0 - proximity)
+            reasons.append(f'far-end prior {1.0 - proximity:.2f}')
+        elif camera_end == 'batter':
+            score += 22.0 * proximity
+            reasons.append(f'near-end prior {proximity:.2f}')
 
         if ball_pts and len(ball_pts) >= 3:
             zone = _expand(box, 0.18)
@@ -548,11 +611,10 @@ def _candidate_scores(clusters, norm_frames, idx, ball_pts, frame_w, frame_h, ca
                 reasons.append('near-camera bowler (large, bottom-anchored)')
             reasons.append(f'late-hits={hr:.2f} early-hits={er:.2f} end-dist={dc:.0f}px')
         else:
-            motion = 0.0 if vis is None else max(0.0, min(1.0, (0.95 - vis['nccMean']) / 0.5))
-            score += 45.0 * motion + 8.0 * bottom
+            score += 45.0 * activity + 8.0 * bottom
             if motion_px < 40:
                 score += 6.0 * motion_px
-            reasons.append(f'visual-motion={motion:.2f} ncc={vis["nccMean"] if vis else None}')
+            reasons.append(f'visual-motion={activity:.2f} ncc={vis["nccMean"] if vis else None}')
             if camera_end == 'bowler':
                 score += 6.0 * (1.0 - bottom)       # front view: the batter is the far figure
                 if _is_near_camera_bowler(box, frame_h, frame_w):
@@ -579,8 +641,9 @@ def _candidate_scores(clusters, norm_frames, idx, ball_pts, frame_w, frame_h, ca
             reasons.append(f'printed/static figure (ncc={vis["nccMean"]}, aspect={aspect:.2f}, freq={freq:.2f})')
 
         cands.append({
-            'box': box, 'score': round(score, 2), 'source': 'yolo', 'conf': round(conf, 2),
+            'cluster': cl_no, 'box': box, 'score': round(score, 2), 'source': 'yolo', 'conf': round(conf, 2),
             'hits': hits, 'freq': round(freq, 2), 'motionPx': round(motion_px, 1),
+            'activity': round(activity, 2), 'proximity': round(proximity, 2),
             'visualMotion': vis, 'aspect': round(aspect, 2), 'bottom': round(bottom, 2),
             'bat': bat_seen, 'static': static, 'reason': '; '.join(reasons),
         })
@@ -596,24 +659,79 @@ def _pick_batter(people_by_time, ball_pts, norm_frames, idx, frame_w, frame_h, c
     if not cands:
         return None, {'chosen': None, 'candidates': [], 'rejected': []}
     accepted = [c for c in cands if not c['static']]
-    # A detection in 1-2 frames out of dozens is a flicker (a bicycle, a
-    # shadow), not the batter. While someone is seen consistently, a flicker
-    # may not win on ball-position evidence alone: a shot flying away ends
-    # far from the batter, so "near the track end" can point anywhere.
-    if any(c['freq'] >= 0.3 for c in accepted):
-        flickers = [c for c in accepted if c['freq'] < 0.15]
-        for c in flickers:
-            c['reason'] = (c['reason'] + '; ' if c['reason'] else '') + f"flicker: seen in {c['freq']:.0%} of frames"
-        accepted = [c for c in accepted if c['freq'] >= 0.15]
+
+    boundary = vision_config().camera_end_boundary
+
+    def end_match(c):
+        """Does this person stand at the end the camera says the batter is at?
+
+        A front-on clip puts the bowler almost against the lens (proximity ~1)
+        and the batter around 0.6, not 0: both are low in the portrait frame.
+        The boundary is therefore set between those two observed bands, not at
+        the midpoint of the scale.
+        """
+        if camera_end == 'bowler':
+            return c.get('proximity', 0.5) < boundary
+        if camera_end == 'batter':
+            return c.get('proximity', 0.5) >= boundary
+        return True
+
+    # Record the frequency evidence for every low-sighting candidate so the
+    # diagnosis panel can explain a rejection. Whether it is removed depends on
+    # a stable candidate at the SAME end (see below), not on a global count.
+    flickers = [c for c in accepted if c['freq'] < vision_config().flicker_floor]
+    for c in flickers:
+        c['reason'] = (c['reason'] + '; ' if c['reason'] else '') + f"flicker: seen in {c['freq']:.0%} of frames"
+    # Match the camera's striker end BEFORE the flicker filter. A far, few-pixel
+    # batter is seen in fewer frames than the large near-camera bowler; filtering
+    # on frequency first could delete the only real striker and then "refuse"
+    # the clip even though his person track exists.
+    if camera_end in ('bowler', 'batter'):
+        matched = [c for c in accepted if end_match(c)]
+        if matched:
+            # A detection in 1-2 frames out of dozens is normally a flicker, but
+            # only compare frequency against someone at the SAME expected end.
+            if any(c['freq'] >= 0.3 for c in matched):
+                stable = [c for c in matched if c['freq'] >= vision_config().flicker_floor]
+                if stable:
+                    matched = stable
+            pool = matched
+        else:
+            # No detected person at the striker end. Calling the near-camera
+            # bowler/fielder "the batter" is the reported false positive; say
+            # no batter was measured instead of naming him as the striker.
+            for c in accepted or cands:
+                c['reason'] = (c['reason'] + '; ' if c['reason'] else '') + 'no person at batter end'
+            debug = {
+                'cameraEnd': camera_end, 'confidence': 0.0, 'margin': 0.0, 'reliable': False,
+                'chosen': None, 'candidates': [], 'rejected': cands,
+                'reason': 'No person detected at the batter end for the selected camera.',
+            }
+            return None, debug
     else:
-        flickers = []
-    pool = accepted or cands
+        # No camera end known: the old global filter is the only signal available.
+        if any(c['freq'] >= 0.3 for c in accepted):
+            accepted = [c for c in accepted if c['freq'] >= vision_config().flicker_floor]
+        pool = accepted or cands
     pool.sort(key=lambda c: -c['score'])
     best = pool[0]
+    # Confidence is a selection quality signal, NOT a calibrated probability.
+    # A clear runner-up gap, repeated detections, bat overlap and visible motion
+    # all make the pick less likely to be a bowler/fielder/printed figure.
+    margin = max(0.0, float(best['score']) - float(pool[1]['score'] if len(pool) > 1 else 0.0))
+    quality = (0.25 * min(1.0, float(best['freq']) / 0.6)
+               + (0.20 if best.get('bat') else 0.0)
+               + (0.15 if float(best.get('activity') or 0.0) >= 0.3 else 0.0))
+    confidence = round(min(0.99, max(0.05, 0.35 + quality + min(0.3, margin / 60.0))), 2)
+    reliable = confidence >= 0.55 and not best.get('static')
     debug = {
         'cameraEnd': camera_end,
+        'confidence': confidence,
+        'margin': round(margin, 2),
+        'reliable': reliable,
         'chosen': {'box': best['box'], 'medianBox': best['box'], 'score': best['score'],
-                   'source': best['source'], 'reason': best['reason']},
+                   'source': best['source'], 'reason': best['reason'],
+                   'confidence': confidence, 'cluster': best.get('cluster')},
         'candidates': pool,
         'rejected': [c for c in cands if c['static']] + flickers,
     }
@@ -658,31 +776,70 @@ def find_contact(ball_pts, batter_box, min_turn_deg=35.0, min_gain=1.4):
         dt1, dt2 = max(1e-6, b['t'] - a['t']), max(1e-6, c['t'] - b['t'])
         gain = (n2 / dt2) / max(1e-6, n1 / dt1)
         if turn >= min_turn_deg or gain >= min_gain:
-            return {'reached': True, 't': round(b['t'], 4), 'u': b['u'], 'v': b['v'],
+            return {'reached': True, 'kind': 'sharp', 't': round(b['t'], 4), 'u': b['u'], 'v': b['v'],
+                    'turnDeg': round(turn, 1), 'speedGain': round(gain, 2)}
+    # A dropped bat or a dead push has no sharp turn and no speed gain: the
+    # ball simply checks or changes side inside the batter's zone. Still an
+    # contact, but report it as soft so downstream UI can distinguish it from a
+    # driven shot. A bounce is usually downward-only, so require either a
+    # horizontal reversal or a clear direction change as well as slow-down.
+    for i in range(2, len(ball_pts) - 1):
+        a, b, c = ball_pts[i - 2], ball_pts[i], ball_pts[i + 1]
+        if not _inside(b, zone):
+            continue
+        v1 = (b['u'] - a['u'], b['v'] - a['v'])
+        v2 = (c['u'] - b['u'], c['v'] - b['v'])
+        n1, n2 = math.hypot(*v1), math.hypot(*v2)
+        if n1 < 1e-6 or n2 < 1e-6:
+            continue
+        dt1, dt2 = max(1e-6, b['t'] - a['t']), max(1e-6, c['t'] - b['t'])
+        gain = (n2 / dt2) / max(1e-6, n1 / dt1)
+        cos = max(-1.0, min(1.0, (v1[0] * v2[0] + v1[1] * v2[1]) / (n1 * n2)))
+        turn = math.degrees(math.acos(cos))
+        reversed_side = v1[0] * v2[0] < 0 and abs(v2[0]) > 0.2 * n2
+        if gain <= 0.85 and (reversed_side or turn >= 12.0):
+            return {'reached': True, 'kind': 'soft', 't': round(b['t'], 4), 'u': b['u'], 'v': b['v'],
                     'turnDeg': round(turn, 1), 'speedGain': round(gain, 2)}
     return {'reached': reached}
 
 
-def batter_track(people_by_time, batter_box):
+def batter_track(people_by_time, batter_box, cluster=None):
     """The batter's box in every checked frame: footwork over time.
 
-    Follows the person nearest the previous position, starting from the median
-    batter box; a jump of more than a body width is another player.
+    ``cluster`` is the person track chosen by :func:`_pick_batter`. Using it is
+    important: re-following the nearest box each frame can jump to a fielder who
+    happens to be closer for a frame. Without it we fall back to a conservative
+    overlap + centre + size match against the previous box.
     """
     if not batter_box or not people_by_time:
         return []
+    records = sorted(people_by_time, key=lambda x: x[0])
+    if cluster is not None:
+        clusters = _cluster_people(records)
+        if 0 <= int(cluster) < len(clusters):
+            return [{'t': round(t, 4), 'box': [float(v) for v in b[:4]]}
+                    for t, b in sorted(clusters[int(cluster)]['det'], key=lambda x: x[0])]
+
     bw = max(1.0, batter_box[2] - batter_box[0])
-    out, prev = [], ((batter_box[0] + batter_box[2]) / 2, batter_box[3])
+    bh = max(1.0, batter_box[3] - batter_box[1])
+    out, prev = [], [float(v) for v in batter_box[:4]]
     for t, boxes in sorted(people_by_time, key=lambda x: x[0]):
-        best, dist = None, None
+        best, best_s = None, -1.0
         for b in boxes:
-            d = math.hypot((b[0] + b[2]) / 2 - prev[0], b[3] - prev[1])
-            if dist is None or d < dist:
-                best, dist = b, d
-        if best is None or dist > bw * 1.2:
+            overlap = _box_iou(b, prev)
+            pcx, pcy = _box_center(prev)
+            ccx, ccy = _box_center(b)
+            d = math.hypot(ccx - pcx, ccy - pcy)
+            size_penalty = abs(math.log(max(1e-3, (b[3] - b[1]) / bh)))
+            score = (1.4 * overlap + max(0.0, 1.0 - d / (1.2 * bw))
+                     - 0.35 * size_penalty - 0.15 * abs(b[3] - prev[3]) / bh)
+            if score > best_s:
+                best, best_s = b, score
+        # A different player far away is not a missing detection of this batter.
+        if best is None or best_s < 0.25:
             continue
         out.append({'t': round(t, 4), 'box': [float(v) for v in best[:4]]})
-        prev = ((best[0] + best[2]) / 2, best[3])
+        prev = [float(v) for v in best[:4]]
     return out
 
 
@@ -767,7 +924,7 @@ def peak_motion_time(stab, times, batter_box, t0, t1, with_energy=False):
     return (round(t, 4), e) if with_energy else round(t, 4)
 
 
-def analyse_players(colors, times, ball_pts, scale=1.0, max_frames=40, camera_end=None):
+def analyse_players(colors, times, ball_pts, scale=1.0, max_frames=40, camera_end=None, hires=None):
     """Detect people around the delivery, pick the batter, confirm contact.
 
     colors/times: working-size frames; ball_pts: track in working pixels.
@@ -786,9 +943,33 @@ def analyse_players(colors, times, ball_pts, scale=1.0, max_frames=40, camera_en
     sample_idx = idx[::step]
     people, kind, bats_by_time = [], 'hog', []
     stab = Stabiliser(colors)
+    frame_h, frame_w = colors[0].shape[:2]
+    # The ball tracker works at 640 px, but the far batter is only ~1/4 the
+    # height of the near bowler and vanishes at that size (IMG_3353: visible at
+    # 0.12-0.29 confidence at 2x, invisible at 1x). Detect people on an upscaled
+    # copy and map the boxes back to working pixels for every later step.
+    up = 2 if frame_w and frame_w < 1200 else 1
+    undo = lambda bs: ([[b[0] / up, b[1] / up, b[2] / up, b[3] / up, b[4]] for b in bs] if up > 1 else bs)  # noqa: E731
+    # Uploaded clips can supply source-resolution frames (HiResFrames). Upscaling
+    # the 640 px working frame cannot recover the far batter; only the original
+    # frames show him. Live analysis has no decoder, so it keeps the 2x fallback.
+    hi_people = None
+    if hires is not None:
+        try:
+            hi_people = hires.people(sample_idx)
+        except Exception:  # noqa: BLE001 - the optional higher-resolution pass failed
+            hi_people = None
     for i in sample_idx:
         bats = []
-        boxes, kind = detect_people(colors[i], bats)
+        if hi_people is not None and i in hi_people:
+            boxes, kind, bats = hi_people[i]
+        else:
+            frame = colors[i]
+            if up > 1:
+                frame = cv2.resize(frame, (frame_w * up, frame_h * up), interpolation=cv2.INTER_CUBIC)
+            boxes, kind = detect_people(frame, bats)
+            if up > 1:
+                boxes, bats = undo(boxes), undo(bats)
         if bats:
             bats_by_time.append((times[i], bats))
         if kind == 'none':
@@ -798,7 +979,6 @@ def analyse_players(colors, times, ball_pts, scale=1.0, max_frames=40, camera_en
             boxes, kind = stabilised_people(stab, i), 'motion'
         if boxes:
             people.append((times[i], boxes))
-    frame_h, frame_w = colors[0].shape[:2]
     norm = _normalised_frames(colors, sample_idx) if (kind == 'yolo' and people) else None
     batter, pick = _pick_batter(people, ball_pts, norm, sample_idx, frame_w, frame_h, camera_end,
                                 colors=colors, bats_allowed=(kind == 'yolo'))
@@ -809,7 +989,7 @@ def analyse_players(colors, times, ball_pts, scale=1.0, max_frames=40, camera_en
     sc = lambda b: [round(v * scale, 1) for v in b]  # noqa: E731
     # Footwork and bat swing around the moment of contact (or the ball's
     # arrival at the batter when no contact was confirmed).
-    track = batter_track(people, batter) if batter else []
+    track = batter_track(people, batter, cluster=(pick.get('chosen') or {}).get('cluster')) if batter else []
     centre_t = contact.get('t')
     if ball_pts and centre_t is None and batter:
         zone = _expand(batter)
@@ -870,6 +1050,9 @@ def analyse_players(colors, times, ball_pts, scale=1.0, max_frames=40, camera_en
         'candidates': [{**c, 'box': sc(c['box'])} for c in (pick.get('candidates') or [])],
         'rejected': [{**c, 'box': sc(c['box'])} for c in (pick.get('rejected') or [])],
         'cameraEnd': camera_end,
+        'confidence': pick.get('confidence'),
+        'margin': pick.get('margin'),
+        'reliable': pick.get('reliable'),
     }
     if pick_debug['chosen']:
         # The chosen box must be the exact object in candidates (same values).
@@ -890,6 +1073,8 @@ def analyse_players(colors, times, ball_pts, scale=1.0, max_frames=40, camera_en
         'peopleSeen': max((len(b) for _, b in people), default=0),
         'batter': sc(batter) if batter else None,
         'batterPick': pick_debug,
+        'batterConfidence': pick.get('confidence'),
+        'batterUnreliable': (not bool(batter)) or (not pick.get('reliable', True)) or kind == 'motion',
         'contact': None,
         'ballReachedBatter': ball_reached,
         'batterTrack': [{'t': b['t'], 'box': sc(b['box'])} for b in track],
@@ -901,5 +1086,6 @@ def analyse_players(colors, times, ball_pts, scale=1.0, max_frames=40, camera_en
     }
     if 't' in contact:
         out['contact'] = {'t': contact['t'], 'u': round(contact['u'] * scale, 1), 'v': round(contact['v'] * scale, 1),
-                          'turnDeg': contact['turnDeg'], 'speedGain': contact['speedGain']}
+                          'turnDeg': contact['turnDeg'], 'speedGain': contact['speedGain'],
+                          'kind': contact.get('kind', 'sharp')}
     return out

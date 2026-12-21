@@ -111,8 +111,8 @@ export function estimateRuns(shot, { ropeM = 65 } = {}) {
 }
 
 /** Auto result from the measured shot: boundaries, gaps, dots — not always 1. */
-export function runsFromShot(shot) {
-  return estimateRuns(shot).runs;
+export function runsFromShot(shot, { ropeM = 65 } = {}) {
+  return estimateRuns(shot, { ropeM }).runs;
 }
 
 export const isDot = (runs) => runs === 0;

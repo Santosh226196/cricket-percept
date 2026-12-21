@@ -1,0 +1,440 @@
+version: 1
+
+families:
+  - FRONT-FOOT
+  - BACK-FOOT
+  - CUT
+  - PULL/HOOK
+  - LEG-SIDE
+  - SWEEP
+  - LOFTED/POWER
+  - INNOVATIVE/MODERN
+  - DEFENSIVE/OTHER
+
+# Every duplicate occurrence from the source taxonomy is recorded here. Nothing
+# is silently dropped: the display name remains an alias of the canonical id.
+exact_duplicates:
+  - canonical: forward_defence
+    label: Forward Defence
+    occurrences: ["FRONT-FOOT #8", "DEFENSIVE/OTHER #71"]
+  - canonical: back_foot_defence
+    label: Back-Foot Defence
+    occurrences: ["BACK-FOOT #15", "DEFENSIVE/OTHER #72"]
+  - canonical: lofted_cover_drive
+    label: Lofted Cover Drive
+    occurrences: ["FRONT-FOOT #10", "LOFTED/POWER #47"]
+  - canonical: slog_sweep
+    label: Slog Sweep
+    occurrences: ["SWEEP #41", "LOFTED/POWER #51"]
+
+# Near-synonyms are flagged with a decision. "keep" means the fine labels stay
+# separate because one-camera 2D pose can change the physical interpretation.
+near_synonyms:
+  - group: ["Sweep", "Conventional Sweep"]
+    decision: merge
+    canonical: sweep
+    rationale: Same conventional sweep; only the phrasing differs.
+  - group: ["Leg Glance", "Front-Foot Leg Glance", "Back-Foot Leg Glance"]
+    decision: keep
+    canonical: leg_glance
+    rationale: Foot placement changes coaching feedback; use family when foot is unknown.
+  - group: ["Flick Shot", "Front-Foot Flick", "Wristy Flick", "On-Side Flick"]
+    decision: keep
+    canonical: flick_shot
+    rationale: Wristy/front-foot/on-side variants need different follow-up drills.
+  - group: ["Block Shot", "Dead-Bat Defence", "Forward Defence"]
+    decision: keep
+    canonical: dead_bat_defence
+    rationale: Ball contact and bat angle differ; report DEFENSIVE/OTHER when uncertain.
+  - group: ["Reverse Hit", "Reverse Sweep"]
+    decision: keep
+    canonical: reverse_hit
+    rationale: Reverse sweep is a sweep-family shot; reverse hit is modern/inventive.
+  - group: ["Lofted Drive", "Lofted Straight Drive"]
+    decision: merge
+    canonical: lofted_straight_drive
+    rationale: Lofted Drive is the generic name for the straight version.
+  - group: ["Scoop Shot", "Paddle Scoop", "Fine Scoop"]
+    decision: keep
+    canonical: scoop_shot
+    rationale: Bat angle and field destination differ; family fallback is INNOVATIVE/MODERN.
+  - group: ["Check Drive", "Check Shot"]
+    decision: keep
+    canonical: check_drive
+    rationale: Check Drive has a deliberate bat face; Check Shot is a late abort.
+
+canonical:
+  - id: straight_drive
+    family: FRONT-FOOT
+    display: Straight Drive
+    aliases: ["Straight Drive"]
+
+  - id: cover_drive
+    family: FRONT-FOOT
+    display: Cover Drive
+    aliases: ["Cover Drive"]
+
+  - id: off_drive
+    family: FRONT-FOOT
+    display: Off Drive
+    aliases: ["Off Drive"]
+
+  - id: on_drive
+    family: FRONT-FOOT
+    display: On Drive
+    aliases: ["On Drive"]
+
+  - id: square_drive
+    family: FRONT-FOOT
+    display: Square Drive
+    aliases: ["Square Drive"]
+
+  - id: front_foot_flick
+    family: FRONT-FOOT
+    display: Front-Foot Flick
+    aliases: ["Front-Foot Flick"]
+
+  - id: front_foot_punch
+    family: FRONT-FOOT
+    display: Front-Foot Punch
+    aliases: ["Front-Foot Punch"]
+
+  - id: forward_defence
+    family: FRONT-FOOT
+    also_families: ["DEFENSIVE/OTHER"]
+    display: Forward Defence
+    aliases: ["Forward Defence"]
+
+  - id: lofted_straight_drive
+    family: FRONT-FOOT
+    also_families: ["LOFTED/POWER"]
+    display: Lofted Straight Drive
+    aliases: ["Lofted Straight Drive", "Lofted Drive"]
+
+  - id: lofted_cover_drive
+    family: FRONT-FOOT
+    also_families: ["LOFTED/POWER"]
+    display: Lofted Cover Drive
+    aliases: ["Lofted Cover Drive"]
+
+  - id: check_drive
+    family: FRONT-FOOT
+    display: Check Drive
+    aliases: ["Check Drive"]
+
+  - id: front_foot_leg_glance
+    family: FRONT-FOOT
+    display: Front-Foot Leg Glance
+    aliases: ["Front-Foot Leg Glance"]
+
+  - id: back_foot_drive
+    family: BACK-FOOT
+    display: Back-Foot Drive
+    aliases: ["Back-Foot Drive"]
+
+  - id: back_foot_punch
+    family: BACK-FOOT
+    display: Back-Foot Punch
+    aliases: ["Back-Foot Punch"]
+
+  - id: back_foot_defence
+    family: BACK-FOOT
+    also_families: ["DEFENSIVE/OTHER"]
+    display: Back-Foot Defence
+    aliases: ["Back-Foot Defence"]
+
+  - id: back_foot_flick
+    family: BACK-FOOT
+    display: Back-Foot Flick
+    aliases: ["Back-Foot Flick"]
+
+  - id: back_foot_cut
+    family: BACK-FOOT
+    display: Back-Foot Cut
+    aliases: ["Back-Foot Cut"]
+
+  - id: back_foot_square_drive
+    family: BACK-FOOT
+    display: Back-Foot Square Drive
+    aliases: ["Back-Foot Square Drive"]
+
+  - id: back_foot_leg_glance
+    family: BACK-FOOT
+    display: Back-Foot Leg Glance
+    aliases: ["Back-Foot Leg Glance"]
+
+  - id: back_foot_lofted_shot
+    family: BACK-FOOT
+    display: Back-Foot Lofted Shot
+    aliases: ["Back-Foot Lofted Shot"]
+
+  - id: square_cut
+    family: CUT
+    display: Square Cut
+    aliases: ["Square Cut"]
+
+  - id: late_cut
+    family: CUT
+    display: Late Cut
+    aliases: ["Late Cut"]
+
+  - id: upper_cut
+    family: CUT
+    display: Upper Cut
+    aliases: ["Upper Cut"]
+
+  - id: backward_point_cut
+    family: CUT
+    display: Backward Point Cut
+    aliases: ["Backward Point Cut"]
+
+  - id: fine_cut
+    family: CUT
+    display: Fine Cut
+    aliases: ["Fine Cut"]
+
+  - id: pull_shot
+    family: PULL/HOOK
+    display: Pull Shot
+    aliases: ["Pull Shot"]
+
+  - id: hook_shot
+    family: PULL/HOOK
+    display: Hook Shot
+    aliases: ["Hook Shot"]
+
+  - id: half_pull_shot
+    family: PULL/HOOK
+    display: Half-Pull Shot
+    aliases: ["Half-Pull Shot"]
+
+  - id: lofted_pull
+    family: PULL/HOOK
+    display: Lofted Pull
+    aliases: ["Lofted Pull"]
+
+  - id: fine_hook
+    family: PULL/HOOK
+    display: Fine Hook
+    aliases: ["Fine Hook"]
+
+  - id: leg_glance
+    family: LEG-SIDE
+    display: Leg Glance
+    aliases: ["Leg Glance"]
+
+  - id: flick_shot
+    family: LEG-SIDE
+    display: Flick Shot
+    aliases: ["Flick Shot"]
+
+  - id: wristy_flick
+    family: LEG-SIDE
+    display: Wristy Flick
+    aliases: ["Wristy Flick"]
+
+  - id: on_side_flick
+    family: LEG-SIDE
+    display: On-Side Flick
+    aliases: ["On-Side Flick"]
+
+  - id: clip_shot
+    family: LEG-SIDE
+    display: Clip Shot
+    aliases: ["Clip Shot"]
+
+  - id: whip_shot
+    family: LEG-SIDE
+    display: Whip Shot
+    aliases: ["Whip Shot"]
+
+  - id: pick_up_shot
+    family: LEG-SIDE
+    display: Pick-Up Shot
+    aliases: ["Pick-Up Shot"]
+
+  - id: fine_leg_shot
+    family: LEG-SIDE
+    display: Fine Leg Shot
+    aliases: ["Fine Leg Shot"]
+
+  - id: sweep
+    family: SWEEP
+    display: Sweep
+    aliases: ["Sweep", "Conventional Sweep"]
+
+  - id: reverse_sweep
+    family: SWEEP
+    display: Reverse Sweep
+    aliases: ["Reverse Sweep"]
+
+  - id: slog_sweep
+    family: SWEEP
+    also_families: ["LOFTED/POWER"]
+    display: Slog Sweep
+    aliases: ["Slog Sweep"]
+
+  - id: paddle_sweep
+    family: SWEEP
+    display: Paddle Sweep
+    aliases: ["Paddle Sweep"]
+
+  - id: fine_sweep
+    family: SWEEP
+    display: Fine Sweep
+    aliases: ["Fine Sweep"]
+
+  - id: switch_sweep
+    family: SWEEP
+    display: Switch Sweep
+    aliases: ["Switch Sweep"]
+
+  - id: lofted_on_drive
+    family: LOFTED/POWER
+    display: Lofted On Drive
+    aliases: ["Lofted On Drive"]
+
+  - id: lofted_off_drive
+    family: LOFTED/POWER
+    display: Lofted Off Drive
+    aliases: ["Lofted Off Drive"]
+
+  - id: slog
+    family: LOFTED/POWER
+    display: Slog
+    aliases: ["Slog"]
+
+  - id: long_on_hit
+    family: LOFTED/POWER
+    display: Long-On Hit
+    aliases: ["Long-On Hit"]
+
+  - id: long_off_hit
+    family: LOFTED/POWER
+    display: Long-Off Hit
+    aliases: ["Long-Off Hit"]
+
+  - id: midwicket_hit
+    family: LOFTED/POWER
+    display: Midwicket Hit
+    aliases: ["Midwicket Hit"]
+
+  - id: scoop_shot
+    family: INNOVATIVE/MODERN
+    display: Scoop Shot
+    aliases: ["Scoop Shot"]
+
+  - id: paddle_scoop
+    family: INNOVATIVE/MODERN
+    display: Paddle Scoop
+    aliases: ["Paddle Scoop"]
+
+  - id: ramp_shot
+    family: INNOVATIVE/MODERN
+    display: Ramp Shot
+    aliases: ["Ramp Shot"]
+
+  - id: fine_scoop
+    family: INNOVATIVE/MODERN
+    display: Fine Scoop
+    aliases: ["Fine Scoop"]
+
+  - id: dilscoop
+    family: INNOVATIVE/MODERN
+    display: Dilscoop
+    aliases: ["Dilscoop"]
+
+  - id: helicopter_shot
+    family: INNOVATIVE/MODERN
+    display: Helicopter Shot
+    aliases: ["Helicopter Shot"]
+
+  - id: switch_hit
+    family: INNOVATIVE/MODERN
+    display: Switch Hit
+    aliases: ["Switch Hit"]
+
+  - id: reverse_hit
+    family: INNOVATIVE/MODERN
+    display: Reverse Hit
+    aliases: ["Reverse Hit"]
+
+  - id: reverse_lap
+    family: INNOVATIVE/MODERN
+    display: Reverse Lap
+    aliases: ["Reverse Lap"]
+
+  - id: 360_degree_shot
+    family: INNOVATIVE/MODERN
+    display: 360-Degree Shot
+    aliases: ["360-Degree Shot"]
+
+  - id: falling_sweep
+    family: INNOVATIVE/MODERN
+    display: Falling Sweep
+    aliases: ["Falling Sweep"]
+
+  - id: lap_shot
+    family: INNOVATIVE/MODERN
+    display: Lap Shot
+    aliases: ["Lap Shot"]
+
+  - id: marillier_shot
+    family: INNOVATIVE/MODERN
+    display: Marillier Shot
+    aliases: ["Marillier Shot"]
+
+  - id: inside_out_shot
+    family: INNOVATIVE/MODERN
+    display: Inside-Out Shot
+    aliases: ["Inside-Out Shot"]
+
+  - id: outside_in_shot
+    family: INNOVATIVE/MODERN
+    display: Outside-In Shot
+    aliases: ["Outside-In Shot"]
+
+  - id: upper_body_ramp
+    family: INNOVATIVE/MODERN
+    display: Upper-Body Ramp
+    aliases: ["Upper-Body Ramp"]
+
+  - id: dead_bat_defence
+    family: DEFENSIVE/OTHER
+    display: Dead-Bat Defence
+    aliases: ["Dead-Bat Defence"]
+
+  - id: soft_hands_defence
+    family: DEFENSIVE/OTHER
+    display: Soft-Hands Defence
+    aliases: ["Soft-Hands Defence"]
+
+  - id: leave
+    family: DEFENSIVE/OTHER
+    display: Leave
+    aliases: ["Leave"]
+
+  - id: shoulder_arms
+    family: DEFENSIVE/OTHER
+    display: Shoulder Arms
+    aliases: ["Shoulder Arms"]
+
+  - id: drop_and_run
+    family: DEFENSIVE/OTHER
+    display: Drop-and-Run
+    aliases: ["Drop-and-Run"]
+
+  - id: check_shot
+    family: DEFENSIVE/OTHER
+    display: Check Shot
+    aliases: ["Check Shot"]
+
+  - id: block_shot
+    family: DEFENSIVE/OTHER
+    display: Block Shot
+    aliases: ["Block Shot"]
+
+  - id: pad_play
+    family: DEFENSIVE/OTHER
+    display: Pad Play
+    aliases: ["Pad Play"]

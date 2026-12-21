@@ -16,16 +16,13 @@ from fastapi.responses import JSONResponse, Response
 from fastapi.middleware.cors import CORSMiddleware
 
 from call import build_call
-from clip import analyse_clip
+from features.ball_detection import analyse_clip, make_assist, make_detector
+from features.pose_detection.api import analyze_video as analyze_vision_video, info as vision_model_info
+from features.shot_detection import info as shot_model_info, model as shot_model, predict_video as predict_shot_video, training
 from machines import make_machine
 from live_analysis import analyse_live_frames
 from remote import RemoteHub, normalize_code, normalize_role
 from source import make_source
-from yolo import make_assist, make_detector
-from shot_model import info as shot_model_info, predict_video as predict_shot_video
-import shot_model
-import training
-from vision import analyze_video as analyze_vision_video, info as vision_model_info
 
 SOURCE = os.getenv('SOURCE', 'sample.mp4')
 AUTO_GAP = float(os.getenv('AUTO_GAP', '8'))
@@ -71,7 +68,8 @@ async def publish(msg):
 
 def process():
     grays, times, colors = source.grab(color=True)
-    return analyse_live_frames(grays, times, colors, detector=detector)
+    return analyse_live_frames(grays, times, colors, detector=detector,
+                               camera_end=getattr(source, 'camera_end', None))
 
 
 async def run_ball():
@@ -353,7 +351,7 @@ def training_use(head: str = 'base'):
 
 
 @app.post('/detect-pose')
-async def detect_pose_endpoint(request: Request, start_seconds: float = 0.0, end_seconds: float = None, max_frames: int = 120):
+async def detect_pose_endpoint(request: Request, start_seconds: float = 0.0, end_seconds: float = None, max_frames: int = 120, striker_end: str = None, debug: bool = False):
     """Player boxes, ball candidates and pose bones for the selected window."""
     if not math.isfinite(start_seconds) or start_seconds < 0 or start_seconds > 3600:
         return JSONResponse({'ok': False, 'reason': 'Invalid analysis section start time.'}, status_code=400)
@@ -374,6 +372,7 @@ async def detect_pose_endpoint(request: Request, start_seconds: float = 0.0, end
         tmp.close()
         result = await asyncio.to_thread(
             analyze_vision_video, tmp.name, start_seconds, end_seconds, max_frames, detector,
+            striker_end, debug,
         )
     except Exception as exc:  # noqa: BLE001
         return JSONResponse({'ok': False, 'reason': f'Vision engine error: {exc}'}, status_code=500)

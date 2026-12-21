@@ -119,6 +119,20 @@ function sizeUnreliable(pts) {
   return q(0.5) < 4 || q(0.9) / q(0.1) > 3;
 }
 
+/** World point nearest a measured time, used to check where the bat met the ball. */
+function worldPointAt(worlds, t) {
+  if (!Number.isFinite(t)) return null;
+  let best = null;
+  for (const w of worlds || []) {
+    for (const p of w || []) {
+      if (!Number.isFinite(p?.t) || !Number.isFinite(p?.z)) continue;
+      const d = Math.abs(p.t - t);
+      if (!best || d < best.d) best = { p, d };
+    }
+  }
+  return best?.p || null;
+}
+
 function runEnd(end, tracks, cam, pitchLen, opts, calib = null) {
   const camC0 = camForEnd(end, cam, pitchLen);
   const camC = (calib && calibrateFromBatter(calib.players, camC0, calib.height)) || camC0;
@@ -143,6 +157,37 @@ function runEnd(end, tracks, cam, pitchLen, opts, calib = null) {
         const bat = gr.ball.angles?.bat;
         if (bat) gr.ball.angles.bat = { ...bat, launchDeg: 0, plane: "Along the ground", maxHeightM: null, contactHeightM: null, contactBand: null };
         run = { end, worlds: gw, cam: camC, result: gr };
+      }
+    }
+  }
+  // A far, few-pixel ball can have a diameter that says "mid-pitch" while its
+  // pixels put the bat contact at the batter's feet. Camera geometry reads that
+  // contact row on the ground; when the ball then rises, the ground plane is no
+  // longer a valid flight, so anchor only the contact depth to the batter and
+  // keep the measured size-based shape of the shot.
+  // The striker stands at the batter's end in world coordinates regardless of
+  // which end the camera is at. Using pitchLen-1 for a batter-end camera put the
+  // striker at the bowler's end and inverted contactFar on those clips.
+  const strikerZ = STRIKER_Z;
+  const sizeContact = worldPointAt(run.worlds, ball?.contactT ?? hitT);
+  const contactFar = Boolean(sizeContact && Math.abs(sizeContact.z - strikerZ) > 5);
+  if (camC.calibrated && Number.isFinite(hitT) && ball?.contact && contactFar) {
+    const gw = tracks.map((pts) => trackToWorld(pts, camC, { groundFrom: hitT })).filter((wl) => wl.length >= 4);
+    const groundContact = worldPointAt(gw, hitT);
+    if (groundContact && Math.abs(groundContact.z - strikerZ) < 6) {
+      const post = run.worlds.flat().filter((p) => Number.isFinite(p?.t) && Number.isFinite(p?.y) && p.t >= hitT);
+      const rising = post.length >= 4 && post[post.length - 1].y - post[0].y > 0.3;
+      const groundEndsOffPitch = gw.some((w) => w.some((p) => p.t >= hitT && (p.z < -2 || p.z > pitchLen + 2)));
+      if (rising || groundEndsOffPitch) {
+        const dz = groundContact.z - sizeContact.z;
+        const shifted = run.worlds.map((w) => w.map((p) => (p.t < hitT - 0.02 ? p : { ...p, z: p.z + dz })));
+        const sr = analyseTracks(shifted, { ...opts, pitchLen });
+        const anchored = worldPointAt(shifted, hitT);
+        if (sr.ok && sr.ball.contact && Number.isFinite(sr.ball.angleDeg)
+            && anchored && Math.abs(anchored.z - strikerZ) < 6) {
+          sr.ball.shotDepth = "size, contact anchored by batter camera";
+          run = { end, worlds: shifted, cam: camC, result: sr };
+        }
       }
     }
   }
@@ -211,7 +256,26 @@ export function analyseClipTracks(res, {
   // is the delivery, lost just before the bat (camera behind the bowler).
   // It must never be re-read as a shot that starts at "contact".
   const trackIsDelivery = res?.players?.swingCentre === "after-track";
-  const analysis = { side, hand, ropeM, n, ms, trackIsDelivery };
+  // The batter detector can confirm a soft contact that has no sharp turn in
+  // the pixel track. Use its time, but never when it says the ball never
+  // reached the batter. The shot splitter still bounce-checks it.
+  const measuredContact = pl && pl.ballReachedBatter !== false && Number.isFinite(pl.contact?.t)
+    ? pl.contact.t
+    : null;
+  // A reliable person detector that says the ball never reached the batter is
+  // stronger than a kink in the pixel path: that kink is a bounce, net or
+  // fielder. Stop the browser half from inventing a bat contact there.
+  // The same applies when the engine found no verified striker and timed no
+  // swing: without a batter there is no way to time contact, so a short bowler
+  // arm fragment must not turn into a shot. Unknown is not "no contact" for the
+  // service, but here it must not be promoted to a measured bat strike either.
+  const strikerUnverified = Boolean(pl) && (Boolean(pl.batterUnreliable) || !pl.batter);
+  const timedByPerson = Number.isFinite(pl?.contact?.t) || Number.isFinite(pl?.swingT);
+  const noContact = Boolean(
+    (pl?.batter && pl.ballReachedBatter === false && pl.batterPick?.reliable !== false) ||
+    (strikerUnverified && !timedByPerson)
+  );
+  const analysis = { side, hand, ropeM, n, ms, trackIsDelivery, contactT: measuredContact, noContact };
   let run = runEnd(endInfo.end, tracks, camC, pitchLen, analysis, calib);
 
   // Then re-read the end from every ball position before bat contact only.

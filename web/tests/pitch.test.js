@@ -162,6 +162,17 @@ test("bat contact is found after a bounce even when the ball is struck low", () 
   assert.equal(contact, 10, "contact is the last low frame before the launch");
 });
 
+test("a measured batter contact is used when the shot has no sharp turn", () => {
+  const ys = [1.8, 1.4, 1.0, .5, .12, .05, .11, .10, .09, .08, .07, .06];
+  const points = ys.map((y, i) => ({ t: i / 60, x: .05 * i, y, z: 14 - i * .6 }));
+  const bounceT = points[5].t;
+  assert.equal(findContact(points, { bounceT }), null, "a checked ball leaves no geometric turn");
+  assert.equal(findContact(points, { bounceT, contactT: points[9].t }), 9);
+  assert.equal(findContact(points, { bounceT, contactT: points[5].t }), null, "the bounce is still rejected");
+  assert.equal(findContact(points, { bounceT, contactT: points[9].t, noContact: true }), null,
+    "a measured no-contact verdict outranks a pixel-path kink");
+});
+
 test("a ball that only bounces is not mistaken for a shot", () => {
   const ys = [1.8, 1.5, 1.0, .5, .12, .05, .1, .18, .3, .45, .6, .72];
   const points = ys.map((y, i) => ({ t: i / 60, x: 0, y, z: 16 - i * .7 }));

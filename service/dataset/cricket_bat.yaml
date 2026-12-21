@@ -1,0 +1,7 @@
+# Single-class cricket bat detector.
+# `path` is resolved to the folder of this YAML by train_bat.py / eval_bat.py.
+path: .
+train: images/train
+val: images/val
+names:
+  0: cricket_bat

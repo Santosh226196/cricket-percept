@@ -1,0 +1,36 @@
+pose:
+  backend: auto
+  model: ""
+  confidence: 0.5
+
+detect:
+  person_confidence: 0.35
+  bat_confidence: 0.25
+  tracker: simple
+  crease_band: [0.58, 0.92]
+  activity_weight: 0.35
+  bat_weight: 0.40
+  crease_weight: 0.25
+
+video:
+  target_fps: 30
+  max_width: 960
+
+segment:
+  min_shot_s: 0.35
+  max_shot_s: 4.0
+  gap_s: 0.8
+  energy_threshold: 0.18
+
+classify:
+  mode: rule_based
+  checkpoint: ""
+  top_k: 3
+  reject_threshold: 0.38
+  family_fallback: true
+
+output:
+  save_video: true
+  save_json: true
+  save_csv: true
+  jsonl: shots.jsonl

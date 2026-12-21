@@ -20,7 +20,6 @@ import CameraGuide from "./CameraGuide";
 import { ballsFromDeliveries, toDelivery } from "../lib/liveBall";
 import WagonField from "./WagonField";
 import LiveAnalyticsPanel from "./LiveAnalyticsPanel";
-import RemoteDock from "./RemoteDock";
 import DeliveryInsight from "./DeliveryInsight";
 import BallTracking from "./BallTracking";
 import BattingCharts from "./BattingCharts";
@@ -41,25 +40,6 @@ const loadLog = () => {
     return Array.isArray(log) ? log.map((d) => fixReversedShot(d)) : [];
   }
   catch { return []; }
-};
-
-const CODE_CHARS = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
-const makeCode = () => {
-  const bytes = new Uint8Array(6);
-  if (window.crypto?.getRandomValues) window.crypto.getRandomValues(bytes);
-  else for (let i = 0; i < bytes.length; i++) bytes[i] = Math.floor(Math.random() * 256);
-  return [...bytes].map((n) => CODE_CHARS[n % CODE_CHARS.length]).join("");
-};
-
-/** Each Match Centre instance owns its room, so laptops never share a phone. */
-const remoteCode = () => {
-  try {
-    const saved = sessionStorage.getItem("cricket-remote-code");
-    if (saved && /^[A-Z0-9]{4,8}$/.test(saved)) return saved;
-    const code = makeCode();
-    sessionStorage.setItem("cricket-remote-code", code);
-    return code;
-  } catch { return makeCode(); }
 };
 
 const COMPACT_QUERY = "(max-width: 1024px), (pointer: coarse)";
@@ -120,7 +100,6 @@ export default function MatchCentre() {
   // Phones usually record 60 fps; the value only caps the sampling rate.
   const [fps, setFps] = useState(() => (isCompactNow() ? 60 : 30));
   const [tab, setTab] = useState("field");               // compact layout: field | balls | insights | lab
-  const [showRemote, setShowRemote] = useState(false);   // desktop: phone remote is opt-in
   const resultRef = useRef(null);
   const [selId, setSelId] = useState(null);              // ball opened from the per-ball list
   const [view3dMode, setView3dMode] = useState("auto");  // auto | bowler | batter
@@ -167,8 +146,6 @@ export default function MatchCentre() {
   const [view, setView] = useState("field");            // field | wagon3d | 3d | bounce
   const [fieldKey, setFieldKey] = useState("attacking");
   const [powerplay, setPowerplay] = useState(false);
-  const [remoteState, setRemoteState] = useState("idle");
-  const [remoteCodeValue, setRemoteCodeValue] = useState(remoteCode);
   const [voice, setVoice] = useState(true);
   const voiceRef = useRef(true);
   voiceRef.current = voice;
@@ -263,6 +240,7 @@ export default function MatchCentre() {
         // A quick preview only needs enough frames to place boxes and bones on
         // the timeline; the full analysis pass uses the denser sample.
         maxFrames: Math.min(36, Math.max(6, Math.ceil(endSeconds * 12))),
+        debug: typeof localStorage !== "undefined" && localStorage.getItem("visionDebug") === "1",
       }).then((res) => {
         // An automatic preview can be superseded by the analysis window's denser
         // pass. A preview the user explicitly asked for must always be applied.
@@ -447,27 +425,6 @@ export default function MatchCentre() {
     void loadVideoFile(f);
   };
 
-  /** A clip sent by the paired phone enters the exact same analysis pipeline. */
-  const onPhoneClip = (blob, meta = {}) => {
-    if (!blob) return;
-    if (cameraState !== "off") stopCamera();
-    if (meta.hand === "left" || meta.hand === "right") setHand(meta.hand);
-    if (meta.side === "batting" || meta.side === "bowling" || meta.side === "both") setSide(meta.side);
-    setReady(false);
-    setCurrent(null);
-    analysisRequestedRef.current = false;
-    setShotModel({ status: "idle" });
-    setVision(null);
-    setVisionStatus("idle");
-    setClipDuration(0);
-    setClipSegments([]);
-    reviewEndRef.current = null;
-    setAnalysisStart(0); analysisStartRef.current = 0;
-    setSrc(URL.createObjectURL(blob));
-    setRemoteState("analysing");
-    srcBlobRef.current = blob; srcNameRef.current = meta.name || "Phone clip";
-  };
-
   const addManualBall = (ball) => {
     const row = toDelivery(ball, deliveries.length, { hand });
     setDeliveries((log) => [...log, row]);
@@ -485,14 +442,6 @@ export default function MatchCentre() {
     if (!window.confirm("Clear every delivery, score and wagon-wheel shot for this match?")) return;
     setDeliveries([]);
     setCurrent(null);
-  };
-
-  /** Rotate the pairing room without reloading the Match Centre. */
-  const newRemoteRoom = () => {
-    const code = makeCode();
-    try { sessionStorage.setItem("cricket-remote-code", code); } catch { /* storage disabled */ }
-    setRemoteCodeValue(code);
-    setRemoteState("idle");
   };
 
   /* ───────── delivery analysis (runs when user clicks Analyze) ───────── */
@@ -552,6 +501,7 @@ export default function MatchCentre() {
         // swing and the ball. 8 a second left 7 unseen frames between samples
         // at 60 fps, so marks drifted off the players.
         maxFrames: Math.min(120, Math.max(24, Math.ceil(maxSeconds * 24))),
+        debug: typeof localStorage !== "undefined" && localStorage.getItem("visionDebug") === "1",
       }).then((res) => {
         if (cancelled) return;
         if (res?.ok && Array.isArray(res.frames)) {
@@ -655,10 +605,41 @@ export default function MatchCentre() {
         setCurrent({ id: crypto.randomUUID(), n: deliveries.length + 1, t: fmtClock(selMs), ms, untrusted: true, trustReason: 'Range too long: select one delivery', rangeTooLong: true, shot: 'Select one delivery', contact: false, speed: null, carry: null, angleDeg: null, runs: 0, dot: false, broadcast: `Range too long (${maxSeconds.toFixed(1)}s) - select one delivery`, lengthZone: '–', lengthM: null, line: '–', shotDir: '–' });
         setStatus('done');
         setValidation(`Range too long (${maxSeconds.toFixed(1)}s): select one delivery (about 2-4s). Candidate windows are listed below; no single delivery was logged.`);
-        setBusy(false); setAnalysisRequested(false); setRemoteState('idle');
+        setBusy(false); setAnalysisRequested(false);
         return;
       }
       if (!res) { setStatus("none"); setBusy(false); setAnalysisRequested(false); return; }
+      // The Python engine measured the ball and explained why it is not one
+      // delivery. That is a result, not an engine crash: keep the diagnosis and
+      // do not pretend a coarser browser scan produced a better answer.
+      if (res.engineDiagnostic) {
+        setEngineUsed(res.engine || res.detector || "python");
+        const diagnostics = {
+          id: `diag-${Date.now()}`,
+          ok: false,
+          reason: res.reason,
+          engine: res.engine || res.detector || "python",
+          detector: res.detector || null,
+          fps: res.fps ?? null,
+          sampleFps: res.sampleFps ?? null,
+          frames: res.frames ?? null,
+          width: res.width ?? null,
+          height: res.height ?? null,
+          tracksFound: res.tracksFound ?? null,
+          points: res.pts || [],
+          players: res.players || null,
+          analysisWindow: res.analysisWindow || { startSeconds, endSeconds: startSeconds + maxSeconds },
+          warnings: uniqueWarnings,
+          ms,
+        };
+        setAnalysisMeta({ start: startSeconds, end: startSeconds + maxSeconds, requestedAt: new Date().toISOString(), diagnostics });
+        setCurrent(null);
+        setSelId(null);
+        setStatus("invalid");
+        setValidation(`No delivery found — ${res.reason}`);
+        setBusy(false); setAnalysisRequested(false);
+        return;
+      }
       if (res.error) {
         setEngineUsed(res.engine || res.detector || "browser");
         const diagnostics = {
@@ -693,7 +674,6 @@ export default function MatchCentre() {
           ? `Analysis cancelled/timed out — ${res.error}. Try a shorter 2-4s window (one delivery) and click Analyze again.`
           : `No delivery found — ${res.error}`);
         setBusy(false); setAnalysisRequested(false);
-        setRemoteState("idle");
         return;
       }
       setEngineUsed(res.engine);
@@ -737,7 +717,7 @@ export default function MatchCentre() {
         // Show result card (swing/footwork) but do NOT log delivery.
         setStatus('done');
         setValidation(`${res.reason || 'Ball not tracked'} ${swingLabel} is only an estimate; ball speed and direction are unavailable. Delivery not logged.`);
-        setBusy(false); setAnalysisRequested(false); setRemoteState('idle');
+        setBusy(false); setAnalysisRequested(false);
         return;
       }
       // One validated pipeline (lib/clipAnalysis.js): clean → camera end → world →
@@ -811,8 +791,11 @@ export default function MatchCentre() {
       } else {
         ball.broadcast = broadcastCall(ball);
       }
-      // Central plausibility gate (same object used by all panels).
-      ball = canonicalResult(applyPlausibilityGate(ball, { pitchLen, warnings: [...(ball.fallbacks || []), ...(checks.checks || []), ...uniqueWarnings] }));
+      // Central plausibility gate (same object used by all panels). Apply it
+      // once: re-applying to its own output would mutate the already-withdrawn
+      // run/speed fields a second time.
+      const gateWarnings = [...(ball.fallbacks || []), ...(checks.checks || []), ...uniqueWarnings];
+      ball = canonicalResult(applyPlausibilityGate(ball, { pitchLen, warnings: gateWarnings }));
       checks = broadcastChecks(ball, { pitchLen, ropeM: rope, duplicate: deliveries.some((d) => d.clipKey && d.clipKey === ball.clipKey) });
       const suggested = (trackSegments.length ? trackSegments : serverSegments)[0];
       const suggestedHint = suggested ? ` Try "Use this window" (${fmtClipTime(suggested.start)}–${fmtClipTime(suggested.end)}) or set Start/End to that range.` : '';
@@ -835,7 +818,6 @@ export default function MatchCentre() {
         setValidation(`Analysis held (unreliable): ${ball.trustReason}.${suggestedHint} Camera must be fixed and ball clearly visible. Selected section was analyzed, but result is not trustworthy.`);
         setBusy(false); setAnalysisRequested(false);
         analysisRequestedRef.current = false;
-        setRemoteState("idle");
         return;
       }
       setCurrent(ball);
@@ -845,7 +827,6 @@ export default function MatchCentre() {
       setDeliveries((log) => [...log, { ...ball, track: compactTrack(ball), path: undefined, report: undefined, shotResult: undefined, bowlReport: undefined }]);
       setStatus("done"); setBusy(false); setAnalysisRequested(false);
       analysisRequestedRef.current = false;
-      setRemoteState("done");
       const player = videoRef.current;
       if (player) {
         player.currentTime = startSeconds;
@@ -875,7 +856,13 @@ export default function MatchCentre() {
       runDetail: { ...(source.runDetail || {}), reason: "Corrected manually" } };
     next.broadcast = broadcastCall(next);
     setCurrent(next);
-    setDeliveries((log) => log.map((d, i) => (i === log.length - 1 ? { ...resolveWicket(d, runs), runs, extras: 0, batterRuns: runs > 0 ? runs : 0, legalBall: true, dot: runs === 0, runsCorrected: true, extraType: undefined } : d)));
+    // Correct only the ball being reviewed. After a HOLD there is no logged
+    // ball: falling back to "last delivery" here used to overwrite the previous
+    // delivery's score while the operator thought they were fixing the hold.
+    setDeliveries((log) => log.map((d) => (d.id === source.id
+      ? { ...resolveWicket(d, runs), runs, extras: 0, batterRuns: runs > 0 ? runs : 0,
+          legalBall: true, dot: runs === 0, runsCorrected: true, extraType: undefined }
+      : d)));
   };
 
   const setExtra = (type) => {
@@ -886,7 +873,9 @@ export default function MatchCentre() {
       runDetail: { ...(source.runDetail || {}), reason: `${type} · 1 extra` } };
     next.broadcast = broadcastCall(next);
     setCurrent(next);
-    setDeliveries((log) => log.map((d, i) => i === log.length - 1 ? { ...d, runs: 1, extras: 1, batterRuns: 0, extraType: type, legalBall: !illegal, dot: false } : d));
+    setDeliveries((log) => log.map((d) => (d.id === source.id
+      ? { ...d, runs: 1, extras: 1, batterRuns: 0, extraType: type, legalBall: !illegal, dot: false }
+      : d)));
   };
 
   const setReview = (id, status) => {
@@ -915,7 +904,6 @@ export default function MatchCentre() {
     setVisionAttempt((n) => n + 1);
     setClipSegments([]);
     setEngineUsed("");
-    setRemoteState("idle");
     setAnalysisStart(0);
     setAnalysisEnd(0);
     analysisStartRef.current = 0;
@@ -965,7 +953,11 @@ export default function MatchCentre() {
       : d)));
   };
   // Charts are drawn for one batter hand at a time, so off/leg never mixes.
-  const handBalls = useMemo(() => deliveries.filter((d) => (d.hand || hand) === hand), [deliveries, hand]);
+  // Charts get the same canonical object as the result card: one angle/carry
+  // authority for the report, wagon wheel and batting charts alike.
+  const handBalls = useMemo(() => deliveries
+    .filter((d) => (d.hand || hand) === hand)
+    .map((d) => canonicalResult(d)), [deliveries, hand]);
   const otherHand = deliveries.length - handBalls.length;
   const checksFor = (d) => broadcastChecks(d, { pitchLen, ropeM: rope,
     duplicate: Boolean(d?.clipKey) && deliveries.some((o) => o.id !== d.id && o.clipKey === d.clipKey) });
@@ -1064,9 +1056,11 @@ export default function MatchCentre() {
     };
   }, [src]);
 
-  const lastValue = latest?.partialSwingOnly ? 'HOLD'
+  const runUnverified = Boolean(latest?.runUnverified || latest?.runDetail?.unverified);
+  const lastValue = runUnverified || latest?.partialSwingOnly ? 'HOLD'
     : latest?.runs === -1 ? 'W' : latest?.dot ? 'DOT' : latest?.runs ?? '–';
-  const lastChip = latest?.dot ? 'Dot ball'
+  const lastChip = runUnverified ? 'Run not verified'
+    : latest?.dot ? 'Dot ball'
     : latest?.runs >= 4 ? 'Boundary'
     : latest?.runs === -1 ? 'Wicket'
     : latest ? sideLabel(latest.side) : 'Awaiting clip';
@@ -1166,6 +1160,10 @@ export default function MatchCentre() {
                 {Number.isFinite(fused.measured.carry) ? ` · carry ${Math.round(fused.measured.carry)} m` : ''}
                 {Number.isFinite(fused.measured.contactH) ? ` · contact ${fused.measured.contactH.toFixed(2)} m` : ''}
                 {fused.measured.foot ? ` · ${fused.measured.foot} foot` : ''}</span>
+            )}
+            {fused.detailed && (
+              <span className="mc-note">Measured shot type: <b>{fused.detailed.label}</b> ({fused.detailed.family})
+                {fused.detailed.note ? ` — ${fused.detailed.note}` : ''} · heuristic, not a model score</span>
             )}
             {fused.note && <span className="mc-note">{fused.note}</span>}
             <div className="mc-shot-ml-top">
@@ -1467,7 +1465,11 @@ export default function MatchCentre() {
       if (d.carry != null) items.push(`Carry: ${d.carry} m`);
       else if (d.carryUnavailableReason) items.push(`Carry: unavailable (${d.carryUnavailableReason})`);
       if (d.runs != null) items.push(`Runs: ${d.runs === -1 ? "Wicket" : d.runs}`);
-      if (d.players?.batter) items.push("Batter detected in frame");
+      if (d.players?.batter) {
+        const bc = d.players.batterConfidence;
+        const pct = Number.isFinite(bc) ? ` (${Math.round(bc * 100)}% confidence${d.players.batterUnreliable ? ', low' : ''})` : '';
+        items.push(`Batter detected in frame${pct}`);
+      }
       if (d.cameraMotion?.moving) items.push("Camera motion detected");
       if (d.wicket?.kind) items.push(`Wicket signal: ${d.wicket.kind}`);
       if (Array.isArray(d.path)) items.push(`Tracked points: ${d.path.length}`);
@@ -1492,7 +1494,7 @@ export default function MatchCentre() {
           </div>
         )}
         {items.length > 0 ? (
-          <ul className="mt-2 mb-0 grid gap-1 pl-[18px] text-[0.78rem] leading-5 text-[#d7e6f2] sm:grid-cols-2 list-disc">
+          <ul className="mt-2 mb-0 grid gap-1 pl-4.5 text-[0.78rem] leading-5 text-[#d7e6f2] sm:grid-cols-2 list-disc">
             {items.map((it) => <li key={it}>{it}</li>)}
           </ul>
         ) : !busy && !diag && !rangeTooLongState ? (
@@ -1516,7 +1518,7 @@ export default function MatchCentre() {
               {diag.wicket?.kind && <div><b>Wicket signal:</b> {diag.wicket.kind}</div>}
               {diag.candidate && (diag.candidate.shot || Number.isFinite(diag.candidate.speed) || Number.isFinite(diag.candidate.carry)) && <div><b>Candidate (not trusted):</b> {diag.candidate.shot || "—"} · {diag.candidate.speed ?? "—"} km/h · {diag.candidate.carry ?? "—"} m · {diag.candidate.pathPoints ?? 0} pts</div>}
             </div>
-            <pre className="mt-2 max-h-56 overflow-auto whitespace-pre-wrap break-words rounded bg-[#081018] p-2 text-[0.72rem] text-[#cfe0ee]">{JSON.stringify(diag, null, 2)}</pre>
+            <pre className="mt-2 max-h-56 overflow-auto whitespace-pre-wrap wrap-break-word rounded bg-[#081018] p-2 text-[0.72rem] text-[#cfe0ee]">{JSON.stringify(diag, null, 2)}</pre>
           </details>
         )}
         {!busy && meta && <p className="mt-2 mb-0 text-[0.78rem] text-[#9fb2c4]">Tip: If result is wrong, adjust Start/End to the exact shot and analyze again.</p>}
@@ -1587,19 +1589,6 @@ export default function MatchCentre() {
       <button type="button" className={side === "bowling" ? "on" : ""} aria-pressed={side === "bowling"} onClick={() => setSide("bowling")}>Bowling</button>
       <button type="button" className={side === "batting" ? "on" : ""} aria-pressed={side === "batting"} onClick={() => setSide("batting")}>Batting</button>
       <button type="button" className={side === "both" ? "on" : ""} aria-pressed={side === "both"} onClick={() => setSide("both")} title="Delivery (pace, length, line) and the shot (direction, runs) from the same ball">Both</button>
-    </div>
-  );
-
-  const handPicker = (
-    <div className="mc-hand-choice">
-      <span>Batter handedness</span>
-      <div className="mc-seg" role="group" aria-label="Batter handedness">
-        {["right", "left"].map((h) => (
-          <button key={h} type="button" className={hand === h ? "on" : ""} aria-pressed={hand === h}
-            onClick={() => setHand(h)}>{h === "right" ? "Right-handed" : "Left-handed"}</button>
-        ))}
-      </div>
-      <small>Used to interpret off/leg side and shot direction. Choose the batter on strike before analysing.</small>
     </div>
   );
 
@@ -1902,7 +1891,7 @@ export default function MatchCentre() {
         {latest && (!src || status === "done") && (
           <section ref={resultRef} className="mcx-card mcx-result" aria-live="polite">
             <div className="mcx-result-top">
-              <div className="mc-big">{latest.partialSwingOnly ? "HOLD" : latest.runs === -1 ? "W" : latest.dot ? "DOT" : latest.runs}<small>{latest.partialSwingOnly ? " not logged" : latest.runs === -1 ? (latest.wicket?.kind ? ` ${latest.wicket.kind}${latest.wicket.confirmed ? "" : "?"}` : " wicket") : latest.dot ? " ball" : " runs"}</small></div>
+              <div className="mc-big">{(latest.runUnverified || latest.runDetail?.unverified) || latest.partialSwingOnly ? "HOLD" : latest.runs === -1 ? "W" : latest.dot ? "DOT" : latest.runs ?? "–"}<small>{(latest.runUnverified || latest.runDetail?.unverified) ? " run not verified" : latest.partialSwingOnly ? " not logged" : latest.runs === -1 ? (latest.wicket?.kind ? ` ${latest.wicket.kind}${latest.wicket.confirmed ? "" : "?"}` : " wicket") : latest.dot ? " ball" : latest.runs == null ? "" : " runs"}</small></div>
               <span className="mc-side-tag mcx-tag">{sideLabel(latest.side).toUpperCase()} · ball {labelOf.get(latest.id) || deliveries.length}</span>
             </div>
             <p className="mc-commentary">{latest.broadcast || broadcastCall(latest)}</p>

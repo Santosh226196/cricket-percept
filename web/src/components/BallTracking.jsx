@@ -6,7 +6,7 @@ import { view3D } from "../lib/track3d";
 
 const HALF = STUMP_W / 2;
 const sgn = (hand) => (hand === "left" ? -1 : 1);
-const runText = (d) => (!d ? "" : d.runs === -1 ? "Wicket" : d.extraType ? d.extraType : d.dot || !d.runs ? "Dot ball" : `${d.runs} run${d.runs === 1 ? "" : "s"}`);
+const runText = (d) => (!d ? "" : d.runUnverified || d.runDetail?.unverified ? "Run not verified" : d.runs === -1 ? "Wicket" : d.extraType ? d.extraType : d.dot || d.runs === 0 ? "Dot ball" : d.runs == null ? "Run not verified" : `${d.runs} run${d.runs === 1 ? "" : "s"}`);
 
 /* ───────── Hawk-Eye: broadcast view from behind the bowler ───────── */
 

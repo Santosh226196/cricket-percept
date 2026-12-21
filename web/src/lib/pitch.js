@@ -255,8 +255,11 @@ export function validateBowl(report, points, {
  * exact moment a bat meets a ball. `bounceT` is optional so a clip that starts
  * at contact still works via the rise fallback.
  */
-export function findContact(points, { bounceT = null } = {}) {
-  if (!points || points.length < 4) return null;
+export function findContact(points, { bounceT = null, contactT = null, noContact = false } = {}) {
+  // The person detector can measure that the ball never reached the batter.
+  // A sharp turn somewhere else is then a bounce/net/fielding deflection, not
+  // a bat strike: never promote it to contact just because the pixel path kinks.
+  if (noContact || !points || points.length < 4) return null;
   const n = points.length;
   const vel = (from, to) => {
     const a = points[from], b = points[to];
@@ -268,6 +271,20 @@ export function findContact(points, { bounceT = null } = {}) {
     ? points.reduce((best, p, i) =>
       Math.abs(p.t - bounceT) < Math.abs(points[best].t - bounceT) ? i : best, 0)
     : -1;
+  // A batter detector can see a soft check or a deflected bat that leaves no
+  // sharp pixel jump. Its contact time is measured evidence, not a guess: use
+  // it when a tracked frame exists near that time. The bounce gate below still
+  // rejects a contact placed at the bounce.
+  if (Number.isFinite(contactT)) {
+    const at = points.reduce((best, p, i) =>
+      Math.abs(p.t - contactT) < Math.abs(points[best].t - contactT) ? i : best, 0);
+    // A measured contact time may coincide with the first tracked frame (a
+    // shot-only clip). Index 0 is valid here: no previous point is needed.
+    if (Math.abs(points[at].t - contactT) <= 0.09 && at >= 0 && at < n - 2) {
+      const thisT = points[at].t;
+      if (!Number.isFinite(bounceT) || thisT > bounceT + 0.02) return at;
+    }
+  }
   const start = bounceIdx >= 0 ? bounceIdx + 1 : 1;
 
   let best = null;

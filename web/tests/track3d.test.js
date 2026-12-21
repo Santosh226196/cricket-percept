@@ -34,9 +34,20 @@ test("compact track survives JSON and replays as a bowling view", () => {
   assert.equal(v.synthetic, false);
 });
 
+test("a gated-away carry is not stored as a measured wagon landing", () => {
+  const path = Array.from({ length: 30 }, (_, i) => ({ t: i / 100, x: 0.2 * i, y: 1, z: 0.4 * i }));
+  const ball = { side: "batting", carry: null, angleDeg: 35,
+    shotResult: { path, distance: 42, direction: { angleDeg: 35, region: "Cover" } } };
+  const stored = compactTrack(ball);
+  assert.equal(stored.shot.angleDeg, 35);
+  assert.equal(stored.shot.distance, undefined);
+  assert.equal(stored.shot.carryUnavailable, true);
+});
+
 test("view3D rebuilds a flight from stored angles", () => {
   const ball = {
     side: "batting", carry: 40, angleDeg: 30, shot: "Mid-off",
+    pace: { kmh: 140 },
     angles: {
       bowl: { points: { release: { z: 20.12, y: 2.2, xr: 0.3 }, bounce: { z: 6, xr: 0.05 } }, stumps: { xr: 0, y: 0.5 } },
       bat: { shotDeg: 30, maxHeightM: 6, hangS: 2 },
@@ -50,6 +61,14 @@ test("view3D rebuilds a flight from stored angles", () => {
   assert.equal(bowl.mode, "bowler");
   assert.equal(bowl.report.path[0].x, -0.3, "left-hander mirrors x");
   assert.equal(view3D({ side: "bowling" }), null);
+});
+
+test("a rebuilt bowl needs measured pace: no fabricated default speed", () => {
+  const ball = {
+    side: "bowling",
+    angles: { bowl: { points: { release: { z: 20.12, y: 2.2, xr: 0.3 }, bounce: { z: 6, xr: 0.05 } }, stumps: { xr: 0, y: 0.5 } } },
+  };
+  assert.equal(view3D(ball, { want: "bowler" }), null);
 });
 
 test("per-ball labels follow overs, extras do not use a ball", () => {

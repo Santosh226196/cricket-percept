@@ -85,7 +85,7 @@ export async function convertVideoForPlayback(blob, { signal, timeoutMs = 300000
 }
 
 /** Ask the local Python service for player boxes, ball candidates and pose bones. */
-export async function detectPoseOnServer(blob, { signal, timeoutMs = 300000, startSeconds = 0, endSeconds = null, maxFrames = 120 } = {}) {
+export async function detectPoseOnServer(blob, { signal, timeoutMs = 300000, startSeconds = 0, endSeconds = null, maxFrames = 120, debug = false } = {}) {
   if (!blob) return { ok: false, reason: "no video file to upload" };
   const ctl = new AbortController();
   const timer = setTimeout(() => ctl.abort(), timeoutMs);
@@ -97,6 +97,7 @@ export async function detectPoseOnServer(blob, { signal, timeoutMs = 300000, sta
     if (start > 0) params.set("start_seconds", String(start));
     if (end != null) params.set("end_seconds", String(end));
     if (Number.isFinite(maxFrames)) params.set("max_frames", String(Math.max(1, Math.min(240, Math.round(maxFrames)))));
+    if (debug) params.set("debug", "1");
     const qs = params.toString();
     const r = await fetch(qs ? `/detect-pose?${qs}` : "/detect-pose", {
       method: "POST",
@@ -177,15 +178,25 @@ export async function analyseOnServer(blob, { signal, timeoutMs = SERVER_ANALYSI
         alternatives: (res.alternatives || []).map((pts) => ({ pts })),
       };
     }
-    if (!r.ok || !res.ok) return {
-      error: res.reason || `engine error ${r.status}`,
-      ...meta,
-      // Keep whatever tracks the engine did see: a long range still needs its
-      // candidate windows even when no single delivery was validated.
-      pts: Array.isArray(res.points) ? res.points : [],
-      points: Array.isArray(res.points) ? res.points : [],
-      alternatives: (res.alternatives || []).map((pts) => ({ pts })),
-    };
+    if (!r.ok || !res.ok) {
+      const points = Array.isArray(res.points) ? res.points : [];
+      const base = {
+        ...meta,
+        // Keep whatever tracks the engine did see: a long range still needs its
+        // candidate windows even when no single delivery was validated.
+        pts: points,
+        points,
+        alternatives: (res.alternatives || []).map((pts) => ({ pts })),
+      };
+      const reason = res.reason || `engine error ${r.status}`;
+      // A completed run that measured a ball but refused to call it a delivery
+      // (range too long, no batter at the camera's striker end) is a diagnostic,
+      // not a crashed Python engine. The browser samples fewer frames and must
+      // not replace it with a guessed shot. Without measured points this is a
+      // genuine failure and still takes the existing browser-fallback path.
+      if (points.length >= 4) return { ...base, engineDiagnostic: true, ok: false, reason };
+      return { error: reason, ...base };
+    }
     const events = { wicket: meta.wicket, scenes: meta.scenes, scene: meta.scene, cameraMotion: meta.cameraMotion };
     const warnings = meta.warnings;
     if (!Array.isArray(res.points) || res.points.length < 4) {
@@ -220,6 +231,10 @@ export async function analyseClipWithFallback(blob, browserScan, {
   if (useServer) {
     const server = await analyseOnServer(blob, { signal, timeoutMs, startSeconds, endSeconds, cameraEnd, hand, side, noCache });
     if (!server.error) {
+      // A completed Python run that explains why this is not one delivery is a
+      // result in its own right. The browser samples fewer frames, so replacing
+      // the diagnosis with a coarser scan would hide the real reason.
+      if (server.engineDiagnostic) return { ...server, engine: `python-${server.detector || 'server'}` };
       let supplement = false;
       try { supplement = shouldSupplement?.(server) === true; } catch { supplement = true; }
       serverResult = { ...server, engine: `python-${server.detector || 'server'}` };

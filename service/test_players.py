@@ -38,6 +38,16 @@ class PlayersTest(unittest.TestCase):
         self.assertNotIn('t', c)
         self.assertFalse(c['reached'])
 
+    def test_soft_contact_is_detected_without_a_sharp_turn(self):
+        pts = [{'t': i / 60, 'u': 320.0, 'v': 100.0 + i * 10} for i in range(15)]
+        pts += [{'t': 15 / 60, 'u': 321.0, 'v': 245.0},
+                {'t': 16 / 60, 'u': 320.5, 'v': 247.0},
+                {'t': 17 / 60, 'u': 320.0, 'v': 249.0}]
+        c = find_contact(pts, [280, 220, 360, 380])
+        self.assertTrue(c['reached'])
+        self.assertEqual(c['kind'], 'soft')
+        self.assertLess(c['speedGain'], 0.85)
+
     def test_model_free_fallback_finds_an_upright_figure(self):
         bg = np.full((360, 640), 40, np.uint8)
         frame = np.full((360, 640, 3), 40, np.uint8)
@@ -54,6 +64,22 @@ class PlayersTest(unittest.TestCase):
         self.assertIsNone(out['batter'])
         self.assertFalse(out['ballReachedBatter'])
 
+    def test_higher_resolution_person_boxes_are_used_for_the_batter(self):
+        # A far batter can be invisible at the 640 px working width (IMG_3353).
+        # analyse_players must use the boxes from the source-resolution pass when
+        # one is supplied, in working-frame coordinates.
+        frames = [np.zeros((360, 640, 3), np.uint8) for _ in range(12)]
+        times = [i / 30 for i in range(12)]
+        box = [40, 40, 80, 200, 0.9]
+        hires = type('Hires', (), {
+            'people': lambda self, indices: {int(i): ([box], 'yolo', []) for i in indices},
+        })()
+        ball = [{'t': i / 60, 'u': 500, 'v': 40} for i in range(6)]
+        ball += [{'t': 0.25 + i / 60, 'u': 60, 'v': 150} for i in range(3)]
+        out = analyse_players(frames, times, ball, camera_end='bowler', hires=hires)
+        self.assertEqual(out['batter'], box[:4])
+        self.assertTrue(out['ballReachedBatter'])
+
     def test_clip_engine_reports_players(self):
         res = analyse_clip(os.path.join(HERE, 'sample.mp4'))
         self.assertTrue(res['ok'])
@@ -66,6 +92,13 @@ class PlayersTest(unittest.TestCase):
         tr = batter_track(people, [300, 200, 340, 330])
         self.assertEqual(len(tr), 3)
         self.assertEqual([b['box'][0] for b in tr], [300, 310, 322])   # stepping across
+
+    def test_chosen_cluster_is_tracked_instead_of_the_nearest_box(self):
+        people = [(0.0, [[300, 200, 340, 330, 1], [40, 60, 70, 140, 1]]),
+                  (0.1, [[310, 200, 350, 330, 1], [42, 60, 72, 140, 1]])]
+        # Once the selector has chosen a person, follow that exact track.
+        tr = batter_track(people, [300, 200, 340, 330], cluster=1)
+        self.assertEqual([b['box'][0] for b in tr], [40, 42])
 
     def test_swing_is_the_moving_bat_near_the_batter(self):
         frames, times = [], []

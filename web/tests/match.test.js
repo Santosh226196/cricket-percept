@@ -91,6 +91,15 @@ test("run classification uses carry, exit speed and fielding gaps — not always
   assert.equal(estimateRuns({ ...base, distance: 12 }).runs, 1);          // modest hit
 });
 
+test("run estimate honours the configured boundary rope", () => {
+  const shot = { label: "IN PLAY", distance: 52, carryAndRoll: 56,
+    exitKmh: 110, launchAngle: 28, direction: { angleDeg: 35 }, path: [] };
+  // 52 m carry + 4 m roll reaches a 55 m rope (four) but not a 75 m rope.
+  assert.equal(estimateRuns(shot, { ropeM: 55 }).runs, 4);
+  assert.equal(estimateRuns(shot, { ropeM: 75 }).runs, 2);
+  assert.equal(runsFromShot({ ...shot, label: "SIX" }, { ropeM: 55 }), 6);
+});
+
 test("wagon wheel uses measured angles when present", () => {
   const wheel = wagonWheel([
     { angleDeg: 0, runs: 4, carry: 30, side: "batting" },

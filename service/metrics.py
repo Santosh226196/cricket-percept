@@ -77,6 +77,50 @@ def pace(track, pitch_m=PITCH_M, width=None, height=None, mode=None):
             'pxPerSecond': round(abs(slope), 1), 'pxAxis': axis}
 
 
+# Coarse cricket shot families inferred from a 2-D track. These are heuristic
+# labels, not model predictions; the UI must keep showing the estimate marker.
+SHOT_FAMILIES = {
+    'straight': 'Straight drive',
+    'cover': 'Cover drive',
+    'off': 'Off drive',
+    'pull': 'Pull shot',
+    'hook': 'Hook',
+    'cut': 'Cut shot',
+    'late_cut': 'Late cut',
+    'upper_cut': 'Upper cut',
+    'sweep': 'Sweep',
+    'glance': 'Leg glance',
+    'lofted': 'Lofted shot',
+    'defensive': 'Defensive shot',
+    'dot': 'No contact',
+}
+
+
+def _shot_family(direction, rise, reach, elevation):
+    """Map a coarse 2-D direction/elevation to a cricket shot family key."""
+    if reach < 0.05:
+        return 'dot'
+    if reach < 0.08 or rise < 0.05:
+        return 'defensive'
+    if rise >= 0.20:
+        return 'lofted'
+    side = 'off' if 'off side' in direction else 'leg' if 'leg side' in direction else 'straight'
+    du_sign = 1 if 'off side' in direction else -1 if 'leg side' in direction else 0
+    if side == 'straight':
+        return 'straight'
+    if 'skied' in direction:
+        return 'hook' if side == 'leg' else 'upper_cut'
+    if 'along ground' in direction:
+        if side == 'off':
+            return 'late_cut' if 'late' in direction else 'cut'
+        return 'sweep' if rise < 0.10 else 'glance'
+    if side == 'leg':
+        if rise >= 0.12 or du_sign < 0 and rise >= 0.08:
+            return 'hook' if rise >= 0.18 else 'pull'
+        return 'sweep'
+    return 'cover' if reach < 0.45 else 'off'
+
+
 def _direction_label(du, dv, rise, reach):
     """2D direction label from post-contact displacement (image space heuristic)."""
     # dv < 0 means ball went upward in image (lofted/higher on screen)
@@ -196,7 +240,10 @@ def shot_from_track(track, width=None, height=None, pace_kmh=None):
         elevation = 'low bounce'
     else:
         elevation = 'along ground'
+    family = _shot_family(direction, rise, reach, elevation)
     return {'runs': runs, 'label': label, 'direction': direction,
             'elevation': f'{elevation} bounce', 'reach': round(reach, 2),
             'rise': round(rise, 2), 'confidence': round(min(.95, .4 + reach * .45 + rise * .3), 2),
+            'shotType': family, 'shotTypeLabel': SHOT_FAMILIES[family],
+            'shotTypeBasis': '2d-track-heuristic',
             'method': '2d-heuristic', 'contact': contact >= bounce}

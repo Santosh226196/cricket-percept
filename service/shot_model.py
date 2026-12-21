@@ -74,6 +74,10 @@ def info():
         "classes": [DISPLAY[c] for c in CLASSES],
         "head": active_head(),
         "customAvailable": CUSTOM_PATH.exists(),
+        # A shipped head has never been verified on the user's camera. A custom
+        # head is only verified once the operator trains it on their own clips.
+        "verifiedOnThisCamera": active_head() == "custom",
+        "estimate": True,
     }
 
 
@@ -246,8 +250,11 @@ def predict_video(video_path, start_seconds=0.0, end_seconds=None):
         pred_idx = int(np.argmax(probs))
         probs_map = {DISPLAY[CLASSES[i]]: round(float(probs[i]) * 100, 2) for i in range(len(CLASSES))}
         top = sorted(probs_map.items(), key=lambda kv: -kv[1])[:5]
+        trusted = active_head() == "custom"
         return {
             "ok": True,
+            "verifiedOnThisCamera": trusted,
+            "estimate": True,
             "prediction": DISPLAY[CLASSES[pred_idx]],
             "label": DISPLAY[CLASSES[pred_idx]],
             "class": CLASSES[pred_idx],

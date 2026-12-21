@@ -39,8 +39,11 @@ export function canonicalResult(input) {
   const angles = b.angles || {};
   const held = Boolean(b.untrusted || b.held);
 
-  // Direction: the angle is whatever the pipeline already settled on.
-  const angleDeg = finite(b.angleDeg) ?? finite(shot.direction?.angleDeg) ?? finite(shot.angleDeg);
+  // Direction: the angle is whatever the pipeline already settled on. Stored
+  // deliveries keep it only in the compact flight, so include those aliases to
+  // keep panels consistent with the 3D ground (which already reads shotDeg).
+  const angleDeg = finite(b.angleDeg) ?? finite(shot.direction?.angleDeg) ?? finite(shot.angleDeg)
+    ?? finite(b.track?.shot?.angleDeg) ?? finite(b.angles?.bat?.shotDeg);
 
   // Measured quantities: trust only the gated top-level value. Do not fall back
   // to exitSpeed/shotResult.distance, which can survive a plausibility gate.

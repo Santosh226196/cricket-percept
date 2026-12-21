@@ -14,15 +14,18 @@ import cv2
 import numpy as np
 
 from broadcast_video import camera_motion, detect_wicket, scene_cuts, scenes as split_scenes
+from config import vision_config
 from detect import candidates, colour_candidates
-from players import analyse_players
+from features.batter_detection import analyse_players, detect_people
+from quality import attach as attach_quality
 from track import build_tracks, pick_ball_track
 
+_CFG = vision_config()
 MAX_SECONDS = 20.0  # legacy default; explicit end_seconds/windows must not be capped
 # A real ball gives a handful of motion blobs per frame. Hundreds mean the whole
 # picture is moving (TV camera zoom/pan): blobs there are noise, not a ball.
 MAX_CANDIDATES = 200
-WORK_WIDTH = 640
+WORK_WIDTH = _CFG.work_width
 # The ball model costs ~50-300 ms a frame on a laptop CPU. It runs at this rate
 # over the whole window, then on every frame around the flight it found, so a
 # 60 fps clip is not 60 inferences a second of footage.
@@ -226,6 +229,19 @@ def ranked_tracks(frames, times, w, min_points=5, limit=6):
     return [t for _, t, _ in scored_tracks(frames, times, w, min_points=min_points, limit=limit)]
 
 
+def _range_decision(window_dur, points, alternatives, start, end, long_range_s, min_points):
+    """Decide whether a selected range is genuinely ambiguous.
+
+    A long range with exactly one coherent tracked delivery is *not* ambiguous:
+    the tracker has already isolated the delivery from the rest of the clip.
+    Return (effective_long, candidate_windows, isolated_delivery).
+    """
+    long_range = window_dur > long_range_s
+    windows = _candidate_windows(points, alternatives, start, end) if long_range else []
+    isolated = long_range and len(windows) == 1 and len(points) >= min_points
+    return long_range and not isolated, windows, isolated
+
+
 def scored_tracks(frames, times, w, min_points=5, limit=6, segs=None, single_gap=None, frame_h=None, camera_end=None, batter_box=None, max_gap=5):
     """[(score, track, scene index)], best first. A track never crosses a camera cut."""
     segs = segs or [{'i0': 0, 'i1': len(frames)}]
@@ -326,7 +342,10 @@ def steady_sizes(track):
     return [p if p.get('source') == 'yolo' else {**p, 'd': float(np.interp(p['t'], ts, ds))} for p in track]
 
 
-HIRES_LONG_SIDE = int(os.getenv('BALL_HIRES_SIDE', '1600'))
+HIRES_LONG_SIDE = _CFG.ball_hires_side
+# The far batter is far smaller than the ball: at 1600 px he is found in 1 of 54
+# frames, at 2400 px in 23 of 54 (IMG_3353). Person detection gets its own pass.
+PERSON_LONG_SIDE = _CFG.person_hires_side
 
 
 class HiResFrames:
@@ -343,12 +362,14 @@ class HiResFrames:
         self.path, self.detector = path, detector
         self.start = float(clip.get('requestedStart') or 0.0)
         self.n = len(clip['colors'])
-        src_long = max(clip['width'], clip['height'])
+        self.src_w, self.src_h = int(clip['width']), int(clip['height'])
+        src_long = max(self.src_w, self.src_h)
         self.long_side = min(src_long, long_side)
         work_h, work_w = clip['colors'][0].shape[:2]
-        self.k = self.long_side / float(max(work_h, work_w))      # hi-res px per working px
-        self.size = (int(round(clip['width'] * self.long_side / src_long)),
-                     int(round(clip['height'] * self.long_side / src_long)))
+        self.work_long = float(max(work_h, work_w))
+        self.k = self.long_side / self.work_long                  # hi-res px per working px
+        self.size = (int(round(self.src_w * self.long_side / src_long)),
+                     int(round(self.src_h * self.long_side / src_long)))
 
     @staticmethod
     def worth_it(clip):
@@ -358,12 +379,13 @@ class HiResFrames:
         # 4K portrait: working frames are 640x1138, the model sees 900x1600.
         return min(HIRES_LONG_SIDE, max(clip['width'], clip['height'])) >= 1.3 * max(work_h, work_w)
 
-    def detect(self, indices):
-        """{index: candidates} for the given working-frame indices."""
+    def _read(self, indices, fn, size=None):
+        """Decode the wanted frames once, in order, and apply fn to each."""
         want = set(int(i) for i in indices if 0 <= i < self.n)
         out = {}
         if not want:
             return out
+        size = size or self.size
         cap = cv2.VideoCapture(self.path)
         if not cap.isOpened():
             return out
@@ -388,17 +410,44 @@ class HiResFrames:
                 t = (cap.get(cv2.CAP_PROP_POS_MSEC) or 0) / 1000.0
                 if self.start > 0 and t < self.start - 0.05:
                     continue
-                big = cv2.resize(frame, self.size, interpolation=cv2.INTER_AREA) if frame.shape[1] != self.size[0] else frame
-                cands = []
-                for c in self.detector.detect(big) or []:
-                    cands.append({**c, 'u': c['u'] / self.k, 'v': c['v'] / self.k,
-                                  'd': max(1.0, c.get('d', 2.0) / self.k),
-                                  'area': c.get('area', 4.0) / (self.k * self.k), 'hires': True})
-                out[j] = cands
+                big = cv2.resize(frame, size, interpolation=cv2.INTER_AREA) if frame.shape[1] != size[0] else frame
+                out[j] = fn(big)
                 j += 1
         finally:
             cap.release()
         return out
+
+    def detect(self, indices):
+        """{index: candidates} for the given working-frame indices."""
+        def ball_fn(big):
+            cands = []
+            for c in self.detector.detect(big) or []:
+                cands.append({**c, 'u': c['u'] / self.k, 'v': c['v'] / self.k,
+                              'd': max(1.0, c.get('d', 2.0) / self.k),
+                              'area': c.get('area', 4.0) / (self.k * self.k), 'hires': True})
+            return cands
+        return self._read(indices, ball_fn)
+
+    def people(self, indices):
+        """{index: (person boxes, kind, bat boxes)} in working pixels.
+
+        The far batter is a few hundred pixels tall in a 4K portrait clip but
+        only ~100 at the 640 px working width: detecting him from the working
+        frame misses him even if that frame is later upscaled. Decode source
+        frames instead and map the boxes back with the same k used for the ball.
+        """
+        src_long = max(self.src_w, self.src_h)
+        person_long = min(src_long, max(self.long_side, PERSON_LONG_SIDE))
+        size = (int(round(self.src_w * person_long / src_long)),
+                int(round(self.src_h * person_long / src_long)))
+        pk = person_long / self.work_long
+
+        def person_fn(big):
+            bats = []
+            boxes, kind = detect_people(big, bats)
+            to_work = lambda bs: [[b[0] / pk, b[1] / pk, b[2] / pk, b[3] / pk, b[4]] for b in bs]  # noqa: E731
+            return to_work(boxes), kind, to_work(bats)
+        return self._read(indices, person_fn, size=size)
 
 
 def _sampled_model_frames(colors, times, detector, target_fps=None, hires=None):
@@ -561,6 +610,35 @@ def _corridor_yolo_frames(clip, detector, batter_box, camera_end, t_window=None)
     if sum(len(f) for f in frames) < 3:
         return None, 'none'
     return frames, 'corridor-yolo'
+def _working_box(box, scale):
+    """Convert a source-pixel batter box from ``analyse_players`` to working px."""
+    if not box or len(box) < 4:
+        return None
+    factor = max(1.0, float(scale or 1.0))
+    return [float(value) / factor for value in box[:4]]
+
+
+def _early_batter_hint(clip, times, camera_end):
+    """Cheap batter hint before ball tracking, only with a real person model.
+
+    Passing this to the blob/corridor passes keeps a bowler or fielder from
+    anchoring the ball corridor. Motion-only boxes are deliberately rejected:
+    on a moving camera they are not reliable enough to constrain the ball.
+    """
+    try:
+        hint = analyse_players(
+            clip['colors'], times, [], scale=clip['scale'],
+            camera_end=camera_end, max_frames=12,
+        )
+    except Exception:  # noqa: BLE001 - the hint is optional
+        return None
+    if not isinstance(hint, dict) or hint.get('detector') == 'motion':
+        return None
+    if hint.get('batterUnreliable') or not hint.get('batter'):
+        return None
+    return hint
+
+
 def _blob_pass(clip, grays, times, w, segs, assisted=None, camera_end=None, batter_box=None):
     """Colour blobs first (tennis or red ball), else motion blobs; with
     `assisted`, the ball model's boxes join the blobs of each frame.
@@ -590,7 +668,7 @@ def _blob_pass(clip, grays, times, w, segs, assisted=None, camera_end=None, batt
     return motion, 'motion+model' if assisted else 'motion', swamped
 
 
-def analyse_clip(path, detector=None, assist=None, start_seconds=0.0, end_seconds=None, camera_end=None):
+def _analyse_clip(path, detector=None, assist=None, start_seconds=0.0, end_seconds=None, camera_end=None):
     # RANSAC in camera_motion draws random samples. Seed it so the same clip
     # gives the same camera-motion reading on every run.
     cv2.setRNGSeed(0)
@@ -612,12 +690,22 @@ def analyse_clip(path, detector=None, assist=None, start_seconds=0.0, end_second
     cuts = scene_cuts(clip['colors'])
     segs = split_scenes(len(grays), cuts, times)
     window_dur = max(0.0, float(times[-1] - times[0])) if times else 0.0
+    # One threshold from config, not a literal repeated in every branch. A tuned
+    # LONG_RANGE_S must change all of these decisions together.
+    long_range_s = vision_config().long_range_s
+    long_range = window_dur > long_range_s
     try:
         wicket = detect_wicket(clip['colors'], times, cuts)
     except Exception:  # noqa: BLE001 - an event detector must never lose the ball
         wicket = None
+    # A batter hint before ball tracking stops the bowler/near-camera figure
+    # from becoming the ball corridor anchor. Only do this when the camera end
+    # is known: without it, position heuristics can pick a fielder instead.
+    if camera_end in ('bowler', 'batter'):
+        _players_hint = _early_batter_hint(clip, times, camera_end)
     scored, used, model_fallback, swamped = [], 'motion', None, 0
     custom_frames = None
+    hires = None
     if detector is not None and getattr(detector, 'available', False):
         try:
             hires = HiResFrames(path, clip, detector) if HiResFrames.worth_it(clip) else None
@@ -660,7 +748,8 @@ def analyse_clip(path, detector=None, assist=None, start_seconds=0.0, end_second
                 break
             first = (scored or first[0], used if scored else first[1], swamped)
             scored, used, swamped = [], 'motion', 0
-        blob_scored, blob_used, blob_swamped = _blob_pass(clip, grays, times, w, segs, assisted, camera_end=camera_end, batter_box=((_players_hint or {}).get('batter')))
+        early_box = _working_box((_players_hint or {}).get('batter'), clip.get('scale'))
+        blob_scored, blob_used, blob_swamped = _blob_pass(clip, grays, times, w, segs, assisted, camera_end=camera_end, batter_box=early_box)
         if blob_scored:
             scored, used, swamped = blob_scored, blob_used, blob_swamped
         if attempt == 1 and not scored:
@@ -700,7 +789,7 @@ def analyse_clip(path, detector=None, assist=None, start_seconds=0.0, end_second
                 batter_hint = None
                 swing_hint = None
                 try:
-                    _players_hint = analyse_players(clip['colors'], times, (scored[0][1] if scored else []), scale=clip['scale'], camera_end=camera_end)
+                    _players_hint = analyse_players(clip['colors'], times, (scored[0][1] if scored else []), scale=clip['scale'], camera_end=camera_end, hires=hires)
                     batter_hint = (_players_hint or {}).get('batter')
                     swing_hint = (_players_hint or {}).get('swingT')
                 except Exception:
@@ -708,7 +797,8 @@ def analyse_clip(path, detector=None, assist=None, start_seconds=0.0, end_second
                     swing_hint = None
                 cframes, cused = _corridor_yolo_frames(clip, detector, batter_hint, camera_end, t_window=(float(swing_hint)-0.05, float(swing_hint)+0.6) if (swing_hint is not None and camera_end=='bowler') else None)
                 if cframes:
-                    cscored = scored_tracks(cframes, times, w, min_points=5, segs=segs, frame_h=clip['grays'][0].shape[0], camera_end=camera_end, batter_box=batter_hint)
+                    corridor_box = _working_box(batter_hint, clip.get('scale'))
+                    cscored = scored_tracks(cframes, times, w, min_points=5, segs=segs, frame_h=clip['grays'][0].shape[0], camera_end=camera_end, batter_box=corridor_box)
                     # Front-camera post-contact anchor: prefer tracks starting near batter box after swing.
                     if cscored and camera_end == 'bowler' and batter_hint and swing_hint is not None:
                         bx1,by1,bx2,by2 = [float(v)/max(1.0,float(clip.get('scale') or 1.0)) for v in batter_hint[:4]]
@@ -855,7 +945,7 @@ def analyse_clip(path, detector=None, assist=None, start_seconds=0.0, end_second
     if not tracks:
         players = None
         try:
-            players = analyse_players(clip['colors'], times, [], scale=s, camera_end=camera_end)
+            players = analyse_players(clip['colors'], times, [], scale=s, camera_end=camera_end, hires=hires)
         except Exception as exc:  # noqa: BLE001
             players = {'error': str(exc)}
         base['players'] = players
@@ -866,7 +956,13 @@ def analyse_clip(path, detector=None, assist=None, start_seconds=0.0, end_second
             if isinstance(players, dict) and (players.get('contact') or {}).get('t') is None:
                 base['contactConfirmed'] = False
         if wicket:
-            return {'ok': True, **base}
+            # A wicket is an event, not a delivery. With no ball track there is
+            # no pace, length, line or shot to measure, so it must never be
+            # reported as a successful delivery. Keep the wicket as evidence.
+            return {'ok': False, 'held': True,
+                    'reason': 'No ball track could be measured; wicket detection alone is not a delivery.',
+                    **base,
+                    'warnings': warnings + (_player_warnings(players) if isinstance(players, dict) else [])}
         # Partial swing-only result: report swing/footwork evidence, but do not guess ball.
         swing_t = (players or {}).get('swingT') if isinstance(players, dict) else None
         if swing_t is not None:
@@ -907,7 +1003,7 @@ def analyse_clip(path, detector=None, assist=None, start_seconds=0.0, end_second
         tracks = filtered
     # Who is in the frame: find the batter, then confirm bat contact near them.
     try:
-        players = analyse_players(clip['colors'], times, tracks[0], scale=s, camera_end=camera_end)
+        players = analyse_players(clip['colors'], times, tracks[0], scale=s, camera_end=camera_end, hires=hires)
     except Exception as exc:  # noqa: BLE001 - player detection must never lose the ball
         players = {'error': str(exc)}
     # Root-cause first when batter evidence is unreliable.
@@ -932,6 +1028,29 @@ def analyse_clip(path, detector=None, assist=None, start_seconds=0.0, end_second
                 'alternatives': [_to_points(t, s) for t in tracks[1:]],
                 'players': players,
                 'warnings': warnings + _player_warnings(players),
+            }
+        # A real person model ran but found nobody at the striker's end. With a
+        # front-on camera the large figure near the lens is the bowler, not the
+        # batter; naming him the striker is the reported false positive. Say so
+        # explicitly instead of burying it in a generic "unreliable" reason.
+        if not has_batter and camera_end in ('bowler', 'batter'):
+            end = 'far (batter) end' if camera_end == 'bowler' else 'near (batter) end'
+            reason = (f'Batter detection unreliable: camera is at the {camera_end} end, '
+                      f'but no person was detected at the {end}. '
+                      'The nearby person is the bowler/fielder, not the striker.')
+            warning = {
+                'id': 'batter-end', 'level': 'warn', 'label': 'No batter detected at the striker end',
+                'detail': f'Camera is at the {camera_end} end; no person was found at the {end}.',
+            }
+            return {
+                **base,
+                'ok': False,
+                'reason': reason,
+                'tracksFound': len(tracks),
+                'points': _to_points(tracks[0], s),
+                'alternatives': [_to_points(t, s) for t in tracks[1:]],
+                'players': players,
+                'warnings': [warning] + warnings + _player_warnings(players),
             }
 
     points = _to_points(tracks[0], s)
@@ -1027,8 +1146,16 @@ def analyse_clip(path, detector=None, assist=None, start_seconds=0.0, end_second
     track_reason = _track_unreliable(points)
     if track_reason:
         swing_t = (players or {}).get('swingT') if isinstance(players, dict) else None
-        cand_windows = _candidate_windows(points, alternatives, aw_start, aw_end) if window_dur > 4.2 else []
-        if window_dur > 4.2:
+        # Even on an unreliable track, only say "no single delivery" when the
+        # range really is ambiguous. One isolated flight must keep its own
+        # specific reason instead of being hidden behind a long-range message.
+        cand_windows, effective_long = [], False
+        if long_range:
+            effective_long, cand_windows, _ = _range_decision(
+                window_dur, points, alternatives, aw_start, aw_end,
+                long_range_s, vision_config().min_ball_points,
+            )
+        if effective_long:
             # Do not report a single swing time for a long multi-delivery range.
             reason = f'Range too long ({window_dur:.1f}s): select one delivery. Ball not tracked ({track_reason.lower()}).'
             reason += ' No single delivery selected.'
@@ -1040,7 +1167,7 @@ def analyse_clip(path, detector=None, assist=None, start_seconds=0.0, end_second
             reason = 'Batter detection unreliable; ' + reason
         warn2 = list(warnings)
         # Range too long: do not treat as one shot.
-        if window_dur > 4.2:
+        if effective_long:
             warn2 = [{'id': 'range-too-long', 'level': 'warn', 'label': 'Range too long: select one delivery', 'detail': f'Selected range is {window_dur:.1f}s. Select a single delivery (about 2-4s) so ball selection is not ambiguous.'}] + warn2
         # Ball likely too small to detect (far-end tiny batter box).
         batter_box = (players or {}).get('batter') if isinstance(players, dict) else None
@@ -1053,8 +1180,8 @@ def analyse_clip(path, detector=None, assist=None, start_seconds=0.0, end_second
             'ok': False,
             'held': True,
             'reason': reason,
-            'partialSwingOnly': (swing_t is not None) and (window_dur <= 4.2),
-            'swingT': None if window_dur > 4.2 else swing_t,
+            'partialSwingOnly': (swing_t is not None) and not effective_long,
+            'swingT': None if effective_long else swing_t,
             'tracksFound': len(tracks),
             'points': points,
             'alternatives': alternatives,
@@ -1070,9 +1197,26 @@ def analyse_clip(path, detector=None, assist=None, start_seconds=0.0, end_second
         'alternativeCount': len(alternatives),
         'primaryDurationS': round((points[-1]['t'] - points[0]['t']), 3) if len(points) > 1 else 0,
     }
-    # Range too long: do not treat as one shot.
-    if window_dur > 4.2:
+    # A long range is ambiguous only when tracking actually found several
+    # deliveries. One coherent ball flight is one delivery even when the clip is
+    # a little longer than the usual 2-4 s: refusing with "No single delivery
+    # selected" while returning a candidate window contradicted the evidence.
+    cand_windows, isolated_delivery = [], False
+    if long_range:
+        effective_long, cand_windows, isolated_delivery = _range_decision(
+            window_dur, points, alternatives, aw_start, aw_end,
+            long_range_s, vision_config().min_ball_points,
+        )
+    else:
+        effective_long = False
+    if effective_long:
         warnings = [{'id': 'range-too-long', 'level': 'warn', 'label': 'Range too long: select one delivery', 'detail': f'Selected range is {window_dur:.1f}s. Select a single delivery (about 2-4s) so ball selection is not ambiguous.'}] + warnings
+    elif isolated_delivery:
+        win = cand_windows[0]
+        warnings = [{'id': 'long-clip-one-delivery', 'level': 'info',
+                     'label': 'One delivery isolated from a long clip',
+                     'detail': f'The selected range is {window_dur:.1f}s; one ball flight was tracked '
+                               f'from {win["start"]:.2f}s to {win["end"]:.2f}s and used as the delivery.'}] + warnings
     # Ball likely too small to detect (far-end tiny batter box).
     batter_box = (players or {}).get('batter') if isinstance(players, dict) else None
     if batter_box and len(batter_box) >= 4:
@@ -1098,19 +1242,45 @@ def analyse_clip(path, detector=None, assist=None, start_seconds=0.0, end_second
             out['held'] = True
     except Exception:
         pass
-    # A long range is never one delivery even when a track validated: hold it
-    # and offer the candidate windows so the operator can pick one.
-    if window_dur > 4.2:
+    # A verified striker saying the ball never reached him is stronger than a
+    # plausible-looking pixel path. That path is a bounce, a net or a fielder;
+    # holding here prevents a caller from reading it as a delivery the batter
+    # simply let go. The swing evidence is kept for the diagnosis panel.
+    bat_field = out.get('players') if isinstance(out.get('players'), dict) else {}
+    _bat_contact = bat_field.get('contact') if isinstance(bat_field.get('contact'), dict) else {}
+    if (out.get('ok') and bat_field.get('batter') and bat_field.get('batterUnreliable') is not True
+            and bat_field.get('ballReachedBatter') is False
+            and _bat_contact.get('t') is None):
+        out['ok'] = False
+        out['held'] = True
+        out['reason'] = 'Ball did not reach the batter. Record the ball from release through the shot.'
+        out['partialSwingOnly'] = isinstance(bat_field.get('swingT'), (int, float)) and math.isfinite(bat_field['swingT'])
+    # Genuinely ambiguous long ranges are held with their reviewable windows.
+    if effective_long:
         held_reason = out.get('reason') if str(out.get('reason') or '').startswith('Held:') else None
         out['ok'] = False
         out['held'] = True
         out['partialSwingOnly'] = False
         out['swingT'] = None
-        out['candidates'] = _candidate_windows(points, alternatives, aw_start, aw_end)
+        out['candidates'] = cand_windows
         out['reason'] = f'Range too long ({window_dur:.1f}s): select one delivery. No single delivery selected.'
         if held_reason:
             out['reason'] += ' ' + held_reason
+    elif isolated_delivery and out.get('ok'):
+        # Keep the measured window visible instead of silently discarding it.
+        out['candidates'] = cand_windows
     return out
+
+
+def analyse_clip(path, detector=None, assist=None, start_seconds=0.0, end_seconds=None, camera_end=None):
+    """Public entry point: every result carries the same evidence contract.
+
+    Keeping the wrapper outside the tracking logic means an early refusal (no
+    batter, no delivery, engine failure) gets the same quality schema as a
+    successful analysis. Callers can therefore branch on `quality.status`
+    without special-casing each failure path.
+    """
+    return attach_quality(_analyse_clip(path, detector, assist, start_seconds, end_seconds, camera_end))
 
 
 def _scene_warnings(segs, scene, motion):

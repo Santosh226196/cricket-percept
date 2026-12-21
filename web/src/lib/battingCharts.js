@@ -9,8 +9,36 @@ import { beehivePoints, contactPoints } from "./hawkeye.js";
 const fin = (n) => (Number.isFinite(n) ? n : null);
 const DEG = 180 / Math.PI;
 
+const firstFinite = (values) => {
+  for (const v of values) {
+    const f = fin(v);
+    if (f != null) return f;
+  }
+  return null;
+};
+
+/** Hand-relative shot angle, including angles kept only in the stored flight. */
+export function shotAngleOf(d) {
+  return firstFinite([
+    d?.angleDeg, d?.angle, d?.direction?.angleDeg,
+    d?.track?.shot?.angleDeg, d?.shotResult?.direction?.angleDeg,
+  ]);
+}
+
+/** Measured carry, including carries kept only in the stored flight.
+ *  A stored flight marked `carryUnavailable` is deliberately ignored: the
+ *  plausibility gate withdrew that measurement. */
+export function carryOf(d) {
+  if (d?.carryUnavailable || d?.track?.shot?.carryUnavailable ||
+      d?.carryUnavailableReason || d?.angles?.bat?.carryUnavailable) return null;
+  return firstFinite([
+    d?.carry, d?.distance, d?.shotResult?.distance, d?.shotResult?.carry,
+    d?.track?.shot?.distance,
+  ]);
+}
+
 /** A ball the batter hit (a measured shot direction). */
-export const isShot = (d) => Number.isFinite(d?.angleDeg) && d?.shot !== "NO CONTACT";
+export const isShot = (d) => shotAngleOf(d) != null && d?.shot !== "NO CONTACT" && d?.contact !== false;
 
 /* ───────────── shot classification ───────────── */
 
@@ -38,10 +66,10 @@ export function shotName(d) {
  */
 export function classifyShot(d) {
   if (!isShot(d)) return null;
-  const a = Number(d.angleDeg);
+  const a = shotAngleOf(d);
   const bat = d.angles?.bat || {};
   const launch = fin(bat.launchDeg) ?? 0;
-  const carry = fin(d.carry) ?? fin(d.shotDistance) ?? 0;
+  const carry = carryOf(d) ?? fin(d.shotDistance) ?? 0;
   const exit = fin(d.speed) ?? 0;
   const h = fin(bat.contactHeightM);
   const len = fin(d.lengthM);
@@ -287,11 +315,11 @@ export function pitchMap(deliveries = []) {
 
 /** Spokes for scoring shots: angle (hand-relative) and how far out to draw. */
 export function wagonSpokes(deliveries = [], ropeM = 65) {
-  return deliveries.filter((d) => isShot(d) && d.runs > 0).map((d, i) => {
+  return deliveries.filter((d) => isShot(d) && fin(d.runs) > 0).map((d, i) => {
     const boundary = d.runs >= 4;
-    const carry = fin(d.carry) ?? 0;
+    const carry = carryOf(d) ?? 0;
     const reach = boundary ? 1 : Math.max(0.18, Math.min(0.92, carry / ropeM));
-    return { id: d.id ?? i, angleDeg: d.angleDeg, runs: d.runs, reach, carry: Math.round(carry), region: d.shot, d };
+    return { id: d.id ?? i, angleDeg: shotAngleOf(d), runs: d.runs, reach, carry: Math.round(carry), region: d.shot, d };
   });
 }
 
@@ -300,9 +328,9 @@ export function wagonSpokes(deliveries = [], ropeM = 65) {
  * (x = off side +, z = straight down the ground), peak height and launch.
  */
 export function shotFlights(deliveries = []) {
-  return deliveries.filter((d) => isShot(d) && fin(d.carry) > 0).map((d, i) => {
-    const a = d.angleDeg / DEG;
-    const carry = d.carry;
+  return deliveries.filter((d) => isShot(d) && (carryOf(d) ?? 0) > 0).map((d, i) => {
+    const a = shotAngleOf(d) / DEG;
+    const carry = carryOf(d);
     const launch = fin(d.angles?.bat?.launchDeg);
     let peak = fin(d.angles?.bat?.maxHeightM);
     // No measured peak: a drag-free parabola from launch angle and carry.

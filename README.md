@@ -307,7 +307,7 @@ pixel track to a ball is one tested function: `web/src/lib/clipAnalysis.js`.
     cd service && .venv/bin/python -m pytest -q
 
 ## Layout
-    service/   Python: main.py (API), detect.py, track.py, yolo.py, metrics.py, call.py, source.py, machines/
+    service/   Python API; features/{ball_detection,batter_detection,pose_detection,shot_detection}/ entry points; existing modules remain compatible
     web/       React: src/components/{LiveTablet,CricketTracker,PitchMap,Field3D,MatchCentre,WagonField}.jsx, src/lib/{cricketMath,pitch,match,analytics,delivery,autoDetect,scanVideo}.js, tests/{pitch,match,speed,analytics,delivery}.test.js; service/test_metrics.py, service/test_yolo.py
 
 ## TV and edited clips (cuts, moving camera, wickets)

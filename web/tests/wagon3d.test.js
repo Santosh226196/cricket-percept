@@ -18,6 +18,15 @@ test("a measured carry equal to the rope distance lands on the drawn rope", () =
   }
 });
 
+test("a compacted stored shot still draws at its measured carry", () => {
+  const [s] = wagonShots([{ id: 7, runs: 2, contact: true,
+    track: { shot: { angleDeg: -35, distance: 28 } } }], { ropeM: 65 });
+  assert.equal(s.angle, -35);
+  assert.equal(s.carryKnown, true);
+  assert.equal(s.carry, 28);
+  assert.ok(dist(s.land) > STUB_M);
+});
+
 test("no angle, no contact: nothing drawn", () => {
   const out = wagonShots([
     { id: 1, carry: 30, runs: 2 },

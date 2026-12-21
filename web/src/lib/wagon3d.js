@@ -57,9 +57,20 @@ export function boundaryDistance(deg, ropeM = 65) {
 }
 
 function shotAngle(d) {
-  if (fin(d?.angleDeg)) return d.angleDeg;
-  if (fin(d?.track?.shot?.angleDeg)) return d.track.shot.angleDeg;
-  if (fin(d?.shotResult?.direction?.angleDeg)) return d.shotResult.direction.angleDeg;
+  for (const v of [d?.angleDeg, d?.angle, d?.direction?.angleDeg,
+    d?.track?.shot?.angleDeg, d?.shotResult?.direction?.angleDeg]) {
+    if (fin(v)) return v;
+  }
+  return null;
+}
+
+function shotCarry(d) {
+  if (d?.carryUnavailable || d?.track?.shot?.carryUnavailable ||
+      d?.carryUnavailableReason || d?.angles?.bat?.carryUnavailable) return null;
+  for (const v of [d?.carry, d?.distance, d?.shotResult?.distance, d?.shotResult?.carry,
+    d?.track?.shot?.distance]) {
+    if (fin(v)) return v;
+  }
   return null;
 }
 
@@ -87,7 +98,8 @@ export function wagonShots(deliveries = [], { hand = "right", ropeM = 65, labelO
     // A delivery that was never hit has no wagon line, whatever its angle.
     if (d.contact === false || d.shot === "NO CONTACT") return;
     const runs = fin(d.runs) ? d.runs : null;
-    const carry = fin(d.carry) && d.carry > 0 ? d.carry : null;
+    const carryValue = shotCarry(d);
+    const carry = carryValue != null && carryValue > 0 ? carryValue : null;
     const carryKnown = carry != null;
     const apexRaw = apexOf(d);
     const heightKnown = carryKnown && fin(apexRaw);

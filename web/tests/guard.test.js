@@ -151,6 +151,24 @@ test("clip pipeline refuses unknown video size, noise and a missing hand", () =>
   assert.match(analyseClipTracks({ pts: marks, width: 1280, height: 720 }, { hand: "" }).reason, /RH or LH/);
 });
 
+test("no verified striker: a short bowler-arm track cannot become a shot", () => {
+  // IMG_3338 / IMG_3343: the engine found only the near bowler and refused.
+  // With no batter and no timed swing there is no way to time bat contact, so a
+  // 0.1 s arm fragment must not be promoted to a "flick" at frame 0.
+  const pts = Array.from({ length: 7 }, (_, i) => ({
+    t: i / 60, u: 826 + i * 2, v: 2495 + i * 16, d: 35,
+  }));
+  const players = {
+    detector: "yolo", batter: null, batterUnreliable: true,
+    batterPick: { reliable: false }, ballReachedBatter: false,
+    contact: null, swingT: null,
+  };
+  const out = analyseClipTracks({ pts, width: 2160, height: 3840, players },
+    { cam: BASE, cameraEnd: "bowler", lockEnd: true, side: "batting", hand: "right" });
+  assert.equal(out.ok, false, out.reason);
+  assert.ok(!out.ball?.contact, "a bat contact was invented without a striker");
+});
+
 test("flight check: heading, release and lateral limits", () => {
   const good = Array.from({ length: 20 }, (_, i) => ({ t: i / 60, x: 0.2, y: 2 - i * 0.08, z: 19 - i * 0.5 }));
   assert.equal(flightCheck(good).ok, true);
@@ -240,6 +258,27 @@ test("different selected windows from one upload have distinct delivery keys", (
   const file = { size: 1024 };
   assert.notEqual(clipKey(file, 36, 0), clipKey(file, 36, 12.5));
   assert.equal(clipKey(file, 36, 0), clipKey(file, 36, 0.01));
+});
+
+test("Python delivery diagnostics are kept without a coarser browser rescan", async () => {
+  const real = globalThis.fetch;
+  const blob = new Blob(["video"], { type: "video/mp4" });
+  let scanned = false;
+  try {
+    globalThis.fetch = async () => new Response(JSON.stringify({
+      ok: false, reason: "Batter detection unreliable: no person at the striker end.",
+      points: Array.from({ length: 8 }, (_, i) => ({ t: i / 30, u: 100 + i, v: 200 + i, d: 6 })),
+      width: 720, height: 1280, detector: "yolo",
+    }), { status: 200 });
+    const result = await analyseClipWithFallback(blob, async () => {
+      scanned = true;
+      return { pts: [{ t: 0, u: 4, v: 5, d: 6 }] };
+    }, { shouldSupplement: () => true });
+    assert.equal(scanned, false);
+    assert.equal(result.engineDiagnostic, true);
+    assert.equal(result.serverError, undefined);
+    assert.match(result.reason, /no person at the striker end/);
+  } finally { globalThis.fetch = real; }
 });
 
 test("failed API analysis preserves warnings when browser fallback finds no track", async () => {

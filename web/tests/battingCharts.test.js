@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   batSpeed, batSpeedSeries, beehive, classifyShot, flightStats, pitchMap,
-  shotFlights, shotMix, swingGeometry, wagonSpokes,
+  carryOf, shotAngleOf, shotFlights, shotMix, swingGeometry, wagonSpokes,
 } from "../src/lib/battingCharts.js";
 
 const shot = (angleDeg, o = {}) => ({
@@ -62,6 +62,33 @@ test("beehive marks connected and missed balls", () => {
   const hit = shot(20, { id: 2 });
   const pts = beehive([missed, hit]);
   assert.deepEqual(pts.map((p) => [p.id, p.connected]).sort(), [[1, false], [2, true]]);
+});
+
+test("stored shots keep their angle and carry for the wagon wheel", () => {
+  const stored = { id: 9, shot: "Cover drive", runs: 1, carry: null,
+    track: { shot: { angleDeg: 42, distance: 24 } }, shotResult: { direction: { angleDeg: 42 }, distance: 24 } };
+  assert.equal(shotAngleOf(stored), 42);
+  assert.equal(carryOf(stored), 24);
+  const sp = wagonSpokes([stored], 65);
+  assert.equal(sp.length, 1);
+  assert.equal(sp[0].angleDeg, 42);
+  assert.equal(sp[0].carry, 24);
+});
+
+test("a gated shot keeps its direction but not the raw flight carry", () => {
+  // IMG_3342: the gate withdrew carry after a 4-point track, but the raw flight
+  // still held a 23 m estimate. Charts and the wagon must not re-read it.
+  const gated = {
+    id: 10, shot: "Straight drive", runs: 0, carry: null,
+    carryUnavailableReason: "Track too short for speed/carry",
+    angles: { bat: { carryUnavailable: true } },
+    track: { shot: { angleDeg: 0, distance: 23.2, carryUnavailable: true } },
+    shotResult: { direction: { angleDeg: 0 }, distance: 23.2 },
+  };
+  assert.equal(shotAngleOf(gated), 0);
+  assert.equal(carryOf(gated), null);
+  // No landing point is drawn from the raw 23 m estimate.
+  assert.equal(shotFlights([gated]).length, 0);
 });
 
 test("pitch map, wagon spokes and flights", () => {

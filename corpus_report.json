@@ -1,0 +1,234 @@
+{
+  "generatedAt": "2026-12-19T12:51:35.077406+00:00",
+  "config": {
+    "work_width": 640,
+    "ball_hires_side": 1600,
+    "person_hires_side": 2400,
+    "person_conf": 0.12,
+    "camera_end_boundary": 0.75,
+    "flicker_floor": 0.15,
+    "contact_hint_tolerance_s": 0.09,
+    "min_ball_points": 4,
+    "long_range_s": 4.2
+  },
+  "summary": {
+    "clips": 15,
+    "serviceOk": 9,
+    "webOk": 9,
+    "failures": 0,
+    "passed": true
+  },
+  "clips": [
+    {
+      "video": "IMG_3337.MOV",
+      "serviceOk": false,
+      "webOk": false,
+      "points": 39,
+      "quality": "held",
+      "confidence": "low",
+      "modelLabel": null,
+      "modelConfidence": null,
+      "failures": [],
+      "limitations": [
+        "Batter detection unreliable: camera is at the bowler end, but no person was detected at the far (batter) end. The nearby person is the bowler/fielder, not the striker."
+      ]
+    },
+    {
+      "video": "IMG_3338.MOV",
+      "serviceOk": false,
+      "webOk": false,
+      "points": 25,
+      "quality": "held",
+      "confidence": "low",
+      "modelLabel": null,
+      "modelConfidence": null,
+      "failures": [],
+      "limitations": [
+        "Range too long (20.0s): select one delivery. No single delivery selected."
+      ]
+    },
+    {
+      "video": "IMG_3339.MOV",
+      "serviceOk": true,
+      "webOk": true,
+      "points": 20,
+      "quality": "measured",
+      "confidence": "high",
+      "modelLabel": null,
+      "modelConfidence": null,
+      "failures": [],
+      "limitations": []
+    },
+    {
+      "video": "IMG_3341.MOV",
+      "serviceOk": false,
+      "webOk": false,
+      "points": 35,
+      "quality": "held",
+      "confidence": "low",
+      "modelLabel": null,
+      "modelConfidence": null,
+      "failures": [],
+      "limitations": [
+        "Ball did not reach the batter. Record the ball from release through the shot."
+      ]
+    },
+    {
+      "video": "IMG_3342.MOV",
+      "serviceOk": true,
+      "webOk": true,
+      "points": 39,
+      "quality": "measured",
+      "confidence": "high",
+      "modelLabel": null,
+      "modelConfidence": null,
+      "failures": [],
+      "limitations": []
+    },
+    {
+      "video": "IMG_3343.MOV",
+      "serviceOk": false,
+      "webOk": false,
+      "points": 7,
+      "quality": "held",
+      "confidence": "low",
+      "modelLabel": null,
+      "modelConfidence": null,
+      "failures": [],
+      "limitations": [
+        "Ball not tracked (ball track too short)."
+      ]
+    },
+    {
+      "video": "IMG_3353.MOV",
+      "serviceOk": true,
+      "webOk": true,
+      "points": 29,
+      "quality": "measured",
+      "confidence": "medium",
+      "modelLabel": null,
+      "modelConfidence": null,
+      "failures": [],
+      "limitations": [
+        "bat contact time not measured"
+      ]
+    },
+    {
+      "video": "IMG_3358.MOV",
+      "serviceOk": true,
+      "webOk": true,
+      "points": 43,
+      "quality": "measured",
+      "confidence": "high",
+      "modelLabel": null,
+      "modelConfidence": null,
+      "failures": [],
+      "limitations": [
+        "One delivery isolated from a long clip"
+      ]
+    },
+    {
+      "video": "IMG_3360.MOV",
+      "serviceOk": true,
+      "webOk": true,
+      "points": 45,
+      "quality": "measured",
+      "confidence": "medium",
+      "modelLabel": null,
+      "modelConfidence": null,
+      "failures": [],
+      "limitations": [
+        "bat contact time not measured",
+        "One delivery isolated from a long clip"
+      ]
+    },
+    {
+      "video": "IMG_3379.MOV",
+      "serviceOk": true,
+      "webOk": true,
+      "points": 34,
+      "quality": "measured",
+      "confidence": "medium",
+      "modelLabel": null,
+      "modelConfidence": null,
+      "failures": [],
+      "limitations": [
+        "soft contact: direction is not firmly measured"
+      ]
+    },
+    {
+      "video": "IMG_3381.MOV",
+      "serviceOk": false,
+      "webOk": false,
+      "points": 37,
+      "quality": "held",
+      "confidence": "low",
+      "modelLabel": null,
+      "modelConfidence": null,
+      "failures": [],
+      "limitations": [
+        "Ball not tracked (post-swing track moves away from camera (unlikely for front-camera shot)); possible batter movement near 0.88s (no ball speed/direction)."
+      ]
+    },
+    {
+      "video": "IMG_3383.MOV",
+      "serviceOk": true,
+      "webOk": true,
+      "points": 40,
+      "quality": "measured",
+      "confidence": "medium",
+      "modelLabel": null,
+      "modelConfidence": null,
+      "failures": [],
+      "limitations": [
+        "bat contact time not measured",
+        "One delivery isolated from a long clip"
+      ]
+    },
+    {
+      "video": "IMG_3386.MOV",
+      "serviceOk": false,
+      "webOk": false,
+      "points": 4,
+      "quality": "held",
+      "confidence": "low",
+      "modelLabel": null,
+      "modelConfidence": null,
+      "failures": [],
+      "limitations": [
+        "Ball not tracked (only 4 ball positions tracked); possible batter movement near 1.78s (no ball speed/direction)."
+      ]
+    },
+    {
+      "video": "IMG_3394.MOV",
+      "serviceOk": true,
+      "webOk": true,
+      "points": 25,
+      "quality": "measured",
+      "confidence": "medium",
+      "modelLabel": null,
+      "modelConfidence": null,
+      "failures": [],
+      "limitations": [
+        "bat contact time not measured"
+      ]
+    },
+    {
+      "video": "IMG_3395.MOV",
+      "serviceOk": true,
+      "webOk": true,
+      "points": 36,
+      "quality": "measured",
+      "confidence": "medium",
+      "modelLabel": null,
+      "modelConfidence": null,
+      "failures": [],
+      "limitations": [
+        "bat contact time not measured",
+        "One delivery isolated from a long clip"
+      ]
+    }
+  ],
+  "failures": [],
+  "note": "This checks evidence contracts, not prediction accuracy; no ground-truth labels are available."
+}

@@ -46,17 +46,114 @@ const wrap = (a) => {
 export function measuredEvidence(ball = {}) {
   const bat = ball.angles?.bat || {};
   const angle = ball.contact === false ? null : (fin(ball.angleDeg) ? ball.angleDeg : null);
-  const dirOk = angle != null && ball.directionQuality?.ok !== false;
+  // `ok:false` with `approx:true` means the lateral direction was clear but the
+  // depth cue was weak. Keep it as *approximate* evidence, never as a firm one.
+  const dirOk = angle != null && (ball.directionQuality?.ok !== false || ball.directionQuality?.approx === true);
+  const angleApprox = Boolean(dirOk && ball.directionQuality?.ok === false && ball.directionQuality?.approx === true);
   const footText = String(bat.foot || ball.batterMove?.footwork || "");
   return {
     angle: dirOk ? wrap(angle) : null,
+    angleApprox,
     launch: fin(bat.launchDeg) ? bat.launchDeg : fin(ball.launchDeg) ? ball.launchDeg : null,
     carry: fin(ball.carry) && ball.carry > 0 ? ball.carry : null,
     exit: fin(ball.exitSpeed) ? ball.exitSpeed : (ball.side === "batting" && fin(ball.speed) ? ball.speed : null),
     contactH: fin(bat.contactHeightM) ? bat.contactHeightM : null,
     foot: /back/i.test(footText) ? "back" : /front/i.test(footText) ? "front" : null,
+    lengthM: fin(ball.lengthM) ? ball.lengthM : null,
     contact: ball.contact === true,
   };
+}
+
+/* A finer, measurement-only reading. These ids match cricket_shots/configs/
+   labels.yaml, but they are NOT model outputs: no label here is claimed to be
+   learned or validated. It is shown beside the 10-class model result so the
+   UI can name a likely shot more precisely when ball flight supports it. */
+export const DETAILED_SHOT_TYPES = {
+  straight_drive: { label: "Straight drive", family: "FRONT-FOOT" },
+  cover_drive: { label: "Cover drive", family: "FRONT-FOOT" },
+  off_drive: { label: "Off drive", family: "FRONT-FOOT" },
+  on_drive: { label: "On drive", family: "FRONT-FOOT" },
+  lofted_straight_drive: { label: "Lofted straight drive", family: "LOFTED/POWER" },
+  lofted_cover_drive: { label: "Lofted cover drive", family: "LOFTED/POWER" },
+  lofted_on_drive: { label: "Lofted on drive", family: "LOFTED/POWER" },
+  lofted_off_drive: { label: "Lofted off drive", family: "LOFTED/POWER" },
+  pull_shot: { label: "Pull shot", family: "PULL/HOOK" },
+  hook_shot: { label: "Hook", family: "PULL/HOOK" },
+  square_cut: { label: "Square cut", family: "CUT" },
+  late_cut: { label: "Late cut", family: "CUT" },
+  upper_cut: { label: "Upper cut", family: "CUT" },
+  sweep: { label: "Sweep", family: "SWEEP" },
+  paddle_sweep: { label: "Paddle sweep", family: "SWEEP" },
+  flick_shot: { label: "Flick", family: "LEG-SIDE" },
+  leg_glance: { label: "Leg glance", family: "LEG-SIDE" },
+  forward_defence: { label: "Forward defence", family: "DEFENSIVE/OTHER" },
+  back_foot_defence: { label: "Back-foot defence", family: "DEFENSIVE/OTHER" },
+};
+
+/** More specific shot name from measured ball flight, or null when unsupported. */
+export function measuredShotType(ball = {}) {
+  const ev = measuredEvidence(ball);
+  if (ev.angle == null || ball.contact === false) return null;
+  const a = ev.angle;
+  const abs = Math.abs(a);
+  const off = a > 0;
+  const short = (ev.lengthM != null && ev.lengthM >= 8) || (ev.contactH != null && ev.contactH >= 0.95);
+  const full = ev.lengthM != null && ev.lengthM < 4;
+  const back = ev.foot === "back";
+  const front = ev.foot === "front";
+  let id;
+  let note;
+
+  if ((ev.carry == null || ev.carry < 12) && (ev.exit == null || ev.exit < 55) && (ev.launch == null || ev.launch < 18)) {
+    id = back ? "back_foot_defence" : "forward_defence";
+    note = back ? "soft contact off the back foot" : "soft contact in front of the stumps";
+  } else if (abs > 100) {
+    if (ev.launch != null && ev.launch >= 18) {
+      id = off ? "upper_cut" : "hook_shot";
+      note = "behind square with a high launch";
+    } else if (ev.contactH != null && ev.contactH <= 0.5 && !off) {
+      id = ev.carry != null && ev.carry < 15 ? "paddle_sweep" : "sweep";
+      note = "fine leg side off a low contact";
+    } else {
+      id = off ? "late_cut" : "leg_glance";
+      note = "fine deflection behind square";
+    }
+  } else if (off) {
+    if (ev.launch != null && ev.launch >= 24 && (ev.carry == null || ev.carry >= 28)) {
+      id = a < 60 ? "lofted_cover_drive" : "lofted_off_drive";
+      note = "lofted through the off side";
+    } else if (a >= 75) {
+      id = "square_cut";
+      note = "wide off-side bat path";
+    } else if (a >= 35) {
+      id = "cover_drive";
+      note = "driven through cover";
+    } else if (a >= 18) {
+      id = full && front ? "off_drive" : "cover_drive";
+      note = full && front ? "full ball driven off the stumps" : "off-side drive";
+    } else {
+      id = "straight_drive";
+      note = "straight bat path";
+    }
+  } else if (ev.launch != null && ev.launch >= 24 && (ev.carry == null || ev.carry >= 28)) {
+    id = abs < 20 ? "lofted_straight_drive" : "lofted_on_drive";
+    note = "lofted down the ground";
+  } else if (abs >= 80) {
+    id = short && back ? "pull_shot" : ev.contactH != null && ev.contactH < 0.5 ? "sweep" : "hook_shot";
+    note = short && back ? "short ball pulled from the back foot" : "fine leg-side hit";
+  } else if (abs >= 55) {
+    id = front ? "flick_shot" : "pull_shot";
+    note = front ? "wrist work in front of the stumps" : "back-foot leg-side hit";
+  } else if (abs >= 30) {
+    id = front && full ? "on_drive" : "flick_shot";
+    note = front && full ? "full ball worked on side" : "leg-side wrist work";
+  } else {
+    id = "straight_drive";
+    note = "straight bat path";
+  }
+
+  const type = DETAILED_SHOT_TYPES[id];
+  return type ? { id, label: type.label, family: type.family, note, basis: "measured ball flight (heuristic)" } : null;
 }
 
 /** Likelihood of the measurements under one shot type, with the reasons. */
@@ -137,6 +234,9 @@ export function fuseShot(ball = {}, pred = null, { modelTrusted = false } = {}) 
   const w = modelTrusted ? 1 : 0.5;
   const rows = SHOT_LABELS.map((label) => {
     const m = probs ? Math.max(1e-4, probs[label]) ** w : 1;
+    // An approximate direction is still a direction: the lateral cue was clear.
+    // It is marked as approximate in the answer rather than silently discarded,
+    // so an unverified model cannot win by default when the ball disagrees.
     const { l, why } = hasMeasure || ev.launch != null || ev.contactH != null ? likelihood(label, ev) : { l: 1, why: [] };
     return { label, model: probs ? probs[label] : null, fit: l, score: m * l, why };
   });
@@ -161,6 +261,7 @@ export function fuseShot(ball = {}, pred = null, { modelTrusted = false } = {}) 
   if (ruledOut) note = `The video model said ${ruledOut.label} (${Math.round((probs[ruledOut.label] || 0) * 100)}%), but ${ruledOut.why.join(", ") || "the measured ball rules it out"}.`;
   else if (agreement === "model-only" && !modelTrusted) note = "No measured shot direction to check the video model against; it is not yet verified on front-camera clips. Treat this as a guess, or train it with your own clips.";
   else if (agreement === "disagree") note = `Video model leaned ${modelTop}; the measured direction fits ${top.label} better.`;
+  if (ev.angleApprox) note = `${note ? `${note} ` : ""}The ball direction is approximate (weak depth cue), so it only narrows the answer.`;
 
   return {
     label: top.label,
@@ -168,7 +269,8 @@ export function fuseShot(ball = {}, pred = null, { modelTrusted = false } = {}) 
     source,
     agreement,
     model: probs ? { label: modelTop, confidence: Math.round(probs[modelTop] * 1000) / 10, trusted: modelTrusted } : null,
-    measured: hasMeasure ? { angle: Math.round(ev.angle), launch: ev.launch, carry: ev.carry, contactH: ev.contactH, foot: ev.foot } : null,
+    measured: hasMeasure ? { angle: Math.round(ev.angle), angleApprox: ev.angleApprox, launch: ev.launch, carry: ev.carry, contactH: ev.contactH, foot: ev.foot } : null,
+    detailed: measuredShotType(ball),
     ruledOut,
     ranked: rows.slice(0, 4).map((r) => ({ label: r.label, p: Math.round(r.p * 1000) / 10 })),
     note,

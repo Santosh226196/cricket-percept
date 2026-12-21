@@ -34,7 +34,14 @@ def evaluate(ball: dict, warnings=None):
     unusual_launch = ('unusual launch' in warn_blob)
     # Compute preContactCount explicitly from track when missing. Unknown means "not proven", not "absent".
     pre_contact_count = _n(players.get('preContactCount', b.get('preContactCount')))
-    contact_t = _n(contact.get('t') or b.get('contactT') or swing_t)
+    # A measured contact at t=0 is real evidence, not "missing". Truthiness here
+    # would fall through to the swing hint and invent a different contact time.
+    contact_raw = contact.get('t')
+    if contact_raw is None:
+        contact_raw = b.get('contactT')
+    if contact_raw is None:
+        contact_raw = swing_t
+    contact_t = _n(contact_raw)
     if pre_contact_count is None and contact_t is not None and len(pts) > 0:
         pre_contact_count = sum(1 for p in pts if isinstance(p, dict) and isinstance(p.get('t'), (int, float)) and p['t'] < contact_t - 0.02)
     has_pre_contact = (pre_contact_count > 0) if pre_contact_count is not None else None

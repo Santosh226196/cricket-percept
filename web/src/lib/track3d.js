@@ -57,12 +57,18 @@ export function compactTrack(ball) {
   }
   const shot = ball.shotResult;
   if (shot?.path?.length) {
+    // Only the gated top-level measure is authoritative. A plausibility gate
+    // can withdraw carry/speed while shotResult still holds the raw flight;
+    // storing that raw distance would let the wagon draw a landing the report
+    // explicitly marks unavailable.
+    const gatedCarry = Number.isFinite(ball.carry) ? ball.carry : null;
     out.shot = {
       flight: ball.side === "batting" ? thin(ball.path, 20) : [],
       path: thin(shot.path, 30),
-      angleDeg: r(shot.direction?.angleDeg ?? ball.angleDeg, 1),
+      angleDeg: r(Number.isFinite(ball.angleDeg) ? ball.angleDeg : shot.direction?.angleDeg, 1),
       region: shot.direction?.region ?? ball.shot,
-      distance: r(shot.distance, 1),
+      ...(gatedCarry != null ? { distance: r(gatedCarry, 1) } : {}),
+      ...(gatedCarry == null ? { carryUnavailable: true } : {}),
     };
   }
   return out.bowl || out.shot ? out : null;
@@ -72,7 +78,10 @@ function synthBowl(ball, hand) {
   const p = ball.angles?.bowl?.points;
   if (!p?.release || !p?.bounce) return null;
   const s = handSign(hand);
-  const kmh = ball.pace?.kmh || (ball.side === "bowling" || ball.side === "both" ? ball.speed : null) || 110;
+  // Never bake in a pace. A synthetic flight with a made-up 110 km/h looks
+  // measured downstream; if no pace was observed, there is no timed flight.
+  const kmh = ball.pace?.kmh ?? (ball.side === "bowling" || ball.side === "both" ? ball.speed : null);
+  if (!Number.isFinite(kmh) || kmh <= 0) return null;
   const v = Math.max(8, kmh / 3.6);
   const tb = Math.max(0.05, (p.release.z - p.bounce.z) / v);
   const stumps = ball.angles.bowl.stumps;

@@ -20,7 +20,7 @@ export default function VisionOverlay({ videoRef, vision, ballPath = [], visionS
   const canvasRef = useRef(null);
   const wrapRef = useRef(null);
   const [layers, setLayers] = useState({
-    players: true, bones: true, ball: true, bat: true, wicket: true,
+    players: true, bones: true, ball: true, bat: true, wicket: true, debug: false,
   });
   const [isFullscreen, setIsFullscreen] = useState(false);
 
@@ -350,6 +350,42 @@ export default function VisionOverlay({ videoRef, vision, ballPath = [], visionS
         });
         g.restore();
       });
+
+      // Debug overlay: every candidate person with per-cue scores and the
+      // final role, so it is visible why a role was chosen. Enable with
+      // localStorage.setItem("visionDebug", "1") before loading a clip.
+      if (layers.debug && samples.length) {
+        let nearest = samples[0];
+        samples.forEach((s) => {
+          if (Math.abs(Number(s.t) - t) < Math.abs(Number(nearest.t) - t)) nearest = s;
+        });
+        (nearest?.debugCandidates || []).forEach((cand) => {
+          const box = cand.box || [];
+          if (box.length !== 4) return;
+          const x = px(box[0]);
+          const y = py(box[1]);
+          const w = (box[2] - box[0]) * scale;
+          const h = (box[3] - box[1]) * scale;
+          const role = String(cand.role || "none");
+          const cues = cand.roleCues || {};
+          const score = cand.roleScore != null ? Number(cand.roleScore).toFixed(1) : "-";
+          const text = `#${cand.trackId ?? "?"} ${role} ${score} | hold ${cues.batHold ?? 0} `
+            + `run ${cues.batRun ?? 0} ${cand.roleReason || ""} | bat ${cues.bat ?? 0} `
+            + `end ${cues.strikerEnd ?? 0} stump ${cues.stump ?? 0} `
+            + `ballS ${cues.ballStart ?? 0} ballE ${cues.ballEnd ?? 0} `
+            + `near ${cues.nearCamera ?? 0} mot ${cues.motion ?? 0}`;
+          g.save();
+          g.setLineDash([line * 2, line * 2]);
+          g.strokeStyle = role === "batsman" ? ROLE_COLOURS.batsman
+            : role === "bowler" ? ROLE_COLOURS.bowler : "#C9D2E3";
+          g.lineWidth = Math.max(1.5, line * 0.8);
+          roundRect(x, y, w, h, Math.max(3, line));
+          g.stroke();
+          g.restore();
+          tag(text, x, y, role === "batsman" ? ROLE_COLOURS.batsman
+            : role === "bowler" ? ROLE_COLOURS.bowler : "#C9D2E3");
+        });
+      }
     };
 
     let raf = 0;
@@ -440,6 +476,7 @@ export default function VisionOverlay({ videoRef, vision, ballPath = [], visionS
         {toggle("ball", "Ball")}
         {toggle("bat", "Bat")}
         {toggle("wicket", "Wicket/Line")}
+        {vision?.debug ? toggle("debug", "Debug") : null}
         <button type="button" className="mc-vision-expand" aria-pressed={isFullscreen}
           onClick={toggleFullscreen}>{isFullscreen ? "Exit full" : "Fullscreen"}</button>
         <span className="mc-vision-status">{overlayLabel}</span>

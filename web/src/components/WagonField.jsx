@@ -2,6 +2,7 @@ import { useMemo, useRef, useState } from "react";
 import { PITCH_M } from "../lib/cricketMath";
 import { getField } from "../lib/field";
 import { WAGON_ZONES, runsFromShot } from "../lib/match";
+import { carryOf, shotAngleOf } from "../lib/battingCharts";
 
 /* angle convention: 0 = straight toward the bowler, + = off side.
    Field positions come from lib/field.js in real metres from the striker. */
@@ -100,22 +101,10 @@ export default function WagonField({
   const allShots = useMemo(() => {
     const src = Array.isArray(shots) && shots.length ? shots : deliveries || [];
     return src.filter(Boolean).map((s, i) => {
-      const angle = Number.isFinite(s.angleDeg)
-        ? s.angleDeg
-        : Number.isFinite(s.angle)
-          ? s.angle
-          : Number.isFinite(s.direction?.angleDeg)
-            ? s.direction.angleDeg
-            : null;
+      const angle = shotAngleOf(s);
       if (angle == null) return null;
-      const runs = Number.isFinite(s.runs) ? s.runs : runsFromShot(s);
-      const carry = Number.isFinite(s.carry)
-        ? s.carry
-        : Number.isFinite(s.distance)
-          ? s.distance
-          : Number.isFinite(s.shotResult?.distance)
-            ? s.shotResult.distance
-            : 0;
+      const runs = Number.isFinite(s.runs) ? s.runs : runsFromShot(s, { ropeM });
+      const carry = carryOf(s) ?? 0;
       const a = norm(angle);
       const zone = WAGON_ZONES.find((z) => a >= z.lo && a < z.hi)?.key || "Other";
       return {

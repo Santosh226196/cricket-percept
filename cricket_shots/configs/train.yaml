@@ -1,0 +1,44 @@
+seed: 42
+data:
+  features_dir: data/features
+  labels_file: configs/labels.yaml
+  group_field: batter_id
+  val_frac: 0.15
+  test_frac: 0.15
+  cache_dir: data/cache
+
+model:
+  name: temporal_bilstm
+  input_dim: 130
+  hidden_dim: 128
+  layers: 2
+  dropout: 0.2
+  max_frames: 120
+
+train:
+  epochs: 30
+  batch_size: 16
+  lr: 0.001
+  weight_decay: 0.0001
+  loss: focal
+  focal_gamma: 2.0
+  class_weights: true
+  balanced_sampler: true
+  grad_clip: 1.0
+  early_stop_patience: 5
+  device: auto
+
+augment:
+  jitter: 0.01
+  time_warp: 0.1
+  random_crop: 0.15
+  rotation_deg: 5.0
+  scale: 0.05
+  flip: true
+
+output:
+  checkpoint: runs/best.pt
+  onnx: runs/shot_model.onnx
+  confusion_png: runs/confusion.png
+  metrics_json: runs/metrics.json
+  tensorboard: false
