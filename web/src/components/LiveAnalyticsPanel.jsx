@@ -205,8 +205,8 @@ export default function LiveAnalyticsPanel({
     <section className="lb">
       <header className="lb-head">
         <div>
-          <h2>Broadcast ball lab <span>live</span></h2>
-          <p>One log drives the pitch map, wagon wheel, scorecard and report. Manual entries sit beside the auto-analysed deliveries.</p>
+          <h2>Enter balls by hand</h2>
+          <p>Balls you add here join the ones read from video, on every page.</p>
         </div>
         <div className="lb-actions">
           <button onClick={() => setShowReport((v) => !v)} className={showReport ? "on" : ""}>{showReport ? "Hide report" : "Report"}</button>
@@ -266,7 +266,7 @@ export default function LiveAnalyticsPanel({
               <label>Swing (cm)<input type="number" step="1" min="-40" max="40" value={draft.swingCm ?? 0} onChange={(e) => update({ swingCm: clamp(+e.target.value || 0, -40, 40) })} /></label>
               <label>Boundary<input type="number" min="45" max="90" value={ropeM} readOnly title="Set from the Match centre toolbar" /></label>
               <label>Pitch type<select value={draft.pitchType || "Hard"} onChange={(e) => update({ pitchType: e.target.value })}><option>Hard</option><option>Green</option><option>Dry</option><option>Damp</option></select></label>
-              <label>Field setup<select value={fieldKey} onChange={(e) => onFieldKey?.(e.target.value)}>{Object.entries(FIELD_PRESETS).map(([key, f]) => <option key={key} value={key}>{f.label}</option>)}</select></label>
+              <label>Field<select value={fieldKey} onChange={(e) => onFieldKey?.(e.target.value)}>{Object.entries(FIELD_PRESETS).map(([key, f]) => <option key={key} value={key}>{f.level ? `${f.label} difficulty` : f.label}</option>)}</select></label>
               <label>Bowler type<select value={draft.bowlType || "Pace"} onChange={(e) => update({ bowlType: e.target.value })}><option>Pace</option><option>Spin</option></select></label>
               <label className="lb-check"><input type="checkbox" checked={draft.freeHit || false} onChange={(e) => update({ freeHit: e.target.checked })} />Free hit</label>
             </div>

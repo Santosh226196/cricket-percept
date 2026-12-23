@@ -19,6 +19,8 @@ import math
 import cv2
 import numpy as np
 
+from turbo import pmap
+
 CUT_DIST = 0.35          # Bhattacharyya distance between consecutive frames
 MOVING_ZOOM = 0.10       # >10 % zoom change during the delivery
 MOVING_PAN = 0.25        # camera panned by >25 % of the frame width
@@ -74,9 +76,7 @@ def scene_cuts(colors):
     """
     cuts, prev = [], None
     prev_g = None
-    for i, f in enumerate(colors):
-        h = _hist(f)
-        g = _norm_gray(f)
+    for i, (h, g) in enumerate(pmap(lambda f: (_hist(f), _norm_gray(f)), colors)):
         if prev is not None:
             hist_dist = cv2.compareHist(prev, h, cv2.HISTCMP_BHATTACHARYYA)
             mean_diff, changed_frac, edge_diff, ncc = _structural_change(prev_g, g)
@@ -151,6 +151,17 @@ def _affine(a, b):
     return m
 
 
+def _steps(grays, i0, i1, block=48):
+    """(picture, movement since the one before) for each frame, a block at a time
+    so a long clip does not hold every normalised picture in memory."""
+    last = None
+    for a in range(i0, i1, block):
+        norms = pmap(_norm_motion, grays[a:min(i1, a + block)])
+        before = [last] + norms[:-1]
+        yield from zip(norms, pmap(lambda p: None if p[0] is None else _affine(*p), list(zip(before, norms))))
+        last = norms[-1]
+
+
 def camera_motion(grays, i0, i1):
     """Total zoom and pan of the camera between frames i0..i1-1.
 
@@ -167,13 +178,11 @@ def camera_motion(grays, i0, i1):
     px = py = 0.0
     last_norm = None
     unreliable = 0
-    for i in range(i0, i1):
-        cur = _norm_motion(grays[i])
+    for cur, m in _steps(grays, i0, i1):
         if last_norm is None:
             last_norm = cur
             continue
         steps += 1
-        m = _affine(last_norm, cur)
         if m is None:
             dx, dy = _phase_shift(last_norm, cur)
             if abs(dx) > w or abs(dy) > h:
@@ -295,18 +304,22 @@ def detect_wicket(colors, times, cut_list=()):
     cut_set = set(cut_list)
     lit = [None] * n
     boxes = [None] * n
-    for i, f in enumerate(colors):
+
+    def look(f):
         hsv = cv2.cvtColor(f, cv2.COLOR_BGR2HSV)
         view = pitch_view(hsv)
         if view is None:
-            continue
+            return None
         x0, y0, x1, y1 = stumps_box(view)
         H, W = hsv.shape[:2]
         x0, y0, x1, y1 = max(0, x0), max(0, y0), min(W, x1), min(H, y1)
         if x1 - x0 < 6 or y1 - y0 < 6:
-            continue
-        lit[i] = int(_lit(hsv[y0:y1, x0:x1]).sum())
-        boxes[i] = (x0, y0, x1, y1)
+            return None
+        return int(_lit(hsv[y0:y1, x0:x1]).sum()), (x0, y0, x1, y1)
+
+    for i, seen in enumerate(pmap(look, colors)):
+        if seen:
+            lit[i], boxes[i] = seen
     start = 0
     for i in range(n):
         if i in cut_set:

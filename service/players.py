@@ -14,6 +14,7 @@ PERSON_MODEL points at Ultralytics YOLO weights (e.g. yolo11n.pt with the COCO
 """
 import math
 import os
+from concurrent.futures import ThreadPoolExecutor
 
 import cv2
 import numpy as np
@@ -21,6 +22,7 @@ import numpy as np
 from bat_track import follow_bat
 
 from config import vision_config
+from turbo import fast_device, still_wanted
 
 DEFAULT_MODEL = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'models', 'yolo11n.pt')
 # The bundled pose weights also emit person boxes (COCO class 0). Use them when
@@ -215,6 +217,7 @@ def detect_people(frame, bats=None):
     phone clip, so a 0.25 threshold misses him; 0.12 keeps those real boxes and
     the cluster/flicker filters below still reject one-off noise.
     """
+    still_wanted()
     model = _yolo_person()
     if model is not None:
         out = []
@@ -270,6 +273,7 @@ def detect_bat_near(frame, batter_box, conf=0.15):
 
 BAT_MODEL = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'models', 'yolov8s-worldv2.pt')
 _bat_model = None
+_bat_device = None
 _bat_error = ''
 
 
@@ -279,22 +283,31 @@ def bat_boxes(picture, conf=0.05):
     The larger model sees the bat through most of a swing when it is given source
     pixels; most boxes are weak, so follow_bat() decides which ones are the bat.
     """
-    global _bat_model, _bat_error
+    global _bat_model, _bat_error, _bat_device
     path = os.getenv('BAT_MODEL', '').strip() or BAT_MODEL
     if path.lower() == 'off' or _bat_error or not os.path.exists(path):
         return []
     if _bat_model is None:
         try:
             from ultralytics import YOLO  # optional dependency
-            _bat_model = YOLO(path)
+            _bat_model, _bat_device = YOLO(path), fast_device()
         except Exception as exc:  # noqa: BLE001
             _bat_error = str(exc)
             return []
     out = []
-    for res in _bat_model.predict(picture, conf=conf, classes=BAT_CLASSES, imgsz=640, verbose=False):
+    ask = lambda dev: _bat_model.predict(picture, conf=conf, classes=BAT_CLASSES, imgsz=640, verbose=False, **({'device': dev} if dev else {}))  # noqa: E731
+    try:
+        found = ask(_bat_device)
+    except Exception:  # noqa: BLE001 - the GPU refused: carry on without it
+        _bat_device = 'cpu'
+        found = ask(_bat_device)
+    for res in found:
         for box in getattr(res, 'boxes', []) or []:
             out.append([*[float(v) for v in box.xyxy[0]], float(box.conf[0])])
     return out
+
+
+_bats = ThreadPoolExecutor(max_workers=1)
 
 
 def closeup_swing(times, batter_box, hires, centre_t, before, after, contact=None):
@@ -309,19 +322,23 @@ def closeup_swing(times, batter_box, hires, centre_t, before, after, contact=Non
     h, cx = y2 - y1, (x1 + x2) / 2
     shots = hires.closeups(at, (cx - h, y1 - h * 0.55, cx + h, y2 + h * 0.15))
     rows, boxes = [], []
+    # The bat model and the pose model do not need each other: run them side by side.
+    bats = _bats.submit(lambda: {i: bat_boxes(shots[i][0]) for i in at if i in shots and shots[i][0].size})
     for i in at:
         if i not in shots:
             continue
         pic, ox, oy, k = shots[i]
         if pic.size == 0:
             continue
-        back = lambda p: [p[0] / k + ox, p[1] / k + oy]  # noqa: E731, B023
+        back = lambda p, k=k, ox=ox, oy=oy: [p[0] / k + ox, p[1] / k + oy]  # noqa: E731
         hands = batter_hands(pic, [(x1 - ox) * k, (y1 - oy) * k, (x2 - ox) * k, (y2 - oy) * k])
         if hands is None:
             continue
         u, v = back((hands['u'], hands['v']))
         rows.append({'t': times[i], 'hands': {**hands, 'u': u, 'v': v, 'joints': [j and back(j) for j in hands['joints']]}})
-        boxes.append([[*back(b[:2]), *back(b[2:4]), b[4]] for b in bat_boxes(pic)])
+        boxes.append((i, back))
+    bats = bats.result()
+    boxes = [[[*back(b[:2]), *back(b[2:4]), b[4]] for b in bats[i]] for i, back in boxes]
     if len(rows) < 6:
         return []
     path = follow_bat([r['t'] for r in rows], [(r['hands']['u'], r['hands']['v']) for r in rows], boxes, h, contact,

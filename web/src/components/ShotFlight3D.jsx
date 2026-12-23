@@ -34,8 +34,8 @@ export default function ShotFlight3D({ ball, hand = "right", ropeM = 65, fieldKe
     renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5));
     mount.appendChild(renderer.domElement);
     const R = boundaryRadius(ropeM), scene = new THREE.Scene();
-    scene.background = new THREE.Color("#dfe9ee");
-    scene.fog = new THREE.Fog("#dfe9ee", R * 1.6, R * 4);
+    scene.background = new THREE.Color("#0b0b0b");
+    scene.fog = new THREE.Fog("#0b0b0b", R * 1.6, R * 4);
     const camera = new THREE.PerspectiveCamera(42, 1, 0.1, R * 8);
     const controls = new OrbitControls(camera, renderer.domElement);
     controls.enableDamping = true; controls.maxPolarAngle = Math.PI * 0.495; controls.minDistance = 3; controls.maxDistance = R * 3;
@@ -46,7 +46,7 @@ export default function ShotFlight3D({ ball, hand = "right", ropeM = 65, fieldKe
     const flat = (color, extra = {}) => new THREE.MeshBasicMaterial({ color, side: THREE.DoubleSide, ...extra });
     const lay = (geo, m, y, z = MID, x = 0) => { const o = new THREE.Mesh(geo, m); o.rotation.x = -Math.PI / 2; o.position.set(x, y, z); scene.add(o); return o; };
 
-    lay(new THREE.CircleGeometry(R * 3.5, 64), mat("#7fa27a"), -0.03);
+    lay(new THREE.CircleGeometry(R * 3.5, 64), mat("#1c261b"), -0.03);
     lay(new THREE.CircleGeometry(R, 128), mat("#ffffff", { map: stripeTexture() }), 0);
     lay(new THREE.RingGeometry(R - 0.35, R + 0.35, 160), flat("#ffffff"), 0.04);
     lay(new THREE.RingGeometry(27.35, 27.5, 128), flat("#ffffff", { transparent: true, opacity: 0.6 }), 0.03);

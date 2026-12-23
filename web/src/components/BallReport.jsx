@@ -202,9 +202,11 @@ function Movement({ bio }) {
 /* ── Every figure ── */
 function Figures({ groups }) {
   const { known, total } = figureCount(groups);
+  // On a phone the list is six screens long: folded until it is wanted.
+  const [open, setOpen] = useState(() => typeof window === "undefined" || window.innerWidth > 700);
   return (
-    <section className="br-card br-figs" aria-labelledby="br-fg-h">
-      <header><div><h3 id="br-fg-h">All figures</h3><p>{known} of {total} could be read from this ball</p></div></header>
+    <details className="br-card br-figs" open={open} onToggle={(e) => setOpen(e.currentTarget.open)}>
+      <summary><h3>All figures</h3><p>{known} of {total} could be read from this ball</p></summary>
       <div className="br-fig-grid">
         {groups.map((g) => (
           <div key={g.id}>
@@ -221,7 +223,7 @@ function Figures({ groups }) {
         ))}
       </div>
       <p className="br-foot">~ marks a figure worked out from others rather than read directly.</p>
-    </section>
+    </details>
   );
 }
 

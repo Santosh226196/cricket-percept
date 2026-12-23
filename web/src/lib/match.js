@@ -79,7 +79,8 @@ export function estimateRuns(shot, { ropeM = 65, fieldKey } = {}) {
   else if (r.runs === 0 && r.catchChance >= 0.35) reason = `${hit}: in the air near ${r.fielder}, a catching chance`;
   else if (r.runs === 0) reason = r.fielder ? `${hit}: ${r.fielder} cuts it off, no run` : `${hit}: stays close to the bat`;
   else reason = `${hit}: ${r.fielder} fields it, time for ${r.runs}`;
-  if (r.p < 0.95) reason += ` (${pct(r.p)} likely, ${vs})`;
+  if (r.runs === 0 && r.catchChance >= 0.35) reason += ` (held ${pct(r.catchChance)} of the time, ${vs})`;
+  else if (r.p < 0.95) reason += ` (${pct(r.p)} likely, ${vs})`;
   return { runs: r.runs, label: RUN_LABEL[r.runs] ?? `${r.runs} RUNS`, reason,
     confidence: Math.round(Math.min(0.95, r.p) * 100) / 100,
     probs: r.probs, expected: r.expected, boundaryChance: r.boundaryChance, catchChance: r.catchChance, nearest: r.fielder || by, field: r.field, rollM: r.rollM, stop: r.stop };

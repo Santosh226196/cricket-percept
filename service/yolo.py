@@ -22,6 +22,8 @@ import os
 import cv2
 import numpy as np
 
+from turbo import fast_device, still_wanted
+
 
 class YoloBallDetector:
     def __init__(self, path=None, conf=None, imgsz=None, classes=None):
@@ -30,9 +32,9 @@ class YoloBallDetector:
         self.imgsz = int(os.getenv('BALL_IMGSZ', '960')) if imgsz is None else int(imgsz)
         names = os.getenv('BALL_CLASSES', 'ball,sports ball')
         self.classes = {c.strip().lower() for c in names.split(',') if c.strip()} if classes is None else set(classes)
-        # Ultralytics device: '' = its default (CPU here), 'mps' on Apple
-        # silicon, 'cuda:0' on NVIDIA. Opt-in: results can differ slightly by device.
-        self.device = os.getenv('BALL_DEVICE', '').strip()
+        # Ultralytics device: 'mps' on Apple silicon (same boxes as the CPU to
+        # 0.1 px on the test clips, half the time), 'cuda:0' on NVIDIA, 'cpu'.
+        self.device = os.getenv('BALL_DEVICE', '').strip() or fast_device() or ''
         self.model = None
         self.net = None
         self.kind = 'motion'
@@ -62,6 +64,7 @@ class YoloBallDetector:
 
     def detect(self, frame):
         """Return motion-detector-shaped candidates: {u, v, area, d, conf}."""
+        still_wanted()
         if not self.available or frame is None:
             return []
         try:
@@ -69,6 +72,9 @@ class YoloBallDetector:
                 return self._detect_onnx(frame)
             return self._detect_ultralytics(frame)
         except Exception as exc:                      # noqa: BLE001 - never kill a delivery
+            if self.device == 'mps':
+                self.device = 'cpu'                   # the GPU refused: carry on without it
+                return self.detect(frame)
             self.error = f'inference failed: {exc}'
             return []
 

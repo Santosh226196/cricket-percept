@@ -46,6 +46,14 @@ test("analytics names a strong and a weak scoring zone", () => {
   assert.match(a.fieldPlan, /Protect/);
 });
 
+test("one ball or one zone gives no plan against the batter", () => {
+  assert.equal(tacticalAnalysis(over.slice(0, 5)).ballsNeeded, 1);
+  assert.equal(tacticalAnalysis(over).ballsNeeded, 0);
+  const same = tacticalAnalysis(Array.from({ length: 6 }, () => ball(1, 0)));
+  assert.equal(same.profile.weak, null);
+  assert.doesNotMatch([...same.bowlingPlan, same.fieldPlan].join(" "), /null|undefined/);
+});
+
 test("projections stay inside realistic bounds", () => {
   const a = tacticalAnalysis(over);
   const risk = a.projections.find((p) => p.key === "risk");

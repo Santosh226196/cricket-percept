@@ -58,7 +58,7 @@ function standTexture() {
 function skyTexture() {
   const c = document.createElement("canvas"); c.width = 4; c.height = 256;
   const g = c.getContext("2d"), k = g.createLinearGradient(0, 0, 0, 256);
-  k.addColorStop(0, "#6fa3cc"); k.addColorStop(.42, "#b7d3e4"); k.addColorStop(.5, "#e6eef0"); k.addColorStop(1, "#e6eef0");
+  k.addColorStop(0, "#020202"); k.addColorStop(.4, "#070907"); k.addColorStop(.5, "#141813"); k.addColorStop(1, "#141813");
   g.fillStyle = k; g.fillRect(0, 0, 4, 256);
   const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace;
   return t;
@@ -125,7 +125,7 @@ export default function Wagon3D({ deliveries = [], hand = "right", ropeM = 65, l
     const sky = skyTexture(); textures.push(sky);
     const dome = new THREE.Mesh(new THREE.SphereGeometry(R * 5, 32, 24), new THREE.MeshBasicMaterial({ map: sky, side: THREE.BackSide, fog: false, toneMapped: false }));
     scene.add(dome);
-    scene.fog = new THREE.Fog("#e6eef0", R * 2.4, R * 6);
+    scene.fog = new THREE.Fog("#141813", R * 2.4, R * 6);
     const camera = new THREE.PerspectiveCamera(42, 1, .1, R * 12);
     const renderer = new THREE.WebGLRenderer({ antialias: true });
     renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5));   // light on an 8 GB laptop
@@ -145,7 +145,7 @@ export default function Wagon3D({ deliveries = [], hand = "right", ropeM = 65, l
     ctlRef.current = controls;
 
     const tags = [];
-    /* light: afternoon sun + sky fill + floodlight towers */
+    /* light: a night match, lit from the floodlight towers */
     scene.add(new THREE.HemisphereLight("#eef7ff", "#2d5a33", .9));
     const sun = new THREE.DirectionalLight("#fff0d0", 1.7);
     sun.position.set(-R * .6, R * 1.1, MID + R * .4);
@@ -160,7 +160,7 @@ export default function Wagon3D({ deliveries = [], hand = "right", ropeM = 65, l
     const grass = stripeTexture(); textures.push(grass);
     const field = new THREE.Mesh(new THREE.CircleGeometry(R + 4, 160), mat("#ffffff", { map: grass, roughness: 1 }));
     field.rotation.x = -Math.PI / 2; field.position.set(0, 0, MID); field.receiveShadow = true; scene.add(field);
-    const apron = new THREE.Mesh(new THREE.RingGeometry(R + 4, R + 11, 160, 1), mat("#24592f", { roughness: 1 }));
+    const apron = new THREE.Mesh(new THREE.RingGeometry(R + 4, R + 11, 160, 1), mat("#1a2e1b", { roughness: 1 }));
     apron.rotation.x = -Math.PI / 2; apron.position.set(0, -.01, MID); apron.receiveShadow = true; scene.add(apron);
 
     const ring = (radius, color, width, y = .03, opacity = 1) => {
@@ -182,7 +182,7 @@ export default function Wagon3D({ deliveries = [], hand = "right", ropeM = 65, l
       const step = new THREE.Mesh(new THREE.CylinderGeometry(r0 + 7, r0, 3, 120, 1, true), mat("#ffffff", { map: stand, side: THREE.DoubleSide, roughness: 1 }));
       step.position.set(0, 1.5 + tier * 3.4, MID); scene.add(step);
     }
-    const beyond = new THREE.Mesh(new THREE.RingGeometry(R + 11, R * 5, 96, 1), mat("#8fae86", { roughness: 1 }));
+    const beyond = new THREE.Mesh(new THREE.RingGeometry(R + 11, R * 5, 96, 1), mat("#12180f", { roughness: 1 }));
     beyond.rotation.x = -Math.PI / 2; beyond.position.set(0, -.05, MID); scene.add(beyond);
 
     /* pitch, creases, stumps */

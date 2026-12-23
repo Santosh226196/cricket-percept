@@ -5,7 +5,7 @@ import { carryOf } from "../lib/battingCharts";
 import { wheelState } from "../lib/wheelState";
 import { predictRuns } from "../lib/match";
 import { shotHeight } from "../lib/shotHeight";
-import { FIELD_PRESETS } from "../lib/field";
+import FieldPicker from "./FieldPicker";
 import { SHOT_CATALOG, DETECTABLE_SHOTS } from "../lib/shotCatalog";
 
 const ShotFlight3D = lazy(() => import("./ShotFlight3D"));
@@ -120,11 +120,7 @@ export default function ShotReport({ ball, balls = [], hand = "right", ropeM, fi
               <div><span>{ball?.runs === -1 && ball.runsCorrected ? "Result, set by you" : ball?.runsCorrected ? "Runs, set by you" : "Predicted runs"}</span>
                 <strong>{ball?.runsCorrected ? (ball.runs === -1 ? "Out" : ball.runs) : play ? play.runs : ball?.contact && state.kind !== "held" && fin(ball?.runs) && carry != null ? ball.runs : "–"}</strong></div>
               {onFieldKey && (
-                <label>Field setup
-                  <select value={fieldKey} onChange={(e) => onFieldKey(e.target.value)}>
-                    {Object.entries(FIELD_PRESETS).map(([k, f]) => <option key={k} value={k}>{f.label}</option>)}
-                  </select>
-                </label>
+                <FieldPicker value={fieldKey} onChange={onFieldKey} />
               )}
             </div>
             {play && !ball.runsCorrected ? (<>

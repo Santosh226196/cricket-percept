@@ -2,6 +2,116 @@
 // When it fails the app falls back to the browser scan, and says why: every
 // failure returns { error } instead of a silent null.
 
+// One upload per clip: after the first call the service knows the video by its
+// id, and later calls (player marks, shot model, another window) send only that.
+const clipIds = new WeakMap();
+const uploads = new WeakMap();
+
+/** The service's id for this video, uploading it once. Null when it cannot. */
+export function uploadClip(blob, { signal } = {}) {
+  if (!blob) return Promise.resolve(null);
+  if (blob.storedClip) return Promise.resolve(blob.storedClip);     // a ball the engine cut out itself
+  if (clipIds.has(blob)) return Promise.resolve(clipIds.get(blob));
+  if (!uploads.has(blob)) {
+    const job = fetch("/clip", { method: "POST", headers: { "Content-Type": blob.type || "application/octet-stream" }, body: blob })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((r) => { if (r?.clip) clipIds.set(blob, r.clip); return r?.clip || null; })
+      .catch(() => null)
+      .finally(() => uploads.delete(blob));
+    uploads.set(blob, job);
+  }
+  // The upload is shared: one caller giving up must not stop it for the others.
+  return signal
+    ? Promise.race([uploads.get(blob), new Promise((ok) => signal.addEventListener("abort", () => ok(null), { once: true }))])
+    : uploads.get(blob);
+}
+
+/** Upload a long video and say how far it is. Resolves to { clip, seconds } or { error }. */
+export function uploadVideo(blob, { signal, onProgress = () => {} } = {}) {
+  return new Promise((resolve) => {
+    const xhr = new XMLHttpRequest();                 // fetch cannot report upload progress
+    xhr.open("POST", "/clip");
+    xhr.setRequestHeader("Content-Type", blob.type || "application/octet-stream");
+    xhr.upload.onprogress = (e) => { if (e.lengthComputable) onProgress(e.loaded / e.total); };
+    xhr.onload = () => {
+      let res = null;
+      try { res = JSON.parse(xhr.responseText); } catch { /* not the engine's answer */ }
+      if (res?.clip) { clipIds.set(blob, res.clip); resolve({ clip: res.clip, seconds: res.seconds ?? null }); return; }
+      resolve({ error: res?.reason || "The engine is not reachable. Start it with bash run-all.sh, then try again." });
+    };
+    xhr.onerror = () => resolve({ error: "The upload stopped. Check the connection to the computer and try again." });
+    xhr.onabort = () => resolve({ error: "cancelled" });
+    signal?.addEventListener("abort", () => xhr.abort(), { once: true });
+    xhr.send(blob);
+  });
+}
+
+/** A handle for a video that is only on the engine: every call here accepts it in place of a file. */
+export const storedClip = (clip) => ({ storedClip: clip });
+
+/** The video of a stored clip as a file, remembered as already uploaded. */
+export async function fetchStoredClip(clip, { signal } = {}) {
+  const r = await fetch(`/clip/${clip}`, { signal });
+  if (!r.ok) throw new Error("This ball's video is no longer on the computer. Upload the video again.");
+  const blob = await r.blob();
+  const file = new File([blob], blob.type === "video/webm" ? "ball.webm" : "ball.mp4", { type: blob.type || "video/mp4" });
+  clipIds.set(file, clip);
+  return file;
+}
+
+/** Length of a video in seconds as this browser reads it, or null when it cannot. */
+export function videoSeconds(blob, { timeoutMs = 4000 } = {}) {
+  if (!blob || typeof document === "undefined") return Promise.resolve(null);
+  return new Promise((resolve) => {
+    const v = document.createElement("video"), url = URL.createObjectURL(blob);
+    const end = (seconds) => { clearTimeout(timer); v.onloadedmetadata = v.onerror = null; v.removeAttribute("src"); v.load(); URL.revokeObjectURL(url); resolve(seconds); };
+    const timer = setTimeout(() => end(null), timeoutMs);
+    v.preload = "metadata"; v.muted = true;
+    v.onloadedmetadata = () => end(Number.isFinite(v.duration) && v.duration > 0 ? v.duration : null);
+    v.onerror = () => end(null);
+    v.src = url;
+  });
+}
+
+/** POST a video call: by id when the service has the clip, else with the video itself. */
+async function postClip(path, blob, params = new URLSearchParams(), signal) {
+  const url = (p) => { const q = p.toString(); return q ? `${path}?${q}` : path; };
+  const id = await uploadClip(blob, { signal });
+  if (id && !signal?.aborted) {
+    const named = new URLSearchParams(params);
+    named.set("clip", id);
+    const r = await fetch(url(named), { method: "POST", signal });
+    if (r.status !== 409 || blob.storedClip) return r;
+    clipIds.delete(blob);                 // the service restarted or needed the room
+  }
+  return fetch(url(params), {
+    method: "POST", signal, body: blob,
+    headers: { "Content-Type": blob.type || "application/octet-stream" },
+  });
+}
+
+/** Can this browser show the video as it is? Phones film HEVC .MOV, which Safari
+ * and most Chrome versions on a Mac play: then no copy has to be made. */
+export function canPlayVideo(blob, { timeoutMs = 4000 } = {}) {
+  if (!blob || typeof document === "undefined") return Promise.resolve(false);
+  return new Promise((resolve) => {
+    const v = document.createElement("video");
+    const url = URL.createObjectURL(blob);
+    const end = (ok) => {
+      clearTimeout(timer);
+      v.onloadeddata = v.onerror = null;
+      v.removeAttribute("src"); v.load();
+      URL.revokeObjectURL(url);
+      resolve(ok);
+    };
+    const timer = setTimeout(() => end(false), timeoutMs);
+    v.muted = true; v.playsInline = true; v.preload = "auto";
+    v.onloadeddata = () => end(v.videoWidth > 0 && v.readyState >= 2);   // sound without a picture is not playing
+    v.onerror = () => end(false);
+    v.src = url;
+  });
+}
+
 let healthCache = null;
 export const SERVER_ANALYSIS_TIMEOUT_MS = 90000;
 
@@ -34,13 +144,7 @@ export async function predictShotOnServer(blob, { signal, timeoutMs = 120000, st
     const params = new URLSearchParams();
     if (start > 0) params.set("start_seconds", String(start));
     if (end != null) params.set("end_seconds", String(end));
-    const qs = params.toString();
-    const r = await fetch(qs ? `/predict-shot?${qs}` : "/predict-shot", {
-      method: "POST",
-      headers: { "Content-Type": blob.type || "application/octet-stream" },
-      body: blob,
-      signal: ctl.signal,
-    });
+    const r = await postClip("/predict-shot", blob, params, ctl.signal);
     const res = await r.json().catch(() => null);
     if (!res) return { ok: false, reason: r.ok ? "Shot model did not return JSON" : `Shot model unavailable (HTTP ${r.status})` };
     return res;
@@ -61,12 +165,7 @@ export async function convertVideoForPlayback(blob, { signal, timeoutMs = 300000
   const timer = setTimeout(() => ctl.abort(), timeoutMs);
   signal?.addEventListener("abort", () => ctl.abort(), { once: true });
   try {
-    const r = await fetch("/convert-video", {
-      method: "POST",
-      headers: { "Content-Type": blob.type || "application/octet-stream" },
-      body: blob,
-      signal: ctl.signal,
-    });
+    const r = await postClip("/convert-video", blob, undefined, ctl.signal);
     if (!r.ok) {
       const err = await r.json().catch(() => null);
       return { reason: err?.reason || `conversion failed (HTTP ${r.status})` };
@@ -98,13 +197,7 @@ export async function detectPoseOnServer(blob, { signal, timeoutMs = 300000, sta
     if (end != null) params.set("end_seconds", String(end));
     if (Number.isFinite(maxFrames)) params.set("max_frames", String(Math.max(1, Math.min(240, Math.round(maxFrames)))));
     if (debug) params.set("debug", "1");
-    const qs = params.toString();
-    const r = await fetch(qs ? `/detect-pose?${qs}` : "/detect-pose", {
-      method: "POST",
-      headers: { "Content-Type": blob.type || "application/octet-stream" },
-      body: blob,
-      signal: ctl.signal,
-    });
+    const r = await postClip("/detect-pose", blob, params, ctl.signal);
     const res = await r.json().catch(() => null);
     if (!res) return { ok: false, reason: r.ok ? "Vision model did not return JSON" : `Vision model unavailable (HTTP ${r.status})` };
     return res;
@@ -136,14 +229,7 @@ export async function analyseOnServer(blob, { signal, timeoutMs = SERVER_ANALYSI
     // The server caches by clip bytes + settings + engine version, so the same
     // upload gives the same track instantly. Bypass only when asked to.
     if (noCache) params.set("nocache", "1");
-    const qs = params.toString();
-    const url = qs ? `/analyse-clip?${qs}` : "/analyse-clip";
-    const r = await fetch(url, {
-      method: "POST",
-      headers: { "Content-Type": blob.type || "application/octet-stream" },
-      body: blob,
-      signal: ctl.signal,
-    });
+    const r = await postClip("/analyse-clip", blob, params, ctl.signal);
     const res = await r.json().catch(() => null);
     if (!res) {
       // The dev server's proxy answers 500/502/503/504 with no JSON when

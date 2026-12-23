@@ -3,6 +3,8 @@
 // be replaced by LightGBM / XGBoost ONNX outputs later without changing the UI.
 import { WAGON_ZONES } from "./match.js";
 
+/** Fewer legal balls than this say nothing about a batter. */
+export const TACTICS_MIN_BALLS = 6;
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
 const num = (v) => (Number.isFinite(v) ? v : 0);
 const legal = (d) => d && d.legalBall !== false;
@@ -40,7 +42,8 @@ export function batterProfile(deliveries = [], hand = "right") {
   });
   const played = zones.filter((z) => z.balls > 0);
   const strong = played.slice().sort((a, b) => b.strikeRate - a.strikeRate || b.runs - a.runs)[0] || null;
-  const weak = played.slice().sort((a, b) => a.strikeRate - b.strikeRate || b.dots - a.dots)[0] || null;
+  // One zone played is no contrast: it cannot be both the strong and the weak one.
+  const weak = played.length < 2 ? null : played.slice().sort((a, b) => a.strikeRate - b.strikeRate || b.dots - a.dots)[0] || null;
   return {
     hand, runs, balls, fours, sixes, dots,
     strikeRate: balls ? (runs / balls) * 100 : 0,
@@ -101,9 +104,9 @@ export function tacticalAnalysis(deliveries = [], { hand = "right", totalOvers =
   if (profile.balls < 6) {
     insights.push("Need at least one over of legal balls before tactical reads become reliable.");
   } else {
-    insights.push(`Batter profile: ${profile.runs} off ${profile.balls} (SR ${profile.strikeRate.toFixed(0)}), ${profile.dots} dots, ${profile.controlPct.toFixed(0)}% control.`);
-    if (strong) insights.push(`Scoring pattern: ${strong} is the profit zone (${profile.strong.strikeRate.toFixed(0)} SR); keep a sweeper there.`);
-    if (weak) insights.push(`Batter weakness: ${weak} is the lowest-scoring zone (${profile.weak.strikeRate.toFixed(0)} SR); attack it.`);
+    insights.push(`${profile.runs} off ${profile.balls} (strike rate ${profile.strikeRate.toFixed(0)}), ${profile.dots} dot balls.`);
+    if (strong) insights.push(`Scores most through ${strong} (strike rate ${profile.strong.strikeRate.toFixed(0)}). Keep a sweeper there.`);
+    if (weak) insights.push(`Scores least through ${weak} (strike rate ${profile.weak.strikeRate.toFixed(0)}). Attack it.`);
   }
   if (phases.powerplay.balls >= 6) {
     insights.push(`Powerplay: ${phases.powerplay.runs}/${phases.powerplay.wickets} at ${phases.powerplay.runRate.toFixed(1)} rpo, ${phases.powerplay.dots} dots.`);
@@ -114,7 +117,7 @@ export function tacticalAnalysis(deliveries = [], { hand = "right", totalOvers =
 
   const bowlingPlan = weak
     ? [
-      `Primary matchup: ${ZONE_PLAN[weak] || `attack the ${weak} channel`}.`,
+      `Main plan: ${ZONE_PLAN[weak] || `attack the ${weak} channel`}.`,
       `Change-up: slower ball or yorker when the batter pre-meditates to ${strong || "the strong side"}.`,
       `Protect: ${strong || "the scoring side"} boundary; keep the ring tight on the ${weak} channel.`,
     ]
@@ -134,17 +137,17 @@ export function tacticalAnalysis(deliveries = [], { hand = "right", totalOvers =
       strong ? `Score primarily through ${strong}; look to hit with the spin and use the depth of the crease.` : "Keep the scoreboard moving with low-risk rotation.",
       weak ? `Avoid forcing into ${weak} early; play straight until the bowler over-pitches there.` : "Back the strongest scoring zone.",
       risk >= 55
-        ? "High wicket risk: protect the stumps, avoid aerial risk and take safe singles."
-        : "Risk is manageable: attack the powerplay and take on the weaker bowler.",
+        ? "Under pressure: protect the stumps, avoid aerial risk and take safe singles."
+        : "Little pressure: attack the powerplay and take on the weaker bowler.",
     ];
 
   return {
     profile,
     phases,
     projections: [
-      { key: "runs", label: "Expected runs · next 5 ov", value: expectedNext5, unit: "runs", method: "local form model" },
-      { key: "risk", label: "Wicket risk", value: risk, unit: "/100", method: "local form model" },
-      { key: "contribution", label: "Batter projection", value: contribution, unit: "runs", method: "local form model" },
+      { key: "runs", label: "Runs in the next 5 overs", value: expectedNext5, unit: "runs", method: "local form model" },
+      { key: "risk", label: "Pressure on the batter", value: risk, unit: "/100", method: "local form model" },
+      { key: "contribution", label: "Batter's score by then", value: contribution, unit: "runs", method: "local form model" },
     ],
     insights,
     bowlingPlan,
@@ -153,8 +156,9 @@ export function tacticalAnalysis(deliveries = [], { hand = "right", totalOvers =
     fieldPlan: strong
       ? `Protect ${strong} first; keep the catcher in ${weak || "the opposite channel"}.`
       : "Need more balls to set a field.",
+    ballsNeeded: Math.max(0, TACTICS_MIN_BALLS - profile.balls),
     headline: profile.balls
-      ? `${profile.runs} runs off ${profile.balls} · SR ${profile.strikeRate.toFixed(0)} · ${profile.fours} fours, ${profile.sixes} sixes`
+      ? `${profile.runs} ${profile.runs === 1 ? "run" : "runs"} off ${profile.balls} balls, strike rate ${profile.strikeRate.toFixed(0)}, ${profile.fours} fours, ${profile.sixes} sixes`
       : "Waiting for valid deliveries",
   };
 }

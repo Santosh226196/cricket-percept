@@ -1,4 +1,4 @@
-"""Follow a yellow-green (tennis) ball through a clip by colour and movement.
+"""Follow a yellow-green or red ball through a clip by colour and movement.
 
 The working frames are 640 px wide. In a 4K phone clip that leaves a ball at the
 batter's end 2-3 px across, so the ball model and the 640 px colour pass both
@@ -12,8 +12,8 @@ Three steps, none of which invents a position:
                     bounce, the bat or a hidden frame split,
   3. path_events    read bounces and bat contact from the path.
 
-Only a ball of this colour is covered. Red and white balls keep the older
-model/motion passes in clip.py.
+A yellow-green ball is looked for first, then a red or pink one. A white ball
+has no colour of its own and keeps the older model/motion passes in clip.py.
 """
 import math
 
@@ -25,8 +25,14 @@ from track import build_tracks
 SEEK_LONG_SIDE = 1920        # chroma resolution of a 4K 4:2:0 clip
 BALL_M = 0.067               # tennis ball diameter
 CAMERA_M = 1.5               # phone height, hand-held or on a tripod
-HSV_LO, HSV_HI = (24, 70, 70), (52, 255, 255)
+# Red sits at both ends of the hue circle. Skin and sand share its hue but are far
+# paler, hence the higher saturation.
+COLOURS = {
+    'yellow': [((24, 70, 70), (52, 255, 255))],
+    'red': [((0, 125, 55), (7, 255, 255)), ((165, 95, 55), (180, 255, 255))],
+}
 GAP = 3                      # compare with the frames this many steps away
+DENSE = 0.03                 # share of the picture in the ball's colour
 MIN_PATH_POINTS = 12
 MIN_PATH_S = 0.2
 
@@ -34,8 +40,9 @@ MIN_PATH_S = 0.2
 class ColourSeeker:
     """Feed frames in order; blobs for a frame are ready GAP frames later."""
 
-    def __init__(self, scale):
+    def __init__(self, scale, colour='yellow'):
         self.scale = scale   # working px per frame px
+        self.ranges = COLOURS[colour]
         self.buf, self.n, self.out = {}, 0, []
 
     def add(self, frame):
@@ -53,12 +60,22 @@ class ColourSeeker:
 
     def _find(self, k):
         frame, hsv = self.buf[k]
-        colour = cv2.inRange(hsv, HSV_LO, HSV_HI)
+        colour = cv2.inRange(hsv, *self.ranges[0])
+        for r in self.ranges[1:]:
+            colour |= cv2.inRange(hsv, *r)
         # Only ball-coloured pixels can count, so only they are compared.
         near = [self.buf[j][0] for j in (k - GAP, k + GAP) if j in self.buf]
         compared, moved = bool(near), np.zeros_like(colour)
-        at = np.flatnonzero(colour)
-        if compared and len(at):
+        many = compared and cv2.countNonZero(colour) > DENSE * colour.size
+        at = () if many else np.flatnonzero(colour)
+        if many:
+            # Grass or a wall of the ball's colour: whole pictures are compared
+            # quicker than millions of picked pixels. Same rule, same result.
+            moved = colour.copy()
+            for other in near:
+                b, g, r = cv2.split(cv2.absdiff(frame, other))
+                moved &= cv2.threshold(cv2.max(cv2.max(b, g), r), 18, 255, cv2.THRESH_BINARY)[1]
+        elif compared and len(at):
             now = frame.reshape(-1, 3)[at].astype(np.int16)
             keep = np.ones(len(at), bool)
             for other in near:
@@ -331,6 +348,11 @@ def _goes_away(path, e, events=()):
     """The ball does not come nearer just after e (an arm swing does). A bat
     that meets it right after it pitched may send it back: look only up to then."""
     hit = next((h['t'] - 0.03 for h in events if h['kind'] == 'hit' and e['t'] + 0.05 < h['t'] <= e['t'] + 0.2), e['t'] + 0.2)
+    # Twice the size within 0.2 s is no ball off the pitch or the bat, however hard
+    # hit: it is the bowler's hand, half hidden at the bottom of the arm swing.
+    soon = [p for p in path if e['t'] < p['t'] <= e['t'] + 0.2]
+    if any(_size(soon[i:i + 5]) > 2.2 * e['d'] for i in range(len(soon) - 4)):
+        return False
     after = [p for p in path if e['t'] < p['t'] <= hit]
     return len(after) < 4 or max(_size(after[:4]), _size(after[-4:])) <= 1.3 * e['d']
 
@@ -403,6 +425,31 @@ def _hit_back(path, bounce):
     return best and best[1:]
 
 
+def bowled_until(path, w):
+    """When a ball that flew the length of the pitch was last seen, or None.
+
+    For a ball lost at the bounce or in front of the batter: no event tells it,
+    but nothing else drops down the picture for half a second while its size
+    shrinks steadily to under half.
+    It says that a ball was bowled here, not what happened to it.
+    """
+    turns = [e['t'] for e in path_events(path) if e['kind'] == 'hit' and e['d'] > 0.012 * w]
+    run = [p for p in path if p['t'] >= (turns[-1] if turns else path[0]['t'])]
+    run = run[:1 + max(range(len(run)), key=lambda i: run[i]['v'])]          # to where it was lowest
+    if len(run) < 25 or run[-1]['t'] - run[0]['t'] < 0.5:
+        return None
+    first, last = _size(run[:5]), _size(run[-5:])
+    if last > 0.45 * first or last > 0.011 * w or run[-1]['v'] - run[0]['v'] < 0.1 * w:
+        return None
+    t, size = np.array([p['t'] for p in run]), np.array([p['d'] for p in run])
+    size = np.array([np.median(size[max(0, i - 2):i + 3]) for i in range(len(size))])
+    # Order, not values: a ball 2-4 px wide is measured to a pixel at best.
+    smaller = np.corrcoef(np.arange(len(t)), np.argsort(np.argsort(-size, kind='stable')))[0, 1]
+    if smaller < 0.93 or np.corrcoef(t, [p['v'] for p in run])[0, 1] < 0.93:
+        return None
+    return run[-1]['t']
+
+
 def read_delivery(path, w):
     """One delivery out of a ball path filmed from behind the bowler.
 
@@ -431,6 +478,11 @@ def read_delivery(path, w):
             bounce = turn
         contact = next((e for e in far if e['kind'] == 'hit' and 0 < e['t'] - bounce['t'] <= 0.9
                         and e['d'] <= 1.6 * bounce['d']), None)
+        # A wobble in the path just before the bat is not the hit: the bat turns the ball far harder.
+        if contact and contact['dv'] < 3.5:
+            harder = next((e for e in far if e['kind'] == 'hit' and 0 < e['t'] - contact['t'] <= 0.15
+                           and e['dv'] >= 3 * contact['dv'] and e['d'] <= 1.6 * bounce['d']), None)
+            contact = harder or contact
     # Full toss: hit before any bounce, after a long flight that shrank to under half.
     for e in far:
         before = [p for p in path if p['t'] < e['t']]

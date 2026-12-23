@@ -34,6 +34,13 @@ if it is installed and nothing is on port 8000 yet (`web/engineAutostart.js`). `
 switches that off. If the engine stops, the header says *Engine off* and the Analyse button
 warns first: the browser scan alone reads far fewer frames and often loses the ball.
 
+`run-all.sh` builds the site first and serves the finished build, which opens faster on a
+phone. After changing the code, start it again, or use `DEV=1 bash run-all.sh` for the
+developer version that reloads by itself.
+
+The pages have their own addresses (`/`, `/#video`, `/#vision`, `/#train`), so reload and
+the Back button work. The look follows criccross.com; it lives in `web/src/styles/cross.css`.
+
 ## Run it (Windows)
     run-all.bat                # or run-service.bat and run-web.bat in two windows
 
@@ -53,8 +60,13 @@ Phones and tablets get a single-column layout built around one action:
 
 1. Pick **Bowling / Batting** and **RH / LH bat**.
 2. Tap **Record a ball**. This opens the device's own camera app, which works on
-   plain HTTP (the in-page live camera needs https/localhost and appears only
-   when available). Film from behind the bowler, then tap *Use video*.
+   plain HTTP. Film from behind the bowler, then tap *Use video*. Set the phone to
+   4K at 60 frames/s: it measures best.
+   For the **live camera in the page**, open `https://YOUR-COMPUTER-IP:3443` instead.
+   Browsers allow the camera on secure pages only, so the app makes its own
+   certificate; the phone warns about it once. It films 1080p at up to 60 frames/s.
+   **Whole over** films without stopping and scores the balls meanwhile; **One ball**
+   films a short clip, and **Keep going** opens the camera again after every result. `HTTPS_PORT=off` turns the secure address off.
 3. Analysis starts automatically (2× playback on mobile, so it keeps every
    frame, and clips up to 20 s are scanned). When it finishes, the page scrolls
    to the result.
@@ -72,13 +84,22 @@ Phones and tablets get a single-column layout built around one action:
      contact height, bat slope, power, length, footwork), listed in `web/src/lib/shotCatalog.js`.
      Close calls show both shots. Five more (switch hit, helicopter, …) cannot be told
      from ball flight and can only be picked by hand under *Right shot?*.
-   - **Yellow-green tennis ball, filmed from behind the bowler:** the engine follows the
+   - **Yellow-green, red or pink ball, filmed from behind the bowler:** the engine follows the
      ball by colour at full resolution and reads bounce, bat contact or a miss from its
-     path (`service/ball_colour.py`). Red and white balls still use the older passes.
-     A longer video is searched first: one delivery is analysed at once, several are
-     listed with **Analyse all**. When you choose a section yourself, start it before the ball leaves the bowler's hand, or pace and length
+     path (`service/ball_colour.py`). A white ball still uses the older passes.
+     When you choose a section yourself, start it before the ball leaves the bowler's hand, or pace and length
      stay empty. When the phone recorded its lens, the real camera distance is used;
      otherwise a normal phone camera without zoom is assumed and the result says so.
+   - **Several videos at once:** choose or drop them together. They become one list, in the
+     order of their file names, and every ball shows which video it came from. A video
+     without a ball is listed with the reason.
+   - **A whole over in one video:** film without stopping, then upload it (up to 3 GB), or
+     choose **Whole over** in the live camera. The engine reads the video, for a live over
+     while you are still filming, cuts out every ball it finds and analyses and scores each
+     one in bowling order (`service/over.py`, `web/src/lib/overSession.js`). Tap a ball for
+     its clip and full report. A ball that could not be measured says why, is not scored,
+     and lets you enter what happened. Uploading the same video again does not score it twice.
+     Videos over 9 seconds go this way when the engine is running.
    - **Shot report:** the shot, its figures, the full shot list with each shot's share,
      and a wagon wheel in 3D (delivery, bounce, contact, shot and estimated roll, with
      playback) or 2D. A miss, a held result or an unmeasured direction still gets a
@@ -90,8 +111,11 @@ Phones and tablets get a single-column layout built around one action:
      height was not measured (`web/src/lib/shotHeight.js`).
    - **Runs:** the ball is played against the selected field and rope
      (`web/src/lib/runModel.js`), with the chance of each score. Fielder speed, throw
-     and outfield friction are typical values listed at the top of that file. Changing
-     **Field setup** in the shot report re-scores the ball on screen; scores set by hand stay.
+     and outfield friction are typical values listed at the top of that file.
+     **Field difficulty** in the shot report is *Low* (catchers close in, wide gaps, slower
+     fielders), *Medium* or *High* (boundary riders and a tight ring, quick fielders); four
+     named fields are in the list beside it. Changing it scores every measured ball of the
+     innings again. Scores set by hand, wickets and extras stay.
    - Every section shows a **confidence** level based on how much flight was tracked.
 5. Tap **Record next ball**. Field, ball list, insights and the manual ball lab sit
    in tabs below, so only one panel shows at a time.
@@ -150,8 +174,8 @@ wagon wheel and score strip automatically.
   proxies `/remote-ws` and `/local-ip` to the Python service. Video is forwarded only
   to the laptop in the same room.
 
-## Broadcast ball lab
-Above the video panel, **Broadcast ball lab** keeps one canonical ball log for the
+## Enter balls by hand
+The **Manual entry** tab on the match page keeps one canonical ball log for the
 whole match: right- and left-hand **pitch maps** (release→bounce angle, line/length
 zones, dot/1–3/boundary/wicket colours, bowler/over/pace/line/length filters), a
 live **score strip** (over chips, score, run rate, bowler figures), manual
@@ -329,8 +353,8 @@ direction right in that case:
 model. It places the camera behind either end, near or far, zoomed, or off the
 pitch line, and the app is not told where it is.
 
-**Broadcast checks.** Each ball shows *Ready for air*, *Check before air* or
-*Hold — do not show*. It checks the frame rate, the number of tracked frames,
+**Can you rely on it?** Each ball shows *Reliable*, *Check these figures* or
+*Do not rely on this*. It checks the frame rate, the number of tracked frames,
 pace, release height, the bounce, exit speed, carry, launch angle, whether the
 shot direction is certain, batter and bat contact, and duplicate clips. When the
 direction is uncertain, commentary names only the off or leg side. When a ball is

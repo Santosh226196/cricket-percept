@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { cameraProblem } from "../lib/cameraRecorder";
 
 const readBase64 = (blob) => new Promise((resolve, reject) => {
   const reader = new FileReader();
@@ -116,7 +117,7 @@ export default function MobileRemote() {
       setCamera("live");
     } catch (e) {
       setCamera("error");
-      setCamError(e?.message || "Camera permission was blocked. Use Choose clip instead.");
+      setCamError(cameraProblem(e));
     }
   };
 

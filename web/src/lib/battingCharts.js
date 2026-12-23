@@ -284,8 +284,8 @@ export function pitchMap(deliveries = []) {
 /* ───────────── wagon wheel & shot distance ───────────── */
 
 /** Spokes for scoring shots: angle (hand-relative) and how far out to draw. */
-export function wagonSpokes(deliveries = [], ropeM = 65) {
-  return deliveries.filter((d) => isShot(d) && fin(d.runs) > 0).map((d, i) => {
+export function wagonSpokes(deliveries = [], ropeM = 65, { scoringOnly = true } = {}) {
+  return deliveries.filter((d) => isShot(d) && (scoringOnly ? fin(d.runs) > 0 : fin(shotAngleOf(d)) != null)).map((d, i) => {
     const boundary = d.runs >= 4;
     const carry = carryOf(d) ?? 0;
     const reach = boundary ? 1 : Math.max(0.18, Math.min(0.92, carry / ropeM));

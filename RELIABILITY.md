@@ -70,6 +70,11 @@ the ball, person and batter passes.
 - A measured bat contact at `t = 0` is kept as evidence rather than being
   mistaken for a missing value.
 
+- Tactics stay empty until one full over of legal balls. After that they are rules of
+  thumb from this match, and the page says they are not a trained prediction.
+- When the browser leaves or cancels, the engine stops working on that clip and keeps no
+  half-finished result.
+
 ## Release gate
 
 `service/validate_corpus.py` runs the real clip folder (default
@@ -146,6 +151,24 @@ when every invariant passes.
   Percentages say how sure the app is, not a tested accuracy.
 - Overstepping is judged only when the bowler's front foot and stumps are both in view,
   which a camera behind the stumps often misses.
+- A red or pink ball is looked for only when no yellow-green delivery is found. It was
+  checked on four of the test clips with the ball recoloured red, not on real red-ball
+  footage. Bounce and contact came out at the same times, except one missed bounce.
+- 1080p (the live camera in the page) measures less than 4K. The 16 test clips were
+  shrunk to 1080p and compared: where the ball path was found, bounce and bat contact
+  were within about 10 ms, but speeds, carry, direction and sometimes the shot name
+  differed, because far stumps and a far ball are only a few pixels wide. One clip lost
+  the ball completely. The phone's own camera app at 4K 60 is the better choice.
+- Finding every ball of a long video was tested on a 94 s 4K video joined from six test clips:
+  all 8 real balls were found and nothing else. The same feed through the browser's live
+  camera found 3 of 3 in a 22 s stretch. A badly compressed copy lost a ball until the search
+  also accepted balls that vanish at the bounce. No full six-ball over filmed in one go, and
+  no real phone camera, was available to test with.
+- A ball found is not always a ball measured. Those that are not are listed with the reason
+  and left out of the score until the user enters the result.
+- Field difficulty is an assumption about the fielders (places, speed, catching), not
+  something seen in the video. Over a spread of shots on a 65 m ground the model expects
+  about 1.4, 1.0 and 0.6 runs a ball for Low, Medium and High.
 - Bat speed is an estimate with a wide range at 60 frames/s. It has not been checked
   against a sensor. On the 14 hits in the test clips it is never below the least speed the
   ball needed, which is a check on sense, not on accuracy.

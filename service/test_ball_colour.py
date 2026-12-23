@@ -10,6 +10,7 @@ import unittest
 import cv2
 import numpy as np
 
+import ball_colour
 import clip
 from ball_colour import BALL_M, ColourSeeker, _soft_width, ball_paths, read_delivery
 from players import _cluster_people, _passed_batter, _pick_batter
@@ -106,6 +107,45 @@ class DeliveryReading(unittest.TestCase):
         self.assertGreater(r['pts'][0]['t'], 0.15)
 
 
+    def test_half_hidden_ball_in_the_arm_swing_is_not_the_bounce(self):
+        """A real path (frame, u, v, width): the hand hides part of the ball at its lowest point."""
+        path = [{'t': i / 60, 'i': i, 'u': u, 'v': v, 'd': d} for i, u, v, d in [
+            (0, 94, 666, 26.0), (1, 94, 701, 24.2), (2, 93, 739, 20.8), (3, 93, 781, 20.1), (4, 94, 827, 23.6),
+            (5, 94, 876, 14.9), (6, 91, 927, 12.4), (7, 87, 978, 11.0), (8, 80, 1025, 10.3),
+            (9, 74, 1066, 11.6), (10, 67, 1100, 12.5), (11, 59, 1120, 19.6), (12, 50, 1124, 23.1),
+            (13, 39, 1119, 34.5), (15, 42, 1037, 39.9), (16, 52, 974, 29.2), (17, 68, 903, 37.9),
+            (18, 89, 827, 34.2), (19, 115, 750, 30.4), (20, 146, 677, 31.1), (21, 177, 615, 26.0),
+            (22, 204, 571, 21.2), (23, 227, 549, 17.6), (24, 239, 546, 19.7), (25, 244, 552, 18.6),
+            (26, 250, 557, 16.7), (27, 256, 562, 15.4), (28, 260, 566, 13.7), (29, 264, 570, 13.5),
+            (30, 267, 575, 12.2), (31, 270, 579, 12.2), (32, 272, 583, 11.3), (33, 274, 587, 9.8),
+            (34, 276, 591, 10.3), (35, 277, 596, 9.6), (36, 279, 601, 9.9), (37, 280, 605, 9.3),
+            (38, 281, 609, 8.2), (39, 282, 613, 8.6), (40, 283, 618, 8.2), (41, 284, 622, 7.6),
+            (42, 285, 626, 7.7), (43, 285, 631, 7.8), (44, 286, 635, 8.4), (45, 286, 640, 7.9),
+            (46, 287, 644, 7.5), (47, 287, 649, 7.0), (48, 288, 653, 7.3), (49, 288, 658, 7.4),
+            (50, 288, 662, 7.1), (51, 288, 667, 6.8), (52, 289, 671, 6.8), (53, 289, 676, 6.2),
+            (54, 289, 680, 6.3), (55, 290, 685, 5.8), (56, 290, 690, 5.7), (57, 290, 694, 5.6),
+            (58, 290, 698, 5.2), (59, 290, 703, 5.4), (60, 290, 708, 5.1), (61, 289, 713, 4.9),
+            (62, 289, 717, 4.5), (63, 289, 722, 4.0), (64, 289, 726, 4.0), (65, 289, 731, 3.7),
+            (66, 289, 736, 3.7), (67, 289, 738, 3.7), (68, 289, 732, 3.6), (69, 289, 727, 3.6),
+            (70, 290, 721, 3.7), (71, 290, 716, 3.6), (72, 290, 711, 4.2), (73, 290, 705, 4.5),
+            (74, 287, 702, 4.1), (76, 273, 687, 4.6), (77, 265, 680, 4.5), (78, 257, 673, 4.8),
+            (79, 249, 666, 4.9), (80, 240, 658, 5.0)
+        ]]
+        r = read_delivery(path, W)
+        self.assertAlmostEqual(r['bounceT'], 1.117, delta=0.035)
+        self.assertAlmostEqual(r['contact']['t'], 1.234, delta=0.035)
+
+    def test_a_wobble_before_the_bat_is_not_the_contact(self):
+        pts, tb, tc = flight((-14, 3, 4))
+        for p in pts:                                   # the tracked spot slides 5 px across, then the bat hits
+            if tb + 0.04 < p['t'] < tc + 1e-6:
+                p['u'] += 60 * max(0.0, p['t'] - (tc - 0.1))
+            elif p['t'] >= tc:
+                p['u'] += 6
+        r = read_delivery(pts, W)
+        self.assertAlmostEqual(r['contact']['t'], tc, delta=0.035)
+
+
 class PathBuilding(unittest.TestCase):
     def test_pieces_join_and_noise_is_left_out(self):
         pts, _, tc = flight((-14, 3, 4))
@@ -139,6 +179,47 @@ class PathBuilding(unittest.TestCase):
         self.assertGreaterEqual(len(got), 23)
         self.assertLess(np.median([np.hypot(b['u'] - u, b['v'] - v) for b, u, v in got]), 0.7)
         self.assertAlmostEqual(float(np.median([b['d'] for b, _, _ in got])), 8.0, delta=0.9)
+
+
+class RedBall(unittest.TestCase):
+    def blobs(self, bgr, colour):
+        seeker = ColourSeeker(1.0, colour)
+        for k in range(20):
+            f = np.full((400, 600, 3), (90, 70, 60), np.uint8)
+            cv2.circle(f, (60 + 20 * k, 200), 6, bgr, -1)
+            seeker.add(f)
+        return sum(1 for b in seeker.finish() if b)
+
+    def test_red_and_pink_are_seen_skin_is_not(self):
+        self.assertGreaterEqual(self.blobs((30, 25, 170), 'red'), 18)      # new leather ball
+        self.assertGreaterEqual(self.blobs((25, 20, 95), 'red'), 18)       # in shade
+        self.assertGreaterEqual(self.blobs((150, 70, 240), 'red'), 18)     # pink ball
+        self.assertEqual(self.blobs((130, 165, 215), 'red'), 0)            # skin
+        self.assertEqual(self.blobs((90, 120, 165), 'red'), 0)             # darker skin
+        self.assertEqual(self.blobs((30, 25, 170), 'yellow'), 0)
+
+    def test_red_is_only_tried_when_there_is_no_yellow_ball(self):
+        asked = []
+
+        class Frames:
+            def seek_colour(self, colour='yellow'):
+                asked.append(colour)
+                return pick[colour]
+        pts, tb, tc = flight((-14, 3, 4))
+        times = [i / 60 for i in range(len(pts))]
+        ball = [[] for _ in pts]
+        for p in pts:
+            ball[p['i']].append({k: p[k] for k in ('u', 'v', 'd')})
+        none = [[] for _ in pts]
+        pick = {'yellow': ball, 'red': none}
+        self.assertIsNotNone(clip._colour_delivery(Frames(), times, W)[0])
+        self.assertEqual(asked, ['yellow'])
+        pick = {'yellow': none, 'red': ball}
+        read, _ = clip._colour_delivery(Frames(), times, W)
+        self.assertAlmostEqual(read['contact']['t'], tc, delta=0.035)
+        # Something red that comes nearer (a hand, a throw back) is not a delivery.
+        pick = {'yellow': none, 'red': [[{**b, 'd': 40 - b['d']} for b in f] for f in ball]}
+        self.assertIsNone(clip._colour_delivery(Frames(), times, W)[0])
 
 
 class BatterNotKeeper(unittest.TestCase):
@@ -222,6 +303,56 @@ class FindDeliveriesTest(unittest.TestCase):
             self.assertAlmostEqual(d['contactT'], t0 + 0.85, delta=0.06)
             self.assertLess(d['start'], t0 + 0.1)
             self.assertLessEqual(d['end'] - d['start'], 4)
+
+
+class LostAtTheBounce(unittest.TestCase):
+    """Real path from a live recording: the ball is lost as it pitches."""
+
+    PATH = [(0.00, 216, 600, 12.8), (0.05, 240, 592, 10.7), (0.10, 258, 592, 10.4), (0.15, 271, 593, 8.4), (0.20, 281, 598, 8.7),
+            (0.25, 290, 605, 7.5), (0.30, 297, 613, 6.6), (0.35, 303, 623, 7.2), (0.40, 308, 633, 7.0), (0.45, 312, 644, 5.9),
+            (0.50, 316, 656, 5.5), (0.55, 320, 668, 4.7), (0.60, 323, 681, 4.4), (0.65, 324, 694, 4.3), (0.70, 327, 707, 4.1), (0.75, 330, 719, 3.4)]
+
+    def path(self, size=lambda d: d, v=lambda v: v):
+        t0 = np.array([p[0] for p in self.PATH])
+        ts = np.arange(0, 0.751, 1 / 60)
+        u, y, d = (np.interp(ts, t0, [p[i] for p in self.PATH]) for i in (1, 2, 3))
+        return [{'t': float(a), 'u': float(b), 'v': float(v(c)), 'd': float(size(e))} for a, b, c, e in zip(ts, u, y, d)]
+
+    def test_it_still_counts_as_a_ball(self):
+        self.assertAlmostEqual(ball_colour.bowled_until(self.path(), W), 0.75, delta=0.02)
+
+    def test_other_movements_do_not(self):
+        self.assertIsNone(ball_colour.bowled_until(self.path(size=lambda d: 7.0), W), 'same size: carried across')
+        self.assertIsNone(ball_colour.bowled_until(self.path(size=lambda d: 17 - d), W), 'growing: thrown back')
+        self.assertIsNone(ball_colour.bowled_until(self.path(v=lambda v: 1300 - v), W), 'rising: thrown up')
+        self.assertIsNone(ball_colour.bowled_until(self.path()[:22], W), 'too short to tell')
+
+
+class GreenGround(unittest.TestCase):
+    def test_grass_of_the_balls_colour_gives_the_same_blobs_quickly(self):
+        import time
+        rng = np.random.default_rng(5)
+        ground = np.full((1920, 1080, 3), (60, 150, 130), np.uint8) + rng.integers(0, 9, (1920, 1080, 1), np.uint8)
+        frames = []
+        for i in range(14):
+            f = ground.copy()
+            cv2.circle(f, (200 + 30 * i, 700 + 12 * i), 9, (60, 255, 220), -1)
+            frames.append(f)
+
+        def run(dense):
+            old, ball_colour.DENSE = ball_colour.DENSE, dense
+            try:
+                s, t = ball_colour.ColourSeeker(640 / 1080), time.perf_counter()
+                for f in frames:
+                    s.add(f)
+                return s.finish(), time.perf_counter() - t
+            finally:
+                ball_colour.DENSE = old
+        quick, a = run(0.03)
+        slow, b = run(2)
+        self.assertEqual(quick, slow)
+        self.assertTrue(all(quick))
+        self.assertLess(a, b)
 
 
 if __name__ == '__main__':

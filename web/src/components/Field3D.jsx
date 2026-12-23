@@ -244,8 +244,8 @@ export default function Field3D({ mode, report, points = [], ropeM = 65, hand = 
     const pathX = (x) => -x;
 
     const scene = new THREE.Scene();
-    scene.background = new THREE.Color("#8db7d8");
-    scene.fog = new THREE.Fog("#8db7d8", ropeM * 1.2, ropeM * 3.4);
+    scene.background = new THREE.Color("#080a08");
+    scene.fog = new THREE.Fog("#080a08", ropeM * 1.2, ropeM * 3.4);
     const camera = new THREE.PerspectiveCamera(45, 1, .1, 700);
     const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: false });
     renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
@@ -289,7 +289,7 @@ export default function Field3D({ mode, report, points = [], ropeM = 65, hand = 
     // Soft horizon/sky dome for depth.
     const sky = new THREE.Mesh(
       new THREE.SphereGeometry(ropeM * 2.6, 32, 16),
-      new THREE.MeshBasicMaterial({ color: "#b9d8ef", side: THREE.BackSide, fog: false })
+      new THREE.MeshBasicMaterial({ color: "#0a0d0a", side: THREE.BackSide, fog: false })
     );
     sky.position.set(0, -8, PITCH_M / 2);
     scene.add(sky);

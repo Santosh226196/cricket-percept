@@ -4,7 +4,75 @@
 // Each preset has exactly 11 players: keeper, bowler + 9 fielders.
 // Use fielderMetres() to convert to physical metres for the 3D ground.
 
+// The three difficulty levels come first. A level sets where the fielders stand
+// and how good they are (`skill`: share of the normal running speed, seconds
+// added before they move, share of the normal catches held). The named fields
+// below them use normal fielders.
+
 export const FIELD_PRESETS = {
+  low: {
+    key: "low",
+    label: "Low",
+    short: "Low",
+    level: true,
+    help: "Easy to score: five catchers close to the bat, wide gaps behind them, slower fielders.",
+    skill: { run: 0.85, react: 0.2, hands: 0.8 },
+    fielders: [
+      { name: "Keeper", angle: 180, distance: 3.5, role: "keeper" },
+      { name: "Bowler", angle: 0, distance: 20.12, role: "bowler" },
+      { name: "1st slip", angle: 152, distance: 9, role: "close" },
+      { name: "2nd slip", angle: 146, distance: 10, role: "close" },
+      { name: "Gully", angle: 122, distance: 14, role: "close" },
+      { name: "Silly point", angle: 80, distance: 6, role: "close" },
+      { name: "Short leg", angle: -70, distance: 6, role: "close" },
+      { name: "Cover", angle: 50, distance: 38, role: "ring" },
+      { name: "Mid-off", angle: 14, distance: 38, role: "ring" },
+      { name: "Mid-on", angle: -18, distance: 38, role: "ring" },
+      { name: "Square leg", angle: -85, distance: 34, role: "ring" },
+    ],
+  },
+  medium: {
+    key: "medium",
+    label: "Medium",
+    short: "Medium",
+    level: true,
+    help: "A normal field: one slip, a ring that saves the single, two on the boundary, club-speed fielders.",
+    skill: { run: 1, react: 0, hands: 1 },
+    fielders: [
+      { name: "Keeper", angle: 180, distance: 3.5, role: "keeper" },
+      { name: "Bowler", angle: 0, distance: 20.12, role: "bowler" },
+      { name: "1st slip", angle: 152, distance: 9, role: "close" },
+      { name: "Third man", angle: 135, distance: 50, role: "outfield" },
+      { name: "Point", angle: 88, distance: 28, role: "ring" },
+      { name: "Cover", angle: 50, distance: 34, role: "ring" },
+      { name: "Mid-off", angle: 16, distance: 36, role: "ring" },
+      { name: "Mid-on", angle: -16, distance: 36, role: "ring" },
+      { name: "Mid-wicket", angle: -46, distance: 36, role: "ring" },
+      { name: "Square leg", angle: -88, distance: 28, role: "ring" },
+      { name: "Fine leg", angle: -140, distance: 48, role: "outfield" },
+    ],
+  },
+  high: {
+    key: "high",
+    label: "High",
+    short: "High",
+    level: true,
+    help: "Hard to score: five on the boundary, four saving the single, quick fielders with safe hands.",
+    skill: { run: 1.15, react: -0.15, hands: 1.05 },
+    fielders: [
+      { name: "Keeper", angle: 180, distance: 3.5, role: "keeper" },
+      { name: "Bowler", angle: 0, distance: 20.12, role: "bowler" },
+      { name: "Third man", angle: 138, distance: 50, role: "outfield" },
+      { name: "Deep point", angle: 88, distance: 56, role: "outfield" },
+      { name: "Point", angle: 88, distance: 24, role: "ring" },
+      { name: "Extra cover", angle: 34, distance: 30, role: "ring" },
+      { name: "Deep extra cover", angle: 38, distance: 57, role: "outfield" },
+      { name: "Long on", angle: -12, distance: 58, role: "outfield" },
+      { name: "Mid-wicket", angle: -42, distance: 28, role: "ring" },
+      { name: "Deep square leg", angle: -85, distance: 56, role: "outfield" },
+      { name: "Backward square leg", angle: -108, distance: 30, role: "ring" },
+    ],
+  },
   attacking: {
     key: "attacking",
     label: "Seam · attacking",
@@ -80,6 +148,8 @@ export const FIELD_PRESETS = {
 };
 
 export const DEFAULT_FIELD = "attacking";
+export const FIELD_LEVELS = Object.values(FIELD_PRESETS).filter((f) => f.level);
+export const NAMED_FIELDS = Object.values(FIELD_PRESETS).filter((f) => !f.level);
 
 export function getField(key) {
   return FIELD_PRESETS[key] || FIELD_PRESETS[DEFAULT_FIELD];

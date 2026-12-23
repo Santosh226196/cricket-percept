@@ -118,12 +118,12 @@ export function contactPoints(deliveries = []) {
 
 /** Colour key shared by the beehive, contact map and run chips. */
 export function runColor(d = {}) {
-  if (d.runs === -1) return "#d63b3b";
-  if (d.extraType) return "#8a9099";
-  if (d.runs >= 6) return "#f2a600";
-  if (d.runs >= 4) return "#4d8b2a";
-  if (d.runs > 0) return "#257de0";
-  return "#9aa198";
+  if (d.runs === -1) return "#f0503f";
+  if (d.extraType) return "#6b6b67";
+  if (d.runs >= 6) return "#ffb020";
+  if (d.runs >= 4) return "#d0fd20";
+  if (d.runs > 0) return "#4c9bff";
+  return "#a6a6a0";
 }
 
 export { STUMP_H };

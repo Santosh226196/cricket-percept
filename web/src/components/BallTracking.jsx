@@ -53,7 +53,7 @@ function HawkEyeView({ path, hand }) {
     <svg className="bt-svg he" viewBox={`0 0 ${W} ${H}`} role="img" aria-label="Ball tracking from behind the bowler">
       <defs>
         <linearGradient id="he-sky" x1="0" y1="0" x2="0" y2="1">
-          <stop offset="0" stopColor="#0c2a45" /><stop offset=".33" stopColor="#123a2a" /><stop offset="1" stopColor="#1b5a35" />
+          <stop offset="0" stopColor="#050505" /><stop offset=".33" stopColor="#10150a" /><stop offset="1" stopColor="#1f2b12" />
         </linearGradient>
       </defs>
       <rect width={W} height={H} fill="url(#he-sky)" />
@@ -236,14 +236,19 @@ function ShotTracker({ ball, hand, ropeM }) {
  * and a beehive of every delivery. Batting: shot tracker for the selected ball,
  * and a contact map of every shot.
  */
-export default function BallTracking({ deliveries = [], selected, hand = "right", ropeM = 65, labelOf, onSelect }) {
+export default function BallTracking({ deliveries = [], selected: chosen, hand = "right", ropeM = 65, labelOf, onSelect }) {
+  // Opened on a ball without a tracked delivery: start with the last one that has it.
+  const [picked, setPicked] = useState(false);
+  const selected = useMemo(() => (picked || !chosen || hawkPath(chosen, { hand }) ? chosen
+    : [...deliveries].reverse().find((d) => hawkPath(d, { hand })) || chosen), [picked, chosen, deliveries, hand]);
+  const choose = (id) => { setPicked(true); onSelect?.(id); };
   const hasShot = Boolean(selected?.angles?.bat || (selected?.contact && Number.isFinite(selected?.angleDeg)));
   const [side, setSide] = useState(selected?.side === "batting" && hasShot ? "bat" : "bowl");
   const [filter, setFilter] = useState("all");
   const idx = deliveries.findIndex((d) => d.id === selected?.id);
   const step = (dir) => {
     const next = deliveries[Math.max(0, Math.min(deliveries.length - 1, (idx < 0 ? deliveries.length - 1 : idx) + dir))];
-    if (next) onSelect?.(next.id);
+    if (next) choose(next.id);
   };
   const path = useMemo(() => {
     const p = hawkPath(selected, { hand });
@@ -271,19 +276,19 @@ export default function BallTracking({ deliveries = [], selected, hand = "right"
       {side === "bowl" ? (
         <>
           <section className="bt-block">
-            <h3>Hawk-Eye · ball tracking</h3>
+            <h3>Ball path</h3>
             {path ? (
               <>
                 <HawkEyeView path={path} hand={hand} />
                 <DecisionPanel decision={decision} />
                 <p className="bt-note">Solid: tracked flight · orange: projected path to the stumps. Ball drawn larger than life, as on TV.</p>
               </>
-            ) : <p className="mc-note">This ball has no tracked delivery (entered by hand or no bounce found). Pick another ball with ‹ ›.</p>}
+            ) : <p className="mc-note">This ball’s path was not measured: it was entered by hand, or its bounce was not seen. Use the arrows to choose another ball.</p>}
           </section>
           <section className="bt-block">
-            <h3>Beehive · where each ball passed the batter</h3>
+            <h3>Beehive: where each ball passed the batter</h3>
             <div className="bt-filters">{FILTERS.map(([k, t]) => <button key={k} className={filter === k ? "on" : ""} onClick={() => setFilter(k)}>{t}</button>)}</div>
-            <FrontOn points={hive} hand={hand} selectedId={selected?.id} onSelect={onSelect} label="Beehive of deliveries at the batting crease"
+            <FrontOn points={hive} hand={hand} selectedId={selected?.id} onSelect={choose} label="Beehive of deliveries at the batting crease"
               empty="No tracked deliveries for this filter" />
             <Legend />
           </section>
@@ -295,9 +300,9 @@ export default function BallTracking({ deliveries = [], selected, hand = "right"
             <ShotTracker ball={selected} hand={hand} ropeM={ropeM} />
           </section>
           <section className="bt-block">
-            <h3>Contact map · where the bat met the ball</h3>
+            <h3>Contact map: where the bat met the ball</h3>
             <div className="bt-filters">{FILTERS.map(([k, t]) => <button key={k} className={filter === k ? "on" : ""} onClick={() => setFilter(k)}>{t}</button>)}</div>
-            <FrontOn points={contacts} hand={hand} selectedId={selected?.id} onSelect={onSelect} maxY={1.6}
+            <FrontOn points={contacts} hand={hand} selectedId={selected?.id} onSelect={choose} maxY={1.6}
               label="Contact points of every shot" empty="No bat contact recorded yet" />
             <Legend />
           </section>

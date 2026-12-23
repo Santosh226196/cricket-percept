@@ -9,7 +9,7 @@ const MobileRemote = lazy(() => import("./components/MobileRemote"));
 export default function App() {
   const remote = /^\/remote\/?$/i.test(window.location.pathname);
 
-  const fallback = <div className="vd-canvas" aria-live="polite"><p className="mc-note">Loading…</p></div>;
+  const fallback = <div className="pl" role="status" aria-label="Loading"><i /><i /><i /><i /></div>;
 
   if (remote) {
     return (

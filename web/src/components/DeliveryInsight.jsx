@@ -1,3 +1,4 @@
+import { tabKeys } from "../lib/tabKeys";
 import { useState } from "react";
 
 const deg = (n) => (Number.isFinite(n) ? `${n.toFixed(1)}°` : "–");
@@ -127,7 +128,7 @@ export default function DeliveryInsight({ ball, hand = "right" }) {
           <b>{ball?.players?.pose ? "Pose-derived bat path" : "Possible batter movement"}{Number.isFinite(ball?.players?.swingT) ? ` near ${Number(ball.players.swingT).toFixed(2)}s` : ''}.</b> Ball flight not tracked — speed, direction and carry are unavailable. Delivery not logged.
         </div>
       )}
-      <div className="di-tabs" role="tablist" aria-label="Analysis">
+      <div className="di-tabs" role="tablist" aria-label="Analysis" onKeyDown={tabKeys}>
         <button role="tab" aria-selected={pane === "bowl"} className={pane === "bowl" ? "on" : ""} onClick={() => setOpen("bowl")}>
           {partialSwingOnly ? 'Ball (held)' : 'Bowling analysis'}
         </button>

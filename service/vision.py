@@ -22,6 +22,7 @@ import cv2
 import numpy as np
 
 from config import role_config
+from turbo import give_way, open_video, use_cores
 from features.pose_detection.refinement import (
     MAX_POSE_REFINEMENTS_PER_FRAME,
     POSE_CROP_MAX_H,
@@ -1745,7 +1746,14 @@ WICKET_LONG_SIDE = 1280
 WICKET_FRAMES = 10
 
 
-def _wicket_evidence(colors, times):
+def _wicket_small(frame):
+    """(small copy, its scale): 120 whole 4K frames took 3 GB of memory."""
+    h, w = frame.shape[:2]
+    k = min(1.0, WICKET_LONG_SIDE / max(h, w))
+    return (cv2.resize(frame, (int(round(w * k)), int(round(h * k))), interpolation=cv2.INTER_AREA) if k < 1 else frame), k
+
+
+def _wicket_evidence(colors, times, k=None):
     """Stumps and pitch line from a few small frames, in full-frame pixels.
 
     The stump tests are tuned for ~720p pixels (bars 2+ px wide, 12+ rows) and
@@ -1755,12 +1763,12 @@ def _wicket_evidence(colors, times):
     """
     if not colors:
         return None, [], None
-    h, w = colors[0].shape[:2]
-    k = min(1.0, WICKET_LONG_SIDE / max(h, w))
     # Every frame (small) for the lit-bails detector, which looks for change
     # over consecutive frames; the painted-stump scan strides inside.
-    small = [cv2.resize(c, (int(round(w * k)), int(round(h * k))), interpolation=cv2.INTER_AREA) if k < 1 else c
-             for c in colors]
+    # k given: the pictures were made small while the clip was read.
+    small = colors
+    if k is None:
+        small, k = [_wicket_small(c)[0] for c in colors], _wicket_small(colors[0])[1]
     zone, wickets, line = _wicket_evidence_raw(small, list(times))
     if k >= 1:
         return zone, wickets, line
@@ -1905,12 +1913,16 @@ def frame_h_guess(colors):
 
 
 def analyze_video(video_path, start_seconds=0.0, end_seconds=None, max_frames=120, ball_detector=None,
-                  striker_end=None, debug=False):
-    """Sample the selected window and return per-frame detections/bones."""
+                  striker_end=None, debug=False, stop=None):
+    """Sample the selected window and return per-frame detections/bones.
+
+    stop: an Event set when nobody waits for the answer any more. While a clip
+    analysis runs, this one pauses: the marks may come later, the result may not."""
+    use_cores()
     cfg = role_config()
     striker_end = striker_end if striker_end in ("far", "near") else cfg.striker_end
     debug = bool(debug or cfg.debug)
-    cap = cv2.VideoCapture(str(video_path))
+    cap = open_video(str(video_path))
     if not cap.isOpened():
         raise ValueError(f"Cannot open video: {video_path}")
     try:
@@ -1947,6 +1959,9 @@ def analyze_video(video_path, start_seconds=0.0, end_seconds=None, max_frames=12
         cap.set(cv2.CAP_PROP_POS_FRAMES, frame_idxs[0])
         idx = frame_idxs[0]
         while idx <= frame_idxs[-1]:
+            give_way()
+            if stop is not None and stop.is_set():
+                raise ValueError("Stopped: the page no longer needs this.")
             if idx not in wanted:
                 if not cap.grab():
                     break
@@ -1962,7 +1977,8 @@ def analyze_video(video_path, start_seconds=0.0, end_seconds=None, max_frames=12
             seen = detect_frame(frame, ball_detector=ball_detector, striker_end=striker_end)
             people_seen = max(people_seen, len(seen["people"]))
             frames.append({"t": round(float(t), 3), **seen})
-            colors.append(frame)
+            small, small_k = _wicket_small(frame)
+            colors.append(small)
             times.append(float(t))
     finally:
         cap.release()
@@ -1971,7 +1987,7 @@ def analyze_video(video_path, start_seconds=0.0, end_seconds=None, max_frames=12
         raise ValueError("No frames decoded from selected video window.")
 
     tracks = _track_people(frames, max(1, width), max(1, height))
-    wicket_zone, wickets, pitch_line = _wicket_evidence(colors, times)
+    wicket_zone, wickets, pitch_line = _wicket_evidence(colors, times, small_k)
     # keep old single-wicket field for compatibility
     wicket = wickets[0] if len(wickets) == 1 else (wickets[-1] if wickets else None)
     # One clean ball track first: roles are read from where the ball starts

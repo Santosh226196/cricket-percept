@@ -31,6 +31,7 @@ export const RUN_ASSUMPTIONS = {
   cleanMs: 22,          // ball speed a set fielder still stops cleanly half the time at full stretch
   catchReactS: 0.35,    // a catch seen for less than this is a reflex chance
   deadM: 12,            // a ball that stops this close is not run on
+  keeperM: 12,          // in front of the wicket the keeper only leaves the stumps this far
 };
 const A = RUN_ASSUMPTIONS;
 const DT = 0.05;
@@ -103,6 +104,8 @@ function play(flight, angleDeg, men, ropeM) {
     let who = null, best = Infinity;
     for (const m of men) {
       if (beaten.has(m)) continue;
+      // Somebody has to take the throw: a drive into the covers is not the keeper's ball.
+      if (m.role === "keeper" && cos > 0 && now.s > A.keeperM) continue;
       const d = spare(m, i);
       if (d <= A.reachM && d < best) { best = d; who = m; }
     }
@@ -112,6 +115,7 @@ function play(flight, angleDeg, men, ropeM) {
     const air = i * DT < flight.air && flight.launch >= 10;
     let at = i;
     for (let j = i + 1; j <= i + 12 && j < track.length && best > 0; j++) {
+      if (who.role === "keeper" && cos > 0 && track[j].s > A.keeperM) break;
       if (track[j].s >= ropeM || track[j].y > A.overheadM || (air && j * DT >= flight.air)) break;
       const d = spare(who, j);
       if (d < best) { best = d; at = j; }
@@ -121,7 +125,7 @@ function play(flight, angleDeg, men, ropeM) {
     const stretch = Math.max(0, Math.min(1, best / A.reachM));
     beaten.add(who);
     if (air) {
-      const held = left * catchChance(stretch, t, speed, who.role);
+      const held = left * Math.min(0.97, catchChance(stretch, t, speed, who.role) * who.hands);
       out.push({ runs: 0, who, caught: true, s, t, p: held });
       left -= held;
       // A dropped catch usually stays near the fielder: they gather and throw.
@@ -163,11 +167,14 @@ const weight = (z) => Math.exp(-0.5 * z * z);
  */
 export function simulateRuns(shot, { ropeM = 65, fieldKey } = {}) {
   const field = placedField(fieldKey, ropeM);
+  // Low, medium and high difficulty also say how good the fielders are.
+  const skill = field.skill || { run: 1, react: 0, hands: 1 };
   // Angles are already relative to the batter's hand, and so is the field.
   const men = field.fielders.map((f) => ({
     name: f.name, role: f.role, ...fielderMetres(f, "right"),
-    react: f.role === "bowler" ? A.bowlerReactS : A.reactS,
-    run: f.role === "bowler" ? A.bowlerRunMs : A.runMs,
+    react: (f.role === "bowler" ? A.bowlerReactS : A.reactS) + skill.react,
+    run: (f.role === "bowler" ? A.bowlerRunMs : A.runMs) * skill.run,
+    hands: skill.hands,
   }));
   const flight = flightOf(shot);
   const angle = fin(shot.direction?.angleDeg) ?? 0;

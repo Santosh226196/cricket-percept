@@ -2,9 +2,10 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { predictRuns, rescore, runInput } from "../src/lib/match.js";
 import { ballFlight, fieldersOnGround } from "../src/lib/flight3d.js";
-import { placedField, FIELD_PRESETS } from "../src/lib/field.js";
+import { placedField, FIELD_LEVELS, FIELD_PRESETS } from "../src/lib/field.js";
 import { boundaryRadius } from "../src/lib/wagon3d.js";
 import { shotHeight } from "../src/lib/shotHeight.js";
+import { simulateRuns } from "../src/lib/runModel.js";
 
 const ball = ({ angle = 25, carry = 20, exit = 80, launch = 12, ...more } = {}) => ({ id: 1, side: "both", contact: true, contactT: 1, angleDeg: angle, carry, runs: 1,
   directionQuality: { ok: true }, angles: { bat: { launchDeg: launch } },
@@ -18,6 +19,30 @@ test("the same shot is worth different runs against different fields", () => {
     got.add(Object.keys(FIELD_PRESETS).map((k) => predictRuns(b, { fieldKey: k }).runs).join());
   }
   assert.ok([...got].some((s) => new Set(s.split(",")).size > 1));
+});
+
+test("low, medium and high get harder to score against, on every ground", () => {
+  const mean = (fieldKey, ropeM) => {
+    let sum = 0, n = 0;
+    for (let a = -165; a <= 180; a += 15) for (const [exit, launch, carry] of [[50, 4, 7], [70, 6, 14], [90, 8, 23], [60, 20, 19], [80, 25, 38], [95, 30, 57]]) {
+      const w = Math.abs(a) > 120 ? 0.35 : 1;
+      sum += w * predictRuns(ball({ angle: a, carry, exit, launch }), { fieldKey, ropeM }).expected; n += w;
+    }
+    return sum / n;
+  };
+  for (const ropeM of [55, 65, 75]) {
+    const [low, medium, high] = FIELD_LEVELS.map((f) => mean(f.key, ropeM));
+    assert.deepEqual(FIELD_LEVELS.map((f) => f.key), ["low", "medium", "high"]);
+    assert.ok(low > medium * 1.08 && medium > high * 1.08, `${ropeM} m: ${[low, medium, high].map((v) => v.toFixed(2))}`);
+  }
+});
+
+test("every level is a legal field: at most five on the leg side, two behind square", () => {
+  for (const { key, fielders } of FIELD_LEVELS) {
+    const leg = fielders.filter((f) => f.angle < 0);
+    assert.ok(leg.length <= 5 && leg.filter((f) => f.angle < -90).length <= 2, key);
+    assert.ok(fielders.filter((f) => f.role === "outfield").length <= 5, key);
+  }
 });
 
 test("the replay ends where the named fielder stops the ball", () => {
@@ -91,4 +116,13 @@ test("run chances cover every ending: expected runs, boundary and catch agree wi
 test("a harder hit through the same gap is worth more on average", () => {
   const xr = (exit) => predictRuns(ball({ angle: 30, exit, launch: 2, carry: 3 }), { fieldKey: "attacking" }).expected;
   assert.ok(xr(125) > xr(95));
+});
+
+test("the keeper stays at the stumps for a shot rolling through the covers", () => {
+  const shot = { distance: 13, exitKmh: 45, launchAngle: 12, direction: { angleDeg: 42 } };
+  for (const angleDeg of [42, -42, 10]) {
+    assert.doesNotMatch(simulateRuns({ ...shot, direction: { angleDeg } }).fielder || "", /keeper/i);
+  }
+  const edge = simulateRuns({ distance: 14, exitKmh: 70, launchAngle: 12, direction: { angleDeg: 172 } });
+  assert.match(edge.fielder || "", /keeper|slip/i);
 });

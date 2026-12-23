@@ -6,13 +6,13 @@ import {
 
 /* Outcome colours: the same key on the pitch map, wagon wheel and shot distance. */
 const KIND = {
-  dot: { label: "Dot ball", color: "#9aa198" },
-  runs: { label: "1–3 runs", color: "#257de0" },
-  four: { label: "4 runs", color: "#4d8b2a" },
-  six: { label: "6 runs", color: "#f2a600" },
-  wicket: { label: "Wicket", color: "#d63b3b" },
+  dot: { label: "Dot ball", color: "#8f8f8a" },
+  runs: { label: "1–3 runs", color: "#4c9bff" },
+  four: { label: "4 runs", color: "#d0fd20" },
+  six: { label: "6 runs", color: "#ffb020" },
+  wicket: { label: "Wicket", color: "#f0503f" },
 };
-const RUN_COLOR = { 1: "#ffffff", 2: "#8fc4ff", 3: "#8fc4ff", 4: "#d4f24a", 6: "#ffb020" }   /* on grass, as in WagonField */;
+const RUN_COLOR = { 0: "#9fb3a4", [-1]: "#ff8a7a", 1: "#ffffff", 2: "#8fc4ff", 3: "#8fc4ff", 4: "#d4f24a", 6: "#ffb020" }   /* on grass, as in WagonField */;
 
 function Card({ title, note, children, stats }) {
   return (
@@ -38,18 +38,18 @@ const ballName = (labelOf, d, i) => `Ball ${labelOf?.get?.(d?.id) || i + 1}`;
 
 /* ───────── Wagon wheel ───────── */
 function WagonWheel({ deliveries, hand, ropeM, labelOf }) {
-  const spokes = useMemo(() => wagonSpokes(deliveries, ropeM), [deliveries, ropeM]);
+  const spokes = useMemo(() => wagonSpokes(deliveries, ropeM, { scoringOnly: false }), [deliveries, ropeM]);
   const C = 190, R = 134;
   const s = hand === "left" ? 1 : -1;   // off side on the left for a right-hander
   const at = (deg, r) => { const a = (deg * Math.PI) / 180; return [C + s * Math.sin(a) * r, C + Math.cos(a) * r]; };
   const labels = [[180, "Behind wicket"], [140, "Third man"], [-140, "Fine leg"], [90, "Point"], [-90, "Square leg"],
     [52, "Cover"], [-52, "Midwicket"], [20, "Long off"], [-20, "Long on"], [0, "Straight"]];
-  const runs = spokes.reduce((t, p) => t + p.runs, 0);
+  const runs = spokes.reduce((t, p) => t + Math.max(0, p.runs), 0);
   return (
     <Card title="Batting wagon wheel"
-      stats={[["Scoring shots", spokes.length], ["Runs", runs], ["Boundaries", spokes.filter((p) => p.runs >= 4).length]]}>
+      stats={[["Shots", spokes.length], ["Runs", runs], ["Boundaries", spokes.filter((p) => p.runs >= 4).length]]}>
       {spokes.length ? (
-        <svg viewBox="0 6 380 372" className="bc-svg" role="img" aria-label={`Wagon wheel of ${spokes.length} scoring shots`}>
+        <svg viewBox="0 6 380 372" className="bc-svg" role="img" aria-label={`Wagon wheel of ${spokes.length} shots`}>
           <circle cx={C} cy={C} r={R + 8} className="bc-ground-edge" />
           <circle cx={C} cy={C} r={R} className="bc-ground" />
           <circle cx={C} cy={C} r={R * 0.46} className="bc-ring" />
@@ -62,7 +62,7 @@ function WagonWheel({ deliveries, hand, ropeM, labelOf }) {
                 <line x1={C} y1={C} x2={e[0]} y2={e[1]} stroke={RUN_COLOR[p.runs] || RUN_COLOR[1]} strokeWidth="2" strokeLinecap="round" />
                 <circle cx={e[0]} cy={e[1]} r="4.5" fill={RUN_COLOR[p.runs] || RUN_COLOR[1]} stroke="#fff" strokeWidth="1.5" />
                 <line x1={C} y1={C} x2={e[0]} y2={e[1]} stroke="transparent" strokeWidth="12">
-                  <title>{`${ballName(labelOf, p.d, i)} · ${p.runs} run${p.runs === 1 ? "" : "s"} · ${p.region} · ${p.carry} m`}</title>
+                  <title>{`${ballName(labelOf, p.d, i)} · ${p.runs === -1 ? "out" : `${p.runs} run${p.runs === 1 ? "" : "s"}`} · ${p.region} · ${p.carry} m`}</title>
                 </line>
               </g>
             );
@@ -70,8 +70,8 @@ function WagonWheel({ deliveries, hand, ropeM, labelOf }) {
           <circle cx={C} cy={C} r="4" fill="#fff" />
           {labels.map(([a, t]) => { const p = at(a, R + 24); return <text key={t} x={p[0]} y={p[1] + 4} className="bc-region" textAnchor="middle">{t}</text>; })}
         </svg>
-      ) : <Empty>No scoring shots yet.</Empty>}
-      <Legend items={[["1 run", RUN_COLOR[1]], ["2–3 runs", RUN_COLOR[2]], ["4 runs", RUN_COLOR[4]], ["6 runs", RUN_COLOR[6]]]} />
+      ) : <Empty>No shot with a measured direction yet.</Empty>}
+      <Legend items={[["No run", RUN_COLOR[0]], ["1 run", RUN_COLOR[1]], ["2–3 runs", RUN_COLOR[2]], ["4 runs", RUN_COLOR[4]], ["6 runs", RUN_COLOR[6]], ...(spokes.some((p) => p.runs === -1) ? [["Out", RUN_COLOR[-1]]] : [])]} />
     </Card>
   );
 }
@@ -112,7 +112,7 @@ function ShotDistance({ deliveries, hand, ropeM, labelOf }) {
             const color = KIND[f.kind]?.color || KIND.runs.color;
             return (
               <g key={f.id ?? i} className="bc-hover">
-                <polyline points={pts} fill="none" stroke={longest ? "#f2a600" : color} strokeWidth={longest ? 2.6 : 2}
+                <polyline points={pts} fill="none" stroke={longest ? "#ffb020" : color} strokeWidth={longest ? 2.6 : 2}
                   strokeDasharray={longest ? "6 4" : undefined} strokeLinecap="round" />
                 <line x1={top[0]} y1={top[1]} x2={P(f.x / 2, f.z / 2)[0]} y2={P(f.x / 2, f.z / 2)[1]} className="bc-drop" />
                 <circle cx={end[0]} cy={end[1]} r="4.5" fill={color} stroke="#fff" strokeWidth="1.5" />
@@ -126,7 +126,7 @@ function ShotDistance({ deliveries, hand, ropeM, labelOf }) {
           <circle cx={P(0, 0)[0]} cy={P(0, 0)[1]} r="3.5" fill="#fff" />
         </svg>
       ) : <Empty>No hit with a measured carry yet.</Empty>}
-      <Legend items={[["Longest (dashed)", "#f2a600"], ...["dot", "runs", "four", "six"].map((k2) => [KIND[k2].label, KIND[k2].color])]} />
+      <Legend items={[["Longest (dashed)", "#ffb020"], ...["dot", "runs", "four", "six"].map((k2) => [KIND[k2].label, KIND[k2].color])]} />
     </Card>
   );
 }
@@ -188,7 +188,7 @@ function Beehive({ deliveries, labelOf }) {
           {[-0.114, 0, 0.114].map((x) => <rect key={x} x={px(x) - 3} y={py(0.711)} width="6" height={py(0) - py(0.711)} className="bc-stump" />)}
           <rect x={px(-0.114) - 3} y={py(0.711) - 3} width={px(0.114) - px(-0.114) + 6} height="4" className="bc-stump" />
           {pts.map((p, i) => (
-            <circle key={p.id ?? i} cx={px(p.xr)} cy={py(p.y)} r="7" fill={p.connected ? "#4d8b2a" : "#d63b3b"} stroke="#fff" strokeWidth="1.5" className="bc-hover">
+            <circle key={p.id ?? i} cx={px(p.xr)} cy={py(p.y)} r="7" fill={p.connected ? "#d0fd20" : "#f0503f"} stroke="#fff" strokeWidth="1.5" className="bc-hover">
               <title>{`${ballName(labelOf, p.d, p.index)} · ${p.connected ? "connected" : "missed"} · ${p.y.toFixed(2)} m high · ${Math.round(Math.abs(p.xr) * 100)} cm ${p.xr >= 0 ? "off" : "leg"} side`}</title>
             </circle>
           ))}
@@ -197,7 +197,7 @@ function Beehive({ deliveries, labelOf }) {
           <text x={X0 + W / 2} y={Y0 + H + 34} className="bc-axis" textAnchor="middle">Lateral position at the batting crease</text>
         </svg>
       ) : <Empty>No ball reached the batter in a tracked clip yet.</Empty>}
-      <Legend items={[["Connected", "#4d8b2a"], ["Missed", "#d63b3b"]]} />
+      <Legend items={[["Connected", "#d0fd20"], ["Missed", "#f0503f"]]} />
     </Card>
   );
 }
@@ -233,11 +233,11 @@ function BatSpeed({ deliveries, labelOf }) {
             ))}
             <line x1={X0} x2={X0 + W} y1={py(PRO_REF)} y2={py(PRO_REF)} className="bc-ref" />
             <text x={X0 + W} y={py(PRO_REF) - 5} className="bc-axis" textAnchor="end">Pro reference {PRO_REF}</text>
-            {pts.length > 1 && <polyline points={pts.map((p, i) => `${px(i)},${py(p.kmh)}`).join(" ")} fill="none" stroke="#257de0" strokeWidth="2" strokeLinejoin="round" />}
+            {pts.length > 1 && <polyline points={pts.map((p, i) => `${px(i)},${py(p.kmh)}`).join(" ")} fill="none" stroke="#4c9bff" strokeWidth="2" strokeLinejoin="round" />}
             {h && <line x1={px(hover)} x2={px(hover)} y1={Y0} y2={Y0 + H} className="bc-cross" />}
             {pts.map((p, i) => (
               <circle key={p.id ?? i} cx={px(i)} cy={py(p.kmh)} r={hover === i ? 6 : 4.5}
-                fill={p.src === "tracked" ? "#257de0" : "#fff"} stroke="#257de0" strokeWidth="2" />
+                fill={p.src === "tracked" ? "#4c9bff" : "#0b0b0b"} stroke="#4c9bff" strokeWidth="2" />
             ))}
             {pts.map((p, i) => (pts.length <= 12 || i % Math.ceil(pts.length / 12) === 0) && (
               <text key={`x${p.id ?? i}`} x={px(i)} y={Y0 + H + 16} className="bc-axis" textAnchor="middle">{p.label}</text>
@@ -251,7 +251,7 @@ function BatSpeed({ deliveries, labelOf }) {
           )}
         </div>
       ) : <Empty>No hit with a measured exit speed yet.</Empty>}
-      <Legend items={[["Bat speed (filled = tracked swing)", "#257de0"], ["Pro reference", "#6b6f76"]]} />
+      <Legend items={[["Bat speed (filled = tracked swing)", "#4c9bff"], ["Pro reference", "#a6a6a0"]]} />
     </Card>
   );
 }
@@ -300,7 +300,7 @@ function SwingPath({ deliveries, selected, labelOf }) {
           </g>
           {swingPts.length > 1 && <polyline points={swingPts.map((p) => `${X(p.h)},${Y(p.y)}`).join(" ")} className="bc-swing" />}
           {[g.top, midP].filter(Boolean).map((p, i) => { const b = batAt(p); return <line key={i} x1={b[0]} y1={b[1]} x2={b[2]} y2={b[3]} className="bc-bat ghost" />; })}
-          {(() => { const b = batAt(g.impact); return <><line x1={b[0]} y1={b[1]} x2={b[2]} y2={b[3]} className="bc-bat" /><circle cx={b[2]} cy={b[3]} r="6" fill="#d63b3b" /></>; })()}
+          {(() => { const b = batAt(g.impact); return <><line x1={b[0]} y1={b[1]} x2={b[2]} y2={b[3]} className="bc-bat" /><circle cx={b[2]} cy={b[3]} r="6" fill="#f0503f" /></>; })()}
           <text x={X(g.top.h)} y={Math.max(14, Y(g.top.y) - 10)} className="bc-lbl" textAnchor="middle">Backlift</text>
           {midP && <text x={X(midP.h) + 12} y={Y(midP.y)} className="bc-lbl">Downswing</text>}
           <text x={batAt(g.impact)[2] + 10} y={batAt(g.impact)[3] - 6} className="bc-lbl">Impact</text>
@@ -333,7 +333,7 @@ function ShotClassification({ deliveries, selected }) {
       {mix.total ? (
         <div className="bc-donut">
           <svg viewBox="0 0 220 220" className="bc-svg bare" role="img" aria-label={`${mix.total} shots by type`}>
-            {arcs.map((a) => <path key={a.key} d={a.d} fill={a.color} stroke="#fff" strokeWidth="1.5" className="bc-hover"><title>{`${a.label}: ${a.count} (${Math.round((a.count / mix.total) * 100)}%)`}</title></path>)}
+            {arcs.map((a) => <path key={a.key} d={a.d} fill={a.color} stroke="#0b0b0b" strokeWidth="1.5" className="bc-hover"><title>{`${a.label}: ${a.count} (${Math.round((a.count / mix.total) * 100)}%)`}</title></path>)}
             <text x={C} y={C - 2} className="bc-big" textAnchor="middle">{mix.total}</text>
             <text x={C} y={C + 16} className="bc-axis" textAnchor="middle">shots</text>
           </svg>

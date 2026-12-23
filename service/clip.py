@@ -9,12 +9,11 @@ the web app runs the identical maths on it and nothing is duplicated.
 import logging
 import math
 import os
-import sys
 
 import cv2
 import numpy as np
 
-from ball_colour import SEEK_LONG_SIDE, ColourSeeker, ball_paths, read_delivery
+from ball_colour import SEEK_LONG_SIDE, ColourSeeker, ball_paths, bowled_until, read_delivery
 from broadcast_video import camera_motion, detect_wicket, scene_cuts, scenes as split_scenes
 from config import vision_config
 from crease import analyse_creases
@@ -24,6 +23,7 @@ from players import _pose_model
 from lens import read_lens
 from quality import attach as attach_quality
 from track import build_tracks, pick_ball_track
+from turbo import First, InOrder, open_video, still_wanted, use_cores
 
 _CFG = vision_config()
 MAX_SECONDS = 20.0  # legacy default; explicit end_seconds/windows must not be capped
@@ -39,22 +39,9 @@ BALL_SAMPLE_FPS = float(os.getenv('BALL_SAMPLE_FPS', '15'))
 log = logging.getLogger('cricket.clip')
 
 
-def open_video(path):
-    """VideoCapture on the Mac's own decoder when it can read the file (3-4x
-    faster on 4K phone clips, same frames and times), else OpenCV's default."""
-    if sys.platform == 'darwin' and os.getenv('VIDEO_BACKEND', '').lower() != 'ffmpeg':
-        try:
-            cap = cv2.VideoCapture(path, cv2.CAP_AVFOUNDATION)
-            if cap.isOpened() and cap.grab():
-                cap.release()                       # reopened: the probe consumed a frame
-                return cv2.VideoCapture(path, cv2.CAP_AVFOUNDATION)
-            cap.release()
-        except cv2.error:
-            pass
-    return cv2.VideoCapture(path)
-
-
-def read_clip(path, width=WORK_WIDTH, max_seconds=MAX_SECONDS, start_seconds=0.0, end_seconds=None):
+def read_clip(path, width=WORK_WIDTH, max_seconds=MAX_SECONDS, start_seconds=0.0, end_seconds=None, tap=None):
+    """Working-size frames of the window. tap: called with every kept frame at
+    its full size, in order, so another reader needs no second decode."""
     cap = open_video(path)
     if not cap.isOpened():
         return None
@@ -66,74 +53,59 @@ def read_clip(path, width=WORK_WIDTH, max_seconds=MAX_SECONDS, start_seconds=0.0
     if end_seconds is None:
         end_seconds = start_seconds + max_seconds
     end_seconds = max(start_seconds + 0.1, float(end_seconds))
+    got = {'grays': [], 'colors': [], 'times': [], 'truncated': False, 'size': None, 'read': False}
+
+    def shrink(frame):
+        h, w = frame.shape[:2]
+        size = (width, max(1, int(round(h * (width / float(w))))))
+        if w >= 2 * width and w % 2 == 0 and h % 2 == 0:
+            frame = cv2.resize(frame, (w // 2, h // 2), interpolation=cv2.INTER_AREA)   # exact 2x2 averages: 3x faster in all
+        small = cv2.resize(frame, size, interpolation=cv2.INTER_AREA)
+        got['colors'].append(small)
+        got['grays'].append(cv2.cvtColor(small, cv2.COLOR_BGR2GRAY))
+
+    def decode(cap, base):
+        i = 0
+        with InOrder() as small, InOrder() as tapped:
+            while True:
+                still_wanted()
+                ok, frame = cap.read()
+                if not ok:
+                    break
+                got['read'] = True
+                if got['size'] is None:
+                    got['size'] = frame.shape[1], frame.shape[0]
+                ms = cap.get(cv2.CAP_PROP_POS_MSEC)
+                t = ms / 1000.0 if ms and ms > 0 else (base + i / fps)
+                i += 1
+                # Some containers don't seek precisely; skip frames before requested start.
+                if t < start_seconds - 0.05:
+                    continue
+                if t > end_seconds:
+                    # reached user-selected end; not clip exhaustion
+                    got['truncated'] = not (start_seconds > 0.01 or end_seconds < (start_seconds + max_seconds - 0.1))
+                    break
+                small.add(shrink, frame)
+                if tap is not None:
+                    tapped.add(tap, frame)
+                got['times'].append(t)
+                if (t - start_seconds) >= max_seconds:
+                    got['truncated'] = True
+                    break
+        cap.release()
+
     # Seek close to requested start for long clips.
     if start_seconds > 0:
         cap.set(cv2.CAP_PROP_POS_MSEC, start_seconds * 1000.0)
-    grays, colors, times = [], [], []
-    src_w = src_h = None
-    i = 0
-    truncated = False
-    read_any = False
-    while True:
-        ok, frame = cap.read()
-        if not ok:
-            break
-        read_any = True
-        if src_w is None:
-            src_h, src_w = frame.shape[:2]
-        ms = cap.get(cv2.CAP_PROP_POS_MSEC)
-        t = ms / 1000.0 if ms and ms > 0 else (start_seconds + i / fps)
-        # Some containers don't seek precisely; skip frames before requested start.
-        if t < start_seconds - 0.05:
-            i += 1
-            continue
-        if t > end_seconds:
-            # reached user-selected end; not clip exhaustion
-            truncated = not (start_seconds > 0.01 or end_seconds < (start_seconds + max_seconds - 0.1))
-            break
-        scale = width / float(src_w)
-        small = cv2.resize(frame, (width, max(1, int(round(src_h * scale)))), interpolation=cv2.INTER_AREA)
-        colors.append(small)
-        grays.append(cv2.cvtColor(small, cv2.COLOR_BGR2GRAY))
-        times.append(t)
-        i += 1
-        if (t - start_seconds) >= max_seconds:
-            truncated = True
-            break
-    cap.release()
+    decode(cap, start_seconds)
     # If seeking failed to produce frames (some codecs), fall back to sequential read and filter.
-    if not grays and start_seconds > 0 and read_any:
+    if not got['grays'] and start_seconds > 0 and got['read']:
         cap = open_video(path)
         if not cap.isOpened():
             return None
-        grays, colors, times = [], [], []
-        src_w = src_h = None
-        i = 0
-        truncated = False
-        while True:
-            ok, frame = cap.read()
-            if not ok:
-                break
-            if src_w is None:
-                src_h, src_w = frame.shape[:2]
-            ms = cap.get(cv2.CAP_PROP_POS_MSEC)
-            t = ms / 1000.0 if ms and ms > 0 else i / fps
-            if t < start_seconds - 0.05:
-                i += 1
-                continue
-            if t > end_seconds:
-                truncated = not (start_seconds > 0.01 or end_seconds < (start_seconds + max_seconds - 0.1))
-                break
-            scale = width / float(src_w)
-            small = cv2.resize(frame, (width, max(1, int(round(src_h * scale)))), interpolation=cv2.INTER_AREA)
-            colors.append(small)
-            grays.append(cv2.cvtColor(small, cv2.COLOR_BGR2GRAY))
-            times.append(t)
-            i += 1
-            if (t - start_seconds) >= max_seconds:
-                truncated = True
-                break
-        cap.release()
+        decode(cap, 0.0)
+    grays, colors, times, truncated = got['grays'], got['colors'], got['times'], got['truncated']
+    src_w, src_h = got['size'] or (None, None)
     if not grays:
         return None
     # Some containers report no timestamps: rebuild them from the frame rate.
@@ -368,6 +340,23 @@ HIRES_LONG_SIDE = _CFG.ball_hires_side
 PERSON_LONG_SIDE = _CFG.person_hires_side
 
 
+class SeekTap:
+    """ColourSeeker fed by read_clip, so the ball search needs no decode of its own."""
+
+    def __init__(self):
+        self.seeker, self.size, self.n = None, None, 0
+
+    def __call__(self, frame):
+        h, w = frame.shape[:2]
+        if self.seeker is None:
+            k = min(1.0, SEEK_LONG_SIDE / max(w, h))
+            self.size = (int(round(w * k)), int(round(h * k)))
+            work_long = float(max(WORK_WIDTH, max(1, int(round(h * (WORK_WIDTH / float(w)))))))
+            self.seeker = ColourSeeker(work_long / max(self.size))
+        self.seeker.add(cv2.resize(frame, self.size, interpolation=cv2.INTER_AREA) if w != self.size[0] else frame)
+        self.n += 1
+
+
 class HiResFrames:
     """The ball model on frames re-read from the source at up to
     HIRES_LONG_SIDE px, with results in working (640 px) coordinates.
@@ -378,8 +367,8 @@ class HiResFrames:
     one in-order pass per call and not kept, so memory stays as before.
     """
 
-    def __init__(self, path, clip, detector, long_side=HIRES_LONG_SIDE):
-        self.path, self.detector = path, detector
+    def __init__(self, path, clip, detector, long_side=HIRES_LONG_SIDE, tap=None):
+        self.path, self.detector, self.tap = path, detector, tap
         self.start = float(clip.get('requestedStart') or 0.0)
         self.n = len(clip['colors'])
         self.src_w, self.src_h = int(clip['width']), int(clip['height'])
@@ -406,15 +395,21 @@ class HiResFrames:
         if not want:
             return out
         size = size or self.size
+
+        def one(j, frame):
+            out[j] = fn(cv2.resize(frame, size, interpolation=cv2.INTER_AREA) if frame.shape[1] != size[0] else frame)
+
         cap = open_video(self.path)
         if not cap.isOpened():
             return out
+        work = InOrder()
         try:
             if self.start > 0:
                 cap.set(cv2.CAP_PROP_POS_MSEC, self.start * 1000.0)
             j, last = 0, max(want)
             # Same frame order as read_clip: frames before the start are skipped.
             while j <= last:
+                still_wanted()
                 if j not in want:
                     # still need the timestamp check, so grab+retrieve only when kept
                     if not cap.grab():
@@ -430,18 +425,21 @@ class HiResFrames:
                 t = (cap.get(cv2.CAP_PROP_POS_MSEC) or 0) / 1000.0
                 if self.start > 0 and t < self.start - 0.05:
                     continue
-                big = cv2.resize(frame, size, interpolation=cv2.INTER_AREA) if frame.shape[1] != size[0] else frame
-                out[j] = fn(big)
+                work.add(one, j, frame)
                 j += 1
+            work.finish()
         finally:
+            work.worker.shutdown(wait=True)
             cap.release()
         return out
 
-    def seek_colour(self):
+    def seek_colour(self, colour='yellow'):
         """Ball-coloured moving blobs for every frame, in working pixels."""
+        if colour == 'yellow' and self.tap is not None and self.tap.n == self.n:
+            return self.tap.seeker.finish()                       # seen while the clip was read
         k = min(1.0, SEEK_LONG_SIDE / max(self.src_w, self.src_h))
         size = (int(round(self.src_w * k)), int(round(self.src_h * k)))
-        seeker = ColourSeeker(self.work_long / max(size))
+        seeker = ColourSeeker(self.work_long / max(size), colour)
         self._read(range(self.n), seeker.add, size=size)
         return seeker.finish()
 
@@ -719,10 +717,15 @@ def _blob_pass(clip, grays, times, w, segs, assisted=None, camera_end=None, batt
 def _colour_delivery(hires, times, w):
     """(read_delivery result, scored tracks) from the full-colour pass, or (None, []).
     Further ball paths follow as alternatives: a long selection may hold several."""
-    paths = ball_paths(hires.seek_colour(), times, w)
-    reads = [read_delivery(p, w) for p in paths[:4]]
-    reads = [r for r in reads if r['bounceT'] is not None or r['contact']]
-    if not reads:
+    for colour in ('yellow', 'red'):
+        reads = [read_delivery(p, w) for p in ball_paths(hires.seek_colour(colour), times, w)[:4]]
+        reads = [r for r in reads if r['bounceT'] is not None or r['contact']]
+        if colour != 'yellow':
+            # Red is also gloves, pads and shirts: it has to fly like a delivery.
+            reads = [r for r in reads if _is_delivery(r)]
+        if reads:
+            break
+    else:
         return None, []
     return reads[0], [(100.0 - k, r['pts'], 0) for k, r in enumerate(reads)]
 
@@ -738,6 +741,11 @@ def _is_delivery(read):
 
 
 def find_deliveries(path, start, end):
+    """Deliveries with a yellow-green ball, else with a red one."""
+    return _find_deliveries(path, start, end, 'yellow') or _find_deliveries(path, start, end, 'red')
+
+
+def _find_deliveries(path, start, end, colour):
     """Every delivery between start and end, from one quick colour pass.
 
     Returns [{'start', 'end', 'bounceT', 'contactT', 'points'}] in time order;
@@ -747,6 +755,8 @@ def find_deliveries(path, start, end):
     if not cap.isOpened():
         return []
     times, seeker, size, k = [], None, None, 1.0
+    look = lambda f, size, seeker: seeker.add(cv2.resize(f, size, interpolation=cv2.INTER_AREA) if size[0] != f.shape[1] else f)  # noqa: E731
+    work = InOrder()
     try:
         if start > 0:
             cap.set(cv2.CAP_PROP_POS_MSEC, start * 1000.0)
@@ -763,19 +773,30 @@ def find_deliveries(path, start, end):
             if seeker is None:
                 r = min(1.0, SEEK_LONG_SIDE / max(w, h))
                 size, k = (int(round(w * r)), int(round(h * r))), w / float(WORK_WIDTH)
-                seeker = ColourSeeker(WORK_WIDTH / size[0])
-            seeker.add(cv2.resize(frame, size, interpolation=cv2.INTER_AREA) if size[0] != w else frame)
+                seeker = ColourSeeker(WORK_WIDTH / size[0], colour)
+            work.add(look, frame, size, seeker)
             times.append(t)
+        work.finish()
     finally:
+        work.worker.shutdown(wait=True)
         cap.release()
     if seeker is None or len(times) < 12:
         return []
+    return [{key: v for key, v in d.items() if key != 'at'} for d in deliveries_in(seeker.finish(), times, k, start)]
+
+
+def deliveries_in(blobs, times, k, start=0.0):
+    """The deliveries among these frames' blobs, in time order; 'at' is bat contact, or when it was due."""
     found = []
-    for path_pts in ball_paths(seeker.finish(), times, WORK_WIDTH)[:12]:
+    for path_pts in ball_paths(blobs, times, WORK_WIDTH)[:12]:
         read = read_delivery(path_pts, WORK_WIDTH)
-        if (read['bounceT'] is None and not read['contact']) or not _is_delivery(read):
+        seen = (read['bounceT'] is not None or read['contact']) and _is_delivery(read)
+        lost = None if seen else bowled_until(path_pts, WORK_WIDTH)
+        if not seen and lost is None:
             continue
-        event = read['contact']['t'] if read['contact'] else read['bounceT'] + 0.35
+        if not seen:
+            read = {**read, 'bounceT': None, 'contact': None}
+        event = lost + 0.15 if not seen else read['contact']['t'] if read['contact'] else read['bounceT'] + 0.35
         found.append({'start': round(max(start, min(read['pts'][0]['t'] - 0.35, event - 0.8)), 2),
                       'end': round(min(times[-1], event + 1.3), 2), 'at': event,
                       'bounceT': read['bounceT'], 'contactT': read['contact'] and round(read['contact']['t'], 4),
@@ -785,7 +806,7 @@ def find_deliveries(path, start, end):
     for d in found:
         if all(abs(d['at'] - o['at']) > 1.2 for o in out):
             out.append(d)
-    return [{key: v for key, v in d.items() if key != 'at'} for d in sorted(out, key=lambda d: d['at'])]
+    return sorted(out, key=lambda d: d['at'])
 
 
 def _long_clip(path, detector, assist, start, end, camera_end):
@@ -867,7 +888,9 @@ def _analyse_clip(path, detector=None, assist=None, start_seconds=0.0, end_secon
         quick = _long_clip(path, detector, assist, start_seconds, start_seconds + max_seconds, camera_end)
         if quick:
             return quick
-    clip = read_clip(path, max_seconds=max_seconds, start_seconds=start_seconds, end_seconds=end_seconds)
+    # The ball search reads the same frames as the working copy: one decode.
+    tap = SeekTap() if camera_end == 'bowler' else None
+    clip = read_clip(path, max_seconds=max_seconds, start_seconds=start_seconds, end_seconds=end_seconds, tap=tap)
     if clip is None:
         return {'ok': False, 'reason': 'Could not read this video on the server.'}
     grays, times, w = clip['grays'], clip['times'], clip['grays'][0].shape[1]
@@ -894,7 +917,7 @@ def _analyse_clip(path, detector=None, assist=None, start_seconds=0.0, end_secon
     hires = None
     ball_read = None
     if HiResFrames.worth_it(clip):
-        hires = HiResFrames(path, clip, detector)
+        hires = HiResFrames(path, clip, detector, tap=tap)
         if camera_end == 'bowler' and len(segs) == 1:
             try:
                 ball_read, scored = _colour_delivery(hires, times, w)
@@ -1487,7 +1510,9 @@ def analyse_clip(path, detector=None, assist=None, start_seconds=0.0, end_second
     successful analysis. Callers can therefore branch on `quality.status`
     without special-casing each failure path.
     """
-    return attach_quality(_analyse_clip(path, detector, assist, start_seconds, end_seconds, camera_end))
+    use_cores()
+    with First():
+        return attach_quality(_analyse_clip(path, detector, assist, start_seconds, end_seconds, camera_end))
 
 
 def _scene_warnings(segs, scene, motion):

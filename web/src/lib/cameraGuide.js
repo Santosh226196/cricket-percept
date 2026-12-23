@@ -60,6 +60,27 @@ export function frameStats(data, width, height) {
   return { light: sum / n, luma, pitch };
 }
 
+/**
+ * Where the far stumps, the batter and the line of the wickets should sit, in
+ * picture pixels: a phone held at chest height, looking level down the pitch.
+ * Upright, the far stumps then stand two thirds of the way down, which leaves
+ * room above the batter for the ball in the air.
+ */
+export function guideShape(w, h) {
+  const upright = h >= w, f = 0.78 * Math.max(w, h);          // a phone's main camera
+  const height = 1.5, far = 14, half = 0.6, cx = w / 2;       // metres
+  const horizon = h * (upright ? 0.575 : 0.45);
+  const row = (z, y = 0) => horizon + ((height - y) / z) * f;
+  const botY = h * 0.985, near = (height * f) / (botY - horizon);
+  const footY = row(far), dx = (half / far) * f, bx = (half / near) * f;
+  const top = row(far - 1, 1.95), boxW = (1.7 / far) * f;
+  return {
+    strip: [[cx - dx, footY], [cx + dx, footY], [cx + bx, botY], [cx - bx, botY]],
+    box: { x: cx - boxW / 2, y: top, w: boxW, h: footY + 0.012 * h - top },
+    horizon,
+  };
+}
+
 /** Mean absolute luma change between two checks. */
 export function motionBetween(a, b) {
   if (!a || !b || a.length !== b.length || !a.length) return Infinity;

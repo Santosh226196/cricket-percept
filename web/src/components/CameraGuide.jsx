@@ -4,7 +4,7 @@
 // green once everything has held for a second. Then: GO (record + analyse),
 // started automatically after a short countdown when "Auto-start" is on.
 import { useEffect, useRef, useState } from "react";
-import { GUIDE, frameStats, guideState, motionBetween, rollFromGravity } from "../lib/cameraGuide";
+import { GUIDE, frameStats, guideShape, guideState, motionBetween, rollFromGravity } from "../lib/cameraGuide";
 
 const SAMPLE_W = 96;
 
@@ -66,10 +66,8 @@ export default function CameraGuide({ children, videoRef, active, end = "bowler"
   // Same tree whether active or not, so the <video> is never re-mounted.
   if (!active) return <><div className="mc-live-frame">{children}</div></>;
   const { w, h } = dims;
-  // Template: far stumps box near the top centre, the strip widening toward the camera.
-  const cx = w / 2, topY = h * 0.3, botY = h * 0.97;
-  const strip = `${cx - w * 0.05},${topY} ${cx + w * 0.05},${topY} ${cx + w * 0.2},${botY} ${cx - w * 0.2},${botY}`;
-  const box = { x: cx - w * 0.06, y: topY - h * 0.13, w: w * 0.12, h: h * 0.15 };
+  const shape = guideShape(w, h), { box, horizon } = shape;
+  const strip = shape.strip.map((p) => p.join(",")).join(" ");
   const tone = green ? "go" : state.ok ? "hold" : "wait";
 
   return (
@@ -77,7 +75,7 @@ export default function CameraGuide({ children, videoRef, active, end = "bowler"
       <div className="mc-live-frame">
       {children}
       <svg className={`cg-overlay cg-${tone}`} viewBox={`0 0 ${w} ${h}`} preserveAspectRatio="xMidYMid meet" aria-hidden="true">
-        <line x1={0} y1={h * 0.12} x2={w} y2={h * 0.12} className="cg-level" />
+        <line x1={0} y1={horizon} x2={w} y2={horizon} className="cg-level" />
         <polygon points={strip} className="cg-strip" />
         <rect x={box.x} y={box.y} width={box.w} height={box.h} rx={w * 0.006} className="cg-stumps" />
         {green && <line x1={w * 0.04} y1={h * 0.985} x2={w * 0.96} y2={h * 0.985} className="cg-goline" />}

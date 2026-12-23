@@ -310,9 +310,10 @@ test("automatic clip analysis posts directly to the API and falls back on failur
       return new Response(JSON.stringify({ ok: false, reason: "No ball track found." }), { status: 503 });
     };
     const result = await analyseClipWithFallback(blob, async () => browserTrack);
-    assert.deepEqual(requests.map((request) => request.url), ["/analyse-clip"]);
-    assert.equal(requests[0].options.method, "POST");
-    assert.equal(requests[0].options.body, blob);
+    // The upload is tried once; a service that cannot keep it gets the video directly.
+    assert.deepEqual(requests.map((request) => request.url), ["/clip", "/analyse-clip"]);
+    assert.equal(requests[1].options.method, "POST");
+    assert.equal(requests[1].options.body, blob);
     assert.equal(result.engine, "browser");
     assert.equal(result.serverError, "No ball track found.");
     assert.deepEqual(result.pts, browserTrack.pts);

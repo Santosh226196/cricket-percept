@@ -14,6 +14,8 @@ from pathlib import Path
 import cv2
 import numpy as np
 
+from turbo import open_video, use_cores
+
 MODEL_PATH = Path(os.getenv(
     "SHOT_MODEL",
     Path(__file__).resolve().parent / "models" / "shot-classifier-exp04-best.pth",
@@ -158,7 +160,8 @@ def _load():
 
 
 def _decode_frames(video_path, start_seconds=0.0, end_seconds=None, max_frames=240):
-    cap = cv2.VideoCapture(str(video_path))
+    use_cores()
+    cap = open_video(str(video_path))
     if not cap.isOpened():
         raise ValueError(f"Cannot open video: {video_path}")
     fps = cap.get(cv2.CAP_PROP_FPS) or 30.0
@@ -180,8 +183,8 @@ def _decode_frames(video_path, start_seconds=0.0, end_seconds=None, max_frames=2
             continue
         if end is not None and t > end + 0.05:
             break
-        rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
-        frames.append(cv2.resize(rgb, (IMAGE_SIZE, IMAGE_SIZE)))
+        # Shrink first: the same pixels, without turning a whole 4K picture around.
+        frames.append(cv2.cvtColor(cv2.resize(frame, (IMAGE_SIZE, IMAGE_SIZE)), cv2.COLOR_BGR2RGB))
         if len(frames) >= max_frames:
             # keep temporal spread by downsampling later; stop decoding runaway clips
             if end is not None:

@@ -119,7 +119,11 @@ export SOURCE="${SOURCE:-sample.mp4}"
 
 (cd "$SVC" && exec .venv/bin/python -m uvicorn main:app --host 0.0.0.0 --port 8000) &
 PIDS+=($!)
-(cd "$WEB" && SERVICE_URL=http://localhost:8000 exec ./node_modules/.bin/vite \
+# The finished build opens much faster on a phone than the developer version,
+# which sends every source file by itself. DEV=1 keeps the developer version.
+WEB_MODE=(preview)
+if [ "${DEV:-0}" = "1" ] || ! (cd "$WEB" && ./node_modules/.bin/vite build --logLevel error); then WEB_MODE=(); fi
+(cd "$WEB" && SERVICE_URL=http://localhost:8000 exec ./node_modules/.bin/vite ${WEB_MODE[@]+"${WEB_MODE[@]}"} \
   --host 0.0.0.0 --port 3000 --strictPort) &
 PIDS+=($!)
 
@@ -133,6 +137,7 @@ All integrated features are ready in one app:
   http://localhost:3000
 
 From a phone or tablet on the same Wi-Fi: http://YOUR-COMPUTER-IP:3000
+With the live camera on the phone: https://YOUR-COMPUTER-IP:3443 (accept the warning once)
 
 The Python service runs internally on port 8000 behind this app; there are no
 separate dashboards, ports or URLs to open. Ctrl+C stops everything.

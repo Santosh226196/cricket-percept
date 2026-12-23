@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { api, uploadSample } from "../lib/training";
 
 /* Train the shot model on your own clips. Everything runs on this computer:
    each labelled clip becomes a small feature file in service/training_data,
@@ -7,26 +8,6 @@ import { useCallback, useEffect, useRef, useState } from "react";
 
 const VIDEO_EXT = /\.(mp4|mov|m4v|webm|mkv|3gp)$/i;
 const fmtS = (v) => (Number.isFinite(v) ? `${v.toFixed(1)} s` : "–");
-
-async function api(path, opts = {}) {
-  const res = await fetch(path, opts);
-  let body = null;
-  try { body = await res.json(); } catch { /* not json */ }
-  if (!res.ok || body?.ok === false) throw new Error(body?.reason || body?.detail || `${res.status} ${res.statusText}`);
-  return body;
-}
-
-export function uploadSample(blob, { label, start, end, name, source }) {
-  const q = new URLSearchParams({ label, start_seconds: String(Math.max(0, start || 0)) });
-  if (Number.isFinite(end) && end > (start || 0)) q.set("end_seconds", String(end));
-  if (name) q.set("name", name);
-  if (source) q.set("source", source);
-  return api(`/training/samples?${q}`, {
-    method: "POST",
-    headers: { "Content-Type": blob.type && blob.type.startsWith("video/") ? blob.type : "application/octet-stream" },
-    body: blob,
-  });
-}
 
 export default function TrainModel({ getOpenClip, suggestLabel, approvedCount = 0 }) {
   const [status, setStatus] = useState(null);
@@ -134,11 +115,10 @@ export default function TrainModel({ getOpenClip, suggestLabel, approvedCount = 
   const maxN = Math.max(1, ...(status?.counts || []).map((c) => c.n));
 
   return (
-    <section className="tm" aria-labelledby="tm-title">
+    <section className="tm" aria-label="Train the shot model">
       <header className="tm-head">
         <div>
-          <h2 id="tm-title">Train the shot model on your clips</h2>
-          <p className="mc-note">Runs on this computer only. Each labelled clip is stored as a small feature file (no video is kept) and only the model's shot-decision layer is retrained. The original model file is never changed.</p>
+          <p>Show the video model your own shots and it learns to name them better. Everything stays on this computer: no video is kept, and the original model is never changed.</p>
         </div>
         <div className="tm-model">
           <span>Shot predictions use</span>
@@ -154,7 +134,7 @@ export default function TrainModel({ getOpenClip, suggestLabel, approvedCount = 
 
       <div className="tm-grid">
         <div className="tm-card">
-          <h3>1 · Add labelled clips</h3>
+          <h3>1. Add clips and name the shot</h3>
           <label className="tm-field">Shot type
             <select value={label} onChange={(e) => setLabel(e.target.value)} disabled={!status}>
               {(status?.classes || []).map((c) => <option key={c.key} value={c.key}>{c.label}</option>)}
@@ -171,7 +151,11 @@ export default function TrainModel({ getOpenClip, suggestLabel, approvedCount = 
           </div>
           <div className="tm-sub">
             <b>Or upload clips of one shot type</b>
-            <input type="file" accept="video/*,.mov,.mp4,.m4v,.webm,.mkv" multiple onChange={(e) => setFiles([...(e.target.files || [])])} disabled={!!busy || offline} />
+            <label className="tm-files">
+              <input type="file" accept="video/*,.mov,.mp4,.m4v,.webm,.mkv" multiple onChange={(e) => setFiles([...(e.target.files || [])])} disabled={!!busy || offline} />
+              <span>Choose videos</span>
+              <small>{files.length ? files.length === 1 ? files[0].name : `${files.length} videos chosen` : "None chosen yet"}</small>
+            </label>
             <div className="tm-row">
               <label>From (s) <input type="number" min="0" step="0.1" value={fileStart} placeholder="0" onChange={(e) => setFileStart(e.target.value)} /></label>
               <label>To (s) <input type="number" min="0" step="0.1" value={fileEnd} placeholder="end" onChange={(e) => setFileEnd(e.target.value)} /></label>
@@ -185,7 +169,7 @@ export default function TrainModel({ getOpenClip, suggestLabel, approvedCount = 
         </div>
 
         <div className="tm-card">
-          <h3>2 · Your dataset</h3>
+          <h3>2. Your clips</h3>
           <p className="mc-note">{status ? `${status.samples} clip${status.samples === 1 ? "" : "s"}` : "…"}{status && !status.ready ? ` · ${status.notReadyReason}` : status ? " · ready to train" : ""}</p>
           <ul className="tm-bars">
             {(status?.counts || []).map((c) => (
@@ -208,31 +192,32 @@ export default function TrainModel({ getOpenClip, suggestLabel, approvedCount = 
         </div>
 
         <div className="tm-card">
-          <h3>3 · Train</h3>
+          <h3>3. Train</h3>
           <div className="tm-row">
-            <label>Epochs <input type="number" min="3" max="200" value={epochs} onChange={(e) => setEpochs(+e.target.value)} /></label>
+            <label>Training rounds <input type="number" min="3" max="200" value={epochs} onChange={(e) => setEpochs(+e.target.value)} /></label>
             <button type="button" className="tm-btn tm-primary" onClick={train} disabled={!status?.ready || running || offline}>
               {running ? "Training…" : "Train my model"}
             </button>
           </div>
+          {!run && !running && <p className="mc-note">{status?.ready ? "Ready. Training takes a few minutes, and you can compare the result with the original model before you use it." : "Training opens once you have added enough clips. Ten or more of each shot work much better than a few."}</p>}
           {running && (
             <div className="tm-progress" aria-live="polite">
               <i><em style={{ width: `${((job.epoch || 0) / Math.max(1, job.epochs || 1)) * 100}%` }} /></i>
-              <span>{job.phase === "training" ? `Epoch ${job.epoch}/${job.epochs} · loss ${job.loss ?? "–"} · held-out ${job.valAcc ?? "–"}%` : "Preparing…"}</span>
+              <span>{job.phase === "training" ? `Round ${job.epoch} of ${job.epochs}, ${job.valAcc ?? "–"}% right on clips it has not seen` : "Preparing…"}</span>
             </div>
           )}
           {job.state === "error" && <p className="tm-msg tm-bad">Training failed: {job.error}</p>}
           {run && (
             <div className="tm-result">
-              <p className="mc-note">Last run {run.trainedAt?.replace("T", " ")} · {run.trainClips} training / {run.valClips} held-out clips · best epoch {run.bestEpoch}</p>
+              <p className="mc-note">Last run {run.trainedAt?.replace("T", " ")} · {run.trainClips} clips to learn from, {run.valClips} kept back for the test</p>
               <table>
                 <thead><tr><th /><th>Original</th><th>Yours</th></tr></thead>
                 <tbody>
-                  <tr><td>Held-out clips</td><td>{run.baseValAcc ?? "–"}{run.baseValAcc != null ? "%" : ""}</td><td>{run.customValAcc ?? "–"}{run.customValAcc != null ? "%" : ""}</td></tr>
-                  <tr><td>Training clips</td><td>{run.baseTrainAcc ?? "–"}%</td><td>{run.customTrainAcc ?? "–"}%</td></tr>
+                  <tr><td>Right on clips kept back</td><td>{run.baseValAcc ?? "–"}{run.baseValAcc != null ? "%" : ""}</td><td>{run.customValAcc ?? "–"}{run.customValAcc != null ? "%" : ""}</td></tr>
+                  <tr><td>Right on clips it learned from</td><td>{run.baseTrainAcc ?? "–"}%</td><td>{run.customTrainAcc ?? "–"}%</td></tr>
                 </tbody>
               </table>
-              <p className="mc-note">{run.note || "Held-out clips were not used for training; that row is the fair comparison."} Switch to “Mine” only if it does better there.</p>
+              <p className="mc-note">{run.note || "The first row is the fair comparison: the model never saw those clips."} Switch to “Mine” only if it does better there.</p>
             </div>
           )}
         </div>

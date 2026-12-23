@@ -72,8 +72,8 @@ function PitchPanel({ title, hand, balls, showAngle, showRelease }) {
         {[-.1143, 0, .1143].map((x) => (
           <line key={x} x1={px(x)} x2={px(x)} y1={py(0) - 7} y2={py(0) + 1} stroke="#fffdf0" strokeWidth="2" />
         ))}
-        <text x={px(PITCH_W / 2) + 8} y={py(0) + 18} className="pmb-side">OFF</text>
-        <text x={px(-PITCH_W / 2) - 8} y={py(0) + 18} textAnchor="end" className="pmb-side">LEG</text>
+        <text x={px(PITCH_W / 2) + 8} y={py(0) - 6} className="pmb-side">OFF</text>
+        <text x={px(-PITCH_W / 2) - 8} y={py(0) - 6} textAnchor="end" className="pmb-side">LEG</text>
         <text x={CX} y={py(0) - 22} textAnchor="middle" className="pmb-end">BATTER · STUMPS</text>
         <text x={CX} y={py(PITCH_M) + 30} textAnchor="middle" className="pmb-end dim">BOWLER · RELEASE</text>
 

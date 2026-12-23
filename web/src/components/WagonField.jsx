@@ -183,7 +183,7 @@ export default function WagonField({
   return (
     <div className="wf">
       {!simple && <div className="wf-batcard">
-        <div className="wf-bat-title">Wagon wheel <span>{hand === "left" ? "LHB" : "RHB"}</span></div>
+        <div className="wf-bat-title">{hand === "left" ? "Left-hander" : "Right-hander"}</div>
         <div><b>{summary.runs}</b><span>Runs</span></div>
         <div><b>{summary.bf}</b><span>Balls</span></div>
         <div><b>{strikeRate}</b><span>SR</span></div>
@@ -209,17 +209,17 @@ export default function WagonField({
         <svg ref={svgRef} viewBox={`${CX - R - 24} ${CY - R - 24} ${2 * R + 48} ${2 * R + 48}`} className={`wf-svg${simple ? " is-simple" : ""}`} role="img" aria-label="Cricket wagon wheel and fielding map">
           <defs>
             <radialGradient id="wf-grass" cx="50%" cy="46%" r="72%">
-              <stop offset="0%" stopColor="#3b9b55" />
-              <stop offset="100%" stopColor="#1e5f34" />
+              <stop offset="0%" stopColor="#2c5a30" />
+              <stop offset="100%" stopColor="#17331b" />
             </radialGradient>
             <pattern id="wf-stripes" width="30" height="30" patternUnits="userSpaceOnUse" patternTransform="rotate(9)">
-              <rect width="15" height="30" fill="#3a9b54" />
-              <rect x="15" width="15" height="30" fill="#2d8246" />
+              <rect width="15" height="30" fill="#2f6235" />
+              <rect x="15" width="15" height="30" fill="#244d2a" />
             </pattern>
           </defs>
 
-          <circle cx={CX} cy={CY} r={R + 22} fill="#0b2717" />
-          <circle cx={CX} cy={CY} r={R + 8} fill="#eef2f5" />
+          <circle cx={CX} cy={CY} r={R + 22} fill="#0d140c" />
+          <circle cx={CX} cy={CY} r={R + 5} fill="#f4f4f1" />
           <circle cx={CX} cy={CY} r={R} fill="url(#wf-grass)" />
           <circle cx={CX} cy={CY} r={R} fill="url(#wf-stripes)" opacity="0.34" />
           <circle cx={CX} cy={CY} r={R * 0.42} fill="none" stroke="#e5e7eb" strokeOpacity="0.7" strokeWidth="2" strokeDasharray="7 6" />

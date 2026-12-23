@@ -5,9 +5,9 @@ import {
 } from "../lib/matchGraphs";
 import { umpireCalls } from "../lib/umpire";
 
-/* Green, blue and amber stay apart for colour-blind viewers (checked in pairs);
+/* Lime, blue and amber stay apart for colour-blind viewers (checked in pairs);
    wickets are red and always carry a W. */
-const C = { main: "#4d8b2a", second: "#257de0", third: "#f2a600", wicket: "#d63b3b", quiet: "#c3c8ce", ref: "#6b6f76" };
+const C = { main: "#d0fd20", second: "#4c9bff", third: "#ffb020", wicket: "#f0503f", quiet: "#5b5b57", ref: "#a6a6a0" };
 
 /** Width of the card, so type stays the same size on every screen. */
 export function useWidth(fallback = 420) {
@@ -89,7 +89,7 @@ function Manhattan({ balls }) {
   const best = overs.reduce((b, o) => (o.runs > (b?.runs ?? -1) ? o : b), null);
   const every = Math.ceil(slots / Math.max(1, Math.floor((w - PAD.l) / 26)));
   return (
-    <Card title="Manhattan" sub={best ? `Best over: ${best.over}, ${best.runs} runs` : null}
+    <Card title="Manhattan" sub={best ? `Best over: ${best.over}, ${best.runs} run${best.runs === 1 ? "" : "s"}` : null}
       table={{ head: ["Over", "Runs", "In boundaries", "Wickets", "Balls"], rows: overs.map((o) => [o.over, o.runs, o.boundary, o.wickets, o.balls.join(" ")]) }}>
       <div className="mg-plot" ref={ref}>
         <svg width={w} height={H} role="img" aria-label={`Runs in each over: ${overs.map((o) => `over ${o.over} ${o.runs}`).join(", ")}`}>
@@ -145,13 +145,13 @@ function Lines({ rows, series, yMarks, overs, tipOf, label, children, startOver 
             <g key={s.key}>
               {s.area && <polygon points={`${line} ${x(end.overs)},${y(0)}`} fill={s.color} opacity=".1" />}
               <polyline points={line} fill="none" stroke={s.color} strokeWidth="2" strokeLinejoin="round" strokeLinecap="round" />
-              <circle cx={x(end.overs)} cy={y(end[s.key])} r="4.5" fill={s.color} stroke="#fff" strokeWidth="2" />
-              {cur && Number.isFinite(cur[s.key]) && <circle cx={x(cur.overs)} cy={y(cur[s.key])} r="4.5" fill={s.color} stroke="#fff" strokeWidth="2" />}
+              <circle cx={x(end.overs)} cy={y(end[s.key])} r="4.5" fill={s.color} stroke="#0b0b0b" strokeWidth="2" />
+              {cur && Number.isFinite(cur[s.key]) && <circle cx={x(cur.overs)} cy={y(cur[s.key])} r="4.5" fill={s.color} stroke="#0b0b0b" strokeWidth="2" />}
             </g>
           );
         })}
         {series.some((s) => s.wickets) && rows.filter((r) => r.wicket).map((r) => (
-          <g key={r.label + r.wickets} transform={`translate(${x(r.overs)} ${y(r.total)})`}><circle r="8" fill={C.wicket} stroke="#fff" strokeWidth="2" /><text y="3.5" textAnchor="middle" className="mg-w">W</text></g>
+          <g key={r.label + r.wickets} transform={`translate(${x(r.overs)} ${y(r.total)})`}><circle r="8" fill={C.wicket} stroke="#0b0b0b" strokeWidth="2" /><text y="3.5" textAnchor="middle" className="mg-w">W</text></g>
         ))}
       </svg>
       <Tip tip={cur ? { x: x(cur.overs), y: Math.max(8, y(Math.max(...series.map((s) => cur[s.key] || 0))) - 12), ...tipOf(cur) } : null} width={w} />
@@ -213,7 +213,7 @@ function Bars({ rows, max, color = C.main }) {
   );
 }
 
-const SPLIT_COLOR = { dot: C.quiet, one: "#8db9ee", two: "#5a9ae6", three: C.second, four: C.main, six: C.third, extra: "#8a9099", wicket: C.wicket };
+const SPLIT_COLOR = { dot: C.quiet, one: "#a9ceff", two: "#7ab3ff", three: C.second, four: C.main, six: C.third, extra: "#8f8f8a", wicket: C.wicket };
 function Split({ balls }) {
   const { rows, total } = useMemo(() => scoringSplit(balls), [balls]);
   const shown = rows.filter((r) => r.balls);
@@ -222,7 +222,7 @@ function Split({ balls }) {
   return (
     <Card title="How the balls were scored" sub={all ? `${Math.round((boundary / all) * 100)}% of the runs came in boundaries` : `${total} balls`}
       table={{ head: ["Result", "Balls", "Share", "Runs"], rows: rows.map((r) => [r.label, r.balls, `${r.share}%`, r.runs]) }}>
-      <Bars max={max} rows={shown.map((r) => ({ label: r.label, note: r.runs ? `${r.runs} runs` : "", value: r.balls, color: SPLIT_COLOR[r.key], detail: `${r.balls} balls, ${r.share}% of all, ${r.runs} runs` }))} />
+      <Bars max={max} rows={shown.map((r) => ({ label: r.label, note: r.runs ? `${r.runs} run${r.runs === 1 ? "" : "s"}` : "", value: r.balls, color: SPLIT_COLOR[r.key], detail: `${r.balls} balls, ${r.share}% of all, ${r.runs} runs` }))} />
     </Card>
   );
 }
@@ -239,9 +239,9 @@ function Shots({ balls }) {
   );
 }
 
-/** One hue, pale to deep; the text on it switches for contrast. */
+/** One hue, dark to lime; the text on it switches for contrast. */
 const shade = (k) => {
-  const a = [238, 244, 224], b = [70, 122, 36], t = Math.max(0, Math.min(1, k));
+  const a = [34, 42, 10], b = [208, 253, 32], t = Math.max(0, Math.min(1, k));
   return `rgb(${a.map((v, i) => Math.round(v + (b[i] - v) * t)).join(",")})`;
 };
 
@@ -264,14 +264,14 @@ function Areas({ balls, hand }) {
             const show = () => setTip({ x: (m[0] / S) * 300, y: m[1] - 14, title: z.key, rows: [["runs", z.runs], ["balls", z.balls], ["of the runs", `${z.share}%`]] });
             return (
               <g key={z.key} tabIndex={0} className="mg-hit" onPointerEnter={show} onPointerLeave={() => setTip(null)} onFocus={show} onBlur={() => setTip(null)} aria-label={`${z.key}: ${z.runs} runs from ${z.balls} balls`}>
-                <path d={`M${c},${c} L${p0} A${R},${R} 0 0 ${side < 0 ? 1 : 0} ${p1} Z`} fill={z.runs ? shade(0.15 + k * 0.85) : "#f3f5f0"} stroke="#fff" strokeWidth="2" />
-                <text x={m[0]} y={m[1] - 2} textAnchor="middle" className={`mg-area${k > 0.45 ? " on-dark" : ""}`}>{z.runs}</text>
-                <text x={m[0]} y={m[1] + 11} textAnchor="middle" className={`mg-area-name${k > 0.45 ? " on-dark" : ""}`}>{z.key}</text>
+                <path d={`M${c},${c} L${p0} A${R},${R} 0 0 ${side < 0 ? 1 : 0} ${p1} Z`} fill={z.runs ? shade(0.15 + k * 0.85) : "#161616"} stroke="#0b0b0b" strokeWidth="2" />
+                <text x={m[0]} y={m[1] - 2} textAnchor="middle" className={`mg-area${k > 0.3 ? " on-bright" : ""}`}>{z.runs}</text>
+                <text x={m[0]} y={m[1] + 11} textAnchor="middle" className={`mg-area-name${k > 0.3 ? " on-bright" : ""}`}>{z.key}</text>
               </g>
             );
           })}
-          <rect x={c - 5} y={c} width="10" height="40" rx="2" fill="#d9bf94" stroke="#fff" />
-          <circle cx={c} cy={c} r="5" fill="#0e0e10" stroke="#fff" strokeWidth="2" />
+          <rect x={c - 5} y={c} width="10" height="40" rx="2" fill="#d9bf94" stroke="#0b0b0b" />
+          <circle cx={c} cy={c} r="5" fill="#f4f4f1" stroke="#0b0b0b" strokeWidth="2" />
         </svg>
         <Tip tip={tip} width={300} />
       </div>
@@ -294,7 +294,7 @@ function Lengths({ balls }) {
             {r.cells.map((c) => {
               const k = max ? c.balls / max : 0;
               return (
-                <div key={c.line} role="cell" className={k > 0.5 ? "on-dark" : ""} style={{ background: c.balls ? shade(0.12 + k * 0.88) : "#f6f7f4" }}
+                <div key={c.line} role="cell" className={k > 0.3 ? "on-bright" : ""} style={{ background: c.balls ? shade(0.12 + k * 0.88) : "#161616" }}
                   title={c.balls ? `${r.label}, ${c.line}: ${c.balls} balls, ${c.runs} runs, ${c.wickets} wickets` : undefined}>
                   {c.balls ? <><b>{c.balls}</b><small>{c.economy.toFixed(1)}</small>{c.wickets > 0 && <em>{c.wickets}W</em>}</> : null}
                 </div>
@@ -329,7 +329,7 @@ function Pace({ balls, labelOf }) {
             return (
               <g key={p.id} tabIndex={0} className="mg-hit" onPointerEnter={show} onPointerLeave={() => setTip(null)} onFocus={show} onBlur={() => setTip(null)} aria-label={`Ball ${p.label}: ${p.kmh} km/h${p.wicket ? ", wicket" : ""}`}>
                 <circle cx={x(i)} cy={y(p.kmh)} r="12" fill="transparent" />
-                <circle cx={x(i)} cy={y(p.kmh)} r={p.wicket ? 8 : 4.5} fill={p.wicket ? C.wicket : C.second} stroke="#fff" strokeWidth="2" />
+                <circle cx={x(i)} cy={y(p.kmh)} r={p.wicket ? 8 : 4.5} fill={p.wicket ? C.wicket : C.second} stroke="#0b0b0b" strokeWidth="2" />
                 {p.wicket && <text x={x(i)} y={y(p.kmh) + 3.5} textAnchor="middle" className="mg-w">W</text>}
               </g>
             );

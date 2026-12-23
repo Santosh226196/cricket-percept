@@ -1,29 +1,35 @@
 """Percept-style live service: FastAPI + WebSocket.  Commands: bowl | auto | stop | discard."""
 import asyncio
+import atexit
 import hashlib
 import math
 import os
 import shutil
 import socket
 import subprocess
+import sys
+import threading
 import time
 
 import tempfile
 from collections import OrderedDict
 
 from fastapi import FastAPI, Request, WebSocket, WebSocketDisconnect
-from fastapi.responses import JSONResponse, Response
+from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.middleware.cors import CORSMiddleware
 
 from call import build_call
+from clip_store import ClipStore
 from features.ball_detection import analyse_clip, make_assist, make_detector
 from features.pose_detection.api import analyze_video as analyze_vision_video, info as vision_model_info
 from features.shot_detection import info as shot_model_info, model as shot_model, predict_video as predict_shot_video, training
 from lens import lens_tags
 from machines import make_machine
 from live_analysis import analyse_live_frames
+from over import BallFinder, Recording, video_seconds
 from remote import RemoteHub, normalize_code, normalize_role
 from source import make_source
+from turbo import Stopped, give_way, run_until, use_cores
 
 SOURCE = os.getenv('SOURCE', 'sample.mp4')
 AUTO_GAP = float(os.getenv('AUTO_GAP', '8'))
@@ -123,6 +129,26 @@ async def auto_loop():
         await publish({'type': 'status', 'state': 'idle', 'auto': False})
 
 
+def _warm_up():
+    """Load the models before the first ball: loading took part of its answer time."""
+    try:
+        import numpy as np
+        import players
+        use_cores()
+        blank = np.zeros((640, 640, 3), np.uint8)
+        players.detect_people(blank, [])
+        players.batter_hands(blank, [200, 100, 440, 600])
+        players.bat_boxes(blank)
+    except Exception:  # noqa: BLE001 - the first clip loads them instead
+        pass
+
+
+@app.on_event('startup')
+def warm_up():
+    if os.getenv('WARM_UP', '1') != '0':
+        threading.Thread(target=_warm_up, daemon=True).start()
+
+
 @app.get('/health')
 def health():
     return {
@@ -140,7 +166,8 @@ def health():
     }
 
 
-MAX_CLIP_BYTES = 250 * 1024 * 1024
+MAX_CLIP_BYTES = 3 * 1024 ** 3
+KEEP_FREE = 2 * 1024 ** 3        # disk space an upload must leave
 CLIP_EXT = {'video/mp4': '.mp4', 'video/quicktime': '.mov', 'video/webm': '.webm', 'video/x-matroska': '.mkv',
             'video/3gpp': '.3gp', 'application/octet-stream': '.mp4'}
 
@@ -151,16 +178,28 @@ def _run_ffmpeg_mp4(src: str, dst: str) -> tuple[bool, str]:
     """Transcode any clip to a browser-friendly MP4 (H.264/AAC, faststart)."""
     if not os.path.exists(FFMPEG):
         return False, 'ffmpeg is not installed on the service machine.'
+    # Only for watching: the analysis reads the video as filmed. So the copy is at
+    # most 1920 px long and made by the Mac's video chip when it can (4x faster).
+    chip = ['-c:v', 'h264_videotoolbox', '-b:v', '12M', '-allow_sw', '1']
+    soft = ['-c:v', 'libx264', '-preset', 'veryfast', '-crf', '23']
+    for coder in ([chip, soft] if sys.platform == 'darwin' else [soft]):
+        ok, reason = _ffmpeg_copy(src, dst, coder)
+        if ok:
+            break
+    return ok, reason
+
+
+def _ffmpeg_copy(src, dst, coder):
     cmd = [
-        FFMPEG, '-y', '-i', src,
+        FFMPEG, '-y', *(['-hwaccel', 'videotoolbox'] if 'h264_videotoolbox' in coder else []), '-i', src,
         '-map', '0:v:0', '-map', '0:a?',
-        '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '23',
+        *coder,
         '-pix_fmt', 'yuv420p',
         # Keep the phone's lens tags: they set the camera distance (lens.py).
         *[x for k, v in lens_tags(src).items() for x in ('-metadata', f'{k}={v}')],
         '-movflags', '+faststart+use_metadata_tags',
         '-c:a', 'aac', '-b:a', '128k',
-        '-vf', 'scale=trunc(iw/2)*2:trunc(ih/2)*2',
+        '-vf', "scale='trunc(iw*min(1,1920/max(iw,ih))/2)*2':'trunc(ih*min(1,1920/max(iw,ih))/2)*2'",
         dst,
     ]
     proc = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=300)
@@ -185,13 +224,15 @@ def _run_ffmpeg_mp4(src: str, dst: str) -> tuple[bool, str]:
 # Same bytes in → same track out. The track is a few KB, so caching it is cheap
 # and makes re-uploading a clip instant *and* byte-for-byte identical. The key
 # includes the detector setup; bump CACHE_VERSION when the engine maths changes.
-CACHE_VERSION = 'clip-v16-bat-reach'
+CACHE_VERSION = 'clip-v18-over'
 CLIP_CACHE = OrderedDict()
-CLIP_CACHE_MAX = 16
+CLIP_CACHE_MAX = 64
+CLIPS = ClipStore()
+atexit.register(CLIPS.clear)
 
 
-def clip_cache_key(body, start_seconds=0.0, end_seconds=None, camera_end=None, hand=None, side=None):
-    digest = hashlib.sha256(body).hexdigest()
+def clip_cache_key(clip, start_seconds=0.0, end_seconds=None, camera_end=None, hand=None, side=None):
+    digest = clip if isinstance(clip, str) else hashlib.sha256(clip).hexdigest()
     end_part = '' if end_seconds is None else f'{float(end_seconds):.3f}'
     setup = '|'.join([
         CACHE_VERSION,
@@ -209,40 +250,204 @@ def clip_cache_key(body, start_seconds=0.0, end_seconds=None, camera_end=None, h
     return digest + ':' + hashlib.sha256(setup.encode()).hexdigest()[:16]
 
 
-@app.post('/analyse-clip')
-async def analyse_clip_endpoint(request: Request, start_seconds: float = 0.0, end_seconds: float = None, nocache: bool = False, camera_end: str = None, hand: str = None, side: str = None):
-    """Raw video bytes in, ball pixel track out (same shape as the browser scan)."""
+def _no(reason, status):
+    return JSONResponse({'ok': False, 'reason': reason}, status_code=status)
+
+
+def _bad_window(start_seconds, end_seconds):
     if not math.isfinite(start_seconds) or start_seconds < 0 or start_seconds > 3600:
-        return JSONResponse({'ok': False, 'reason': 'Invalid analysis section start time.'}, status_code=400)
+        return _no('Invalid analysis section start time.', 400)
     if end_seconds is not None and (not math.isfinite(end_seconds) or end_seconds < 0 or end_seconds > 3600):
-        return JSONResponse({'ok': False, 'reason': 'Invalid analysis section end time.'}, status_code=400)
-    body = await request.body()
-    if not body:
-        return JSONResponse({'ok': False, 'reason': 'Empty upload.'}, status_code=400)
-    if len(body) > MAX_CLIP_BYTES:
-        return JSONResponse({'ok': False, 'reason': 'Clip is larger than 250 MB.'}, status_code=413)
+        return _no('Invalid analysis section end time.', 400)
+    return None
+
+
+async def _clip_from(request, clip=None):
+    """(clip id, None) for the uploaded or already stored video, or (None, refusal).
+    409 tells the app that this id is no longer here: send the video itself."""
     ctype = (request.headers.get('content-type') or '').split(';')[0].strip().lower()
-    if ctype and not (ctype.startswith('video/') or ctype == 'application/octet-stream'):
-        return JSONResponse({'ok': False, 'reason': 'Not a video upload.'}, status_code=415)
-    key = clip_cache_key(body, start_seconds, end_seconds, camera_end, hand, side)
+    path = fh = None
+    size = 0
+    try:
+        # Written to disk as it arrives: an over filmed in 4K is over a gigabyte.
+        async for part in request.stream():
+            if not part:
+                continue
+            if fh is None:
+                if ctype and not (ctype.startswith('video/') or ctype == 'application/octet-stream'):
+                    return None, _no('Not a video upload.', 415)
+                if shutil.disk_usage(tempfile.gettempdir()).free < KEEP_FREE + int(request.headers.get('content-length') or 0):
+                    return None, _no('Not enough free disk space on the computer for this video.', 507)
+                path = CLIPS.new_path(CLIP_EXT.get(ctype, '.mp4'))
+                fh = open(path, 'wb')
+            size += len(part)
+            if size > MAX_CLIP_BYTES:
+                return None, _no(f'Video is larger than {MAX_CLIP_BYTES // 1024 ** 3} GB. Film shorter parts.', 413)
+            await asyncio.to_thread(fh.write, part) if len(part) > 1 << 18 else fh.write(part)
+        if fh is None:
+            if not clip:
+                return None, _no('Empty upload.', 400)
+            return (clip, None) if CLIPS.has(clip) else (None, _no('clip-not-stored', 409))
+        fh.close()
+        done, path = path, None
+        return await asyncio.to_thread(CLIPS.adopt, done, None, ctype or 'video/mp4'), None
+    except OSError as exc:
+        return None, _no(f'Could not store the clip: {exc}', 507)
+    finally:
+        if fh and not fh.closed:
+            fh.close()
+        if path and os.path.exists(path):                 # refused, or the sender left halfway
+            os.unlink(path)
+
+
+async def _while_wanted(request, work, *args, own_stop=False):
+    """Run work(*args) in a thread; stop it once the browser has gone. With own_stop it
+    gets the event as stop=, otherwise it ends (Stopped) at its next still_wanted()."""
+    stop = threading.Event()
+    task = asyncio.create_task(asyncio.to_thread(work, *args, stop=stop) if own_stop
+                               else asyncio.to_thread(run_until, stop, work, *args))
+    while not task.done():
+        await asyncio.wait({task}, timeout=0.4)
+        if not stop.is_set() and await request.is_disconnected():
+            stop.set()
+    return await task
+
+
+@app.post('/clip')
+async def store_clip(request: Request):
+    """Keep a video for the calls that follow; they name it with ?clip=<id>."""
+    cid, bad = await _clip_from(request)
+    if bad:
+        return bad
+    with CLIPS.use(cid) as path:
+        return {'ok': True, 'clip': cid, 'seconds': await asyncio.to_thread(video_seconds, path)}
+
+
+class _ClipFile(FileResponse):
+    """The file is kept until the last byte has been sent."""
+
+    def __init__(self, cid, **kw):
+        self.held = CLIPS.use(cid)
+        super().__init__(self.held.__enter__(), media_type=CLIPS.type(cid), **kw)
+
+    async def __call__(self, scope, receive, send):
+        try:
+            await super().__call__(scope, receive, send)
+        finally:
+            self.held.__exit__(None, None, None)
+
+
+@app.get('/clip/{cid}')
+def stored_clip(cid: str):
+    """The stored video itself: a ball cut out of a long video, or a phone's recording."""
+    return _ClipFile(cid) if CLIPS.has(cid) else _no('clip-not-stored', 404)
+
+
+# ---------------------------------------------------------------- many balls in one video
+
+RECORDINGS, FINDERS = OrderedDict(), OrderedDict()
+QUIET = 120.0                     # s without a new piece: the phone is gone, so the recording is over
+
+
+def _finder(cid):
+    if cid not in FINDERS:
+        while len(FINDERS) >= 8:
+            FINDERS.popitem(last=False)[1].stop.set()
+        FINDERS[cid] = BallFinder(CLIPS, cid, RECORDINGS.get(cid)).begin()
+    return FINDERS[cid]
+
+
+@app.post('/balls')
+async def find_balls(clip: str):
+    """Start looking for every delivery in a stored video. Ask GET /balls/<id> what was found so far."""
+    if not CLIPS.has(clip):
+        return _no('clip-not-stored', 409)
+    return _finder(clip).state()
+
+
+@app.get('/balls/{cid}')
+async def balls_found(cid: str):
+    finder = FINDERS.get(cid)
+    if finder is None:
+        return _no('not-searched', 404)
+    rec = finder.recording
+    if rec and not rec.ended.is_set() and time.monotonic() - rec.touched > QUIET:
+        rec.end()
+    return finder.state()
+
+
+@app.delete('/balls/{cid}')
+async def stop_finding(cid: str):
+    finder = FINDERS.pop(cid, None)
+    if finder:
+        finder.stop.set()
+        if finder.recording:
+            finder.recording.end()
+    return {'ok': True}
+
+
+@app.post('/record')
+async def start_recording(type: str = 'video/mp4'):  # noqa: A002 - the query name
+    """A live recording that will arrive in pieces. Its balls are looked for while it is filmed."""
+    ctype = type.split(';')[0].strip().lower()
+    if ctype not in ('video/mp4', 'video/webm', 'video/quicktime', 'video/x-matroska'):
+        return _no('Not a video recording.', 415)
+    for old in [r for r in RECORDINGS.values() if time.monotonic() - r.touched > QUIET]:
+        old.end()
+    while len(RECORDINGS) >= 4:
+        RECORDINGS.popitem(last=False)[1].end()
+    rec = Recording(CLIPS, ctype, CLIP_EXT[ctype])
+    RECORDINGS[rec.id] = rec
+    _finder(rec.id)
+    return {'ok': True, 'clip': rec.id}
+
+
+@app.post('/record/{rid}')
+async def add_piece(rid: str, n: int, request: Request):
+    """Piece number n (0, 1, 2 …) of a live recording."""
+    rec = RECORDINGS.get(rid)
+    if rec is None:
+        return _no('recording-not-known', 404)
+    body = await request.body()
+    if rec.size + len(body) > MAX_CLIP_BYTES:
+        return _no('The recording is too long.', 413)
+    if not await asyncio.to_thread(rec.add, n, body):
+        return JSONResponse({'ok': False, 'reason': 'piece-missing', 'next': rec.next}, status_code=409)
+    return {'ok': True, 'next': rec.next}
+
+
+@app.post('/record/{rid}/end')
+async def end_recording(rid: str):
+    rec = RECORDINGS.pop(rid, None)
+    if rec is None:
+        return _no('recording-not-known', 404)
+    rec.end()
+    return {'ok': True}
+
+
+@app.post('/analyse-clip')
+async def analyse_clip_endpoint(request: Request, start_seconds: float = 0.0, end_seconds: float = None, nocache: bool = False, camera_end: str = None, hand: str = None, side: str = None, clip: str = None):
+    """Raw video bytes (or ?clip=<id>) in, ball pixel track out (same shape as the browser scan)."""
+    bad = _bad_window(start_seconds, end_seconds)
+    if bad:
+        return bad
+    cid, bad = await _clip_from(request, clip)
+    if bad:
+        return bad
+    key = clip_cache_key(cid, start_seconds, end_seconds, camera_end, hand, side)
     if not nocache:
         cached = CLIP_CACHE.get(key)
         if cached is not None:
             CLIP_CACHE.move_to_end(key)
             # Mark the hit so the app can say the report was reused, not recomputed.
-            return JSONResponse({**cached, 'cached': True})
-    tmp = tempfile.NamedTemporaryFile(suffix=CLIP_EXT.get(ctype, '.mp4'), delete=False)
+            return JSONResponse({**cached, 'cached': True, 'clip': cid})
     try:
-        tmp.write(body)
-        tmp.close()
-        result = await asyncio.to_thread(analyse_clip, tmp.name, detector, assist, start_seconds, end_seconds, camera_end)
+        with CLIPS.use(cid) as path:
+            result = await _while_wanted(request, analyse_clip, path, detector, assist, start_seconds, end_seconds, camera_end)
+    except Stopped:
+        return _no('The browser stopped waiting.', 499)
     except Exception as exc:  # noqa: BLE001 - always answer with JSON the app understands
-        return JSONResponse({'ok': False, 'reason': f'Engine error: {exc}'}, status_code=500)
-    finally:
-        try:
-            os.unlink(tmp.name)
-        except OSError:
-            pass
+        return _no(f'Engine error: {exc}', 500)
     if isinstance(result, dict):
         result = {
             **result,
@@ -256,40 +461,29 @@ async def analyse_clip_endpoint(request: Request, start_seconds: float = 0.0, en
             CLIP_CACHE.move_to_end(key)
             while len(CLIP_CACHE) > CLIP_CACHE_MAX:
                 CLIP_CACHE.popitem(last=False)
+        result = {**result, 'clip': cid}
     return result
 
 
 @app.post('/predict-shot')
-async def predict_shot_endpoint(request: Request, start_seconds: float = 0.0, end_seconds: float = None):
+async def predict_shot_endpoint(request: Request, start_seconds: float = 0.0, end_seconds: float = None, clip: str = None):
     """Classify batting shot from uploaded video clip/window. Optional ML feature."""
-    if not math.isfinite(start_seconds) or start_seconds < 0 or start_seconds > 3600:
-        return JSONResponse({'ok': False, 'reason': 'Invalid analysis section start time.'}, status_code=400)
-    if end_seconds is not None and (not math.isfinite(end_seconds) or end_seconds < 0 or end_seconds > 3600):
-        return JSONResponse({'ok': False, 'reason': 'Invalid analysis section end time.'}, status_code=400)
-    body = await request.body()
-    if not body:
-        return JSONResponse({'ok': False, 'reason': 'Empty upload.'}, status_code=400)
-    if len(body) > MAX_CLIP_BYTES:
-        return JSONResponse({'ok': False, 'reason': 'Clip is larger than 250 MB.'}, status_code=413)
-    ctype = (request.headers.get('content-type') or '').split(';')[0].strip().lower()
-    if ctype and not (ctype.startswith('video/') or ctype == 'application/octet-stream'):
-        return JSONResponse({'ok': False, 'reason': 'Not a video upload.'}, status_code=415)
-    tmp = tempfile.NamedTemporaryFile(suffix=CLIP_EXT.get(ctype, '.mp4'), delete=False)
+    bad = _bad_window(start_seconds, end_seconds)
+    if bad:
+        return bad
+    cid, bad = await _clip_from(request, clip)
+    if bad:
+        return bad
     try:
-        tmp.write(body)
-        tmp.close()
-        result = await asyncio.to_thread(predict_shot_video, tmp.name, start_seconds, end_seconds)
+        with CLIPS.use(cid) as path:
+            await asyncio.to_thread(give_way)                    # the ball analysis goes first
+            return await _while_wanted(request, predict_shot_video, path, start_seconds, end_seconds)
+    except Stopped:
+        return _no('The browser stopped waiting.', 499)
     except Exception as exc:  # noqa: BLE001
-        return JSONResponse({'ok': False, 'reason': f'Shot model error: {exc}'}, status_code=500)
-    finally:
-        try:
-            os.unlink(tmp.name)
-        except OSError:
-            pass
-    return result
+        return _no(f'Shot model error: {exc}', 500)
 
 
-# ── Train the shot model on your own clips (local only) ─────────────────────
 @app.get('/training/status')
 def training_status():
     return {**training.status(), 'classes': training.classes()}
@@ -354,70 +548,50 @@ def training_use(head: str = 'base'):
 
 
 @app.post('/detect-pose')
-async def detect_pose_endpoint(request: Request, start_seconds: float = 0.0, end_seconds: float = None, max_frames: int = 120, striker_end: str = None, debug: bool = False):
+async def detect_pose_endpoint(request: Request, start_seconds: float = 0.0, end_seconds: float = None, max_frames: int = 120, striker_end: str = None, debug: bool = False, clip: str = None):
     """Player boxes, ball candidates and pose bones for the selected window."""
-    if not math.isfinite(start_seconds) or start_seconds < 0 or start_seconds > 3600:
-        return JSONResponse({'ok': False, 'reason': 'Invalid analysis section start time.'}, status_code=400)
-    if end_seconds is not None and (not math.isfinite(end_seconds) or end_seconds < 0 or end_seconds > 3600):
-        return JSONResponse({'ok': False, 'reason': 'Invalid analysis section end time.'}, status_code=400)
+    bad = _bad_window(start_seconds, end_seconds)
+    if bad:
+        return bad
+    cid, bad = await _clip_from(request, clip)
+    if bad:
+        return bad
     max_frames = max(1, min(int(max_frames), 240))
-    body = await request.body()
-    if not body:
-        return JSONResponse({'ok': False, 'reason': 'Empty upload.'}, status_code=400)
-    if len(body) > MAX_CLIP_BYTES:
-        return JSONResponse({'ok': False, 'reason': 'Clip is larger than 250 MB.'}, status_code=413)
-    ctype = (request.headers.get('content-type') or '').split(';')[0].strip().lower()
-    if ctype and not (ctype.startswith('video/') or ctype == 'application/octet-stream'):
-        return JSONResponse({'ok': False, 'reason': 'Not a video upload.'}, status_code=415)
-    tmp = tempfile.NamedTemporaryFile(suffix=CLIP_EXT.get(ctype, '.mp4'), delete=False)
     try:
-        tmp.write(body)
-        tmp.close()
-        result = await asyncio.to_thread(
-            analyze_vision_video, tmp.name, start_seconds, end_seconds, max_frames, detector,
-            striker_end, debug,
-        )
+        with CLIPS.use(cid) as path:
+            return await _while_wanted(request, analyze_vision_video, path, start_seconds, end_seconds, max_frames,
+                                       detector, striker_end, debug, own_stop=True)
+    except Stopped:
+        return _no('The browser stopped waiting.', 499)
     except Exception as exc:  # noqa: BLE001
-        return JSONResponse({'ok': False, 'reason': f'Vision engine error: {exc}'}, status_code=500)
-    finally:
-        try:
-            os.unlink(tmp.name)
-        except OSError:
-            pass
-    return result
+        return _no(f'Vision engine error: {exc}', 500)
 
 
 @app.post('/convert-video')
-async def convert_video_endpoint(request: Request):
-    """Convert an uploaded video (e.g. MOV/HEVC/ProRes) to browser-playable MP4."""
-    body = await request.body()
-    if not body:
-        return JSONResponse({'ok': False, 'reason': 'Empty upload.'}, status_code=400)
-    if len(body) > MAX_CLIP_BYTES:
-        return JSONResponse({'ok': False, 'reason': 'Clip is larger than 250 MB.'}, status_code=413)
-    ctype = (request.headers.get('content-type') or '').split(';')[0].strip().lower()
-    src = tempfile.NamedTemporaryFile(suffix=CLIP_EXT.get(ctype, '.mp4'), delete=False)
+async def convert_video_endpoint(request: Request, clip: str = None):
+    """A browser-playable MP4 copy of a video (e.g. MOV/HEVC/ProRes), for watching only."""
+    cid, bad = await _clip_from(request, clip)
+    if bad:
+        return bad
     dst = tempfile.NamedTemporaryFile(suffix='.mp4', delete=False)
     dst.close()
     try:
-        src.write(body)
-        src.close()
-        ok, reason = await asyncio.to_thread(_run_ffmpeg_mp4, src.name, dst.name)
+        with CLIPS.use(cid) as path:
+            ok, reason = await asyncio.to_thread(_run_ffmpeg_mp4, path, dst.name)
         if not ok:
-            return JSONResponse({'ok': False, 'reason': reason}, status_code=422)
+            return _no(reason, 422)
         with open(dst.name, 'rb') as fh:
             data = fh.read()
         return Response(content=data, media_type='video/mp4', headers={'X-Video-Converted': '1'})
     except subprocess.TimeoutExpired:
-        return JSONResponse({'ok': False, 'reason': 'Video conversion timed out.'}, status_code=504)
+        return _no('Video conversion timed out.', 504)
     except Exception as exc:  # noqa: BLE001
-        return JSONResponse({'ok': False, 'reason': f'Video conversion error: {exc}'}, status_code=500)
+        return _no(f'Video conversion error: {exc}', 500)
     finally:
-        for p in (src.name, dst.name):
-            try:
-                os.unlink(p)
-            except OSError:
-                pass
+        try:
+            os.unlink(dst.name)
+        except OSError:
+            pass
 
 
 @app.get('/local-ip')

@@ -128,11 +128,13 @@ def find_wicket(images, region, heights, need=2, cropped=False):
     x1, y1 = min(W, int(region[2])), min(H, int(region[3]))
     if x1 - x0 < 20 or y1 - y0 < 20:
         return None
-    # About 120 px of stump is plenty; larger only costs time.
-    k = min(1.0, 120.0 / float(np.median(heights)))
+    # About 120 px of stump is plenty; larger only costs time. Smaller ones (1080p
+    # video) are enlarged: their stumps stand 8-10 px apart, and in whole-pixel
+    # steps that alone put the wicket a tenth nearer or further than it is.
+    k = min(2.0, 120.0 / float(np.median(heights)))
     cuts = [f[y0:y1, x0:x1] for f in frames]
-    if k < 0.9:
-        cuts = [cv2.resize(c, None, fx=k, fy=k, interpolation=cv2.INTER_AREA) for c in cuts]
+    if k < 0.9 or k > 1.1:
+        cuts = [cv2.resize(c, None, fx=k, fy=k, interpolation=cv2.INTER_AREA if k < 1 else cv2.INTER_CUBIC) for c in cuts]
     else:
         k = 1.0
     labs = [cv2.cvtColor(c, cv2.COLOR_BGR2LAB).astype(np.float32) for c in cuts]
@@ -221,9 +223,10 @@ def find_wicket(images, region, heights, need=2, cropped=False):
     if not 0.97 * min(heights) * k <= size <= 1.03 * max(heights) * k:
         return None
     seen_n = int(sum(strong))
+    # Top and foot are good to a pixel or two each: a lot on a stump only 65 px tall.
     return {'top': top / k + y0, 'foot': (top + size if cropped else foot) / k + y0, 'tall': size / k,
             'x': [(float(x) + 0.5) / k - 0.5 + x0 for x in best['x']], 'cut': bool(cropped), 'step': tall * SPACING / STUMP_H / k, 'strong': strong, 'seen': seen_n,
-            'bars': best['bars'], 'error': round(max(0.02, 0.5 * abs(measured - tall) / tall), 3),
+            'bars': best['bars'], 'error': round(max(0.02, 2.5 * k / size, 0.5 * abs(measured - tall) / tall), 3),
             'confidence': round(min(0.97, 0.3 + 0.15 * seen_n + min(0.22, best['score'] / 90)), 2)}
 
 

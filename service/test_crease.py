@@ -94,6 +94,23 @@ class Creases(unittest.TestCase):
         self.assertLessEqual(r['striker']['confidence'], 0.4)
         self.assertIsNone(r['wickets']['striker'])
 
+    def test_small_stumps_say_they_are_rougher(self):
+        """65 px stumps, as in 1080p phone video: a pixel or two at each end is already 4 %."""
+        dist, off = 16.4, []
+        for shift in (0.0, 0.25, 0.5, 0.75):
+            im = np.full((300, 400, 3), (40, 60, 45), np.uint8)
+            tall, foot = F * C.STUMP_H / dist, 220
+            for i in (-1, 0, 1):
+                x, half = 200 + shift + i * F * C.SPACING / dist, F * C.STUMP_D / dist / 2
+                quad = np.array([[x - half, foot - tall], [x + half, foot - tall], [x + half, foot], [x - half, foot]])
+                cv2.fillConvexPoly(im, np.round(quad * 16).astype(np.int32), (90, 160, 215), cv2.LINE_AA, 4)
+            im = cv2.GaussianBlur(im, (3, 3), 0)
+            got = C.find_wicket([im], (0, 0, 400, 300), np.geomspace(0.8, 1.25, 7) * tall)
+            self.assertIsNotNone(got)
+            off.append(abs(got['tall'] / tall - 1))
+            self.assertGreaterEqual(got['error'], 0.035)
+        self.assertLess(max(off), 0.05, off)
+
     def test_two_wickets_fix_the_camera(self):
         cam = read(scene(paint=0))['camera']
         self.assertAlmostEqual(cam['height'], 1.6, delta=0.12)

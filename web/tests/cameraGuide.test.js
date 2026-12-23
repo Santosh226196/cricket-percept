@@ -1,7 +1,7 @@
 // Live-camera placement guide: steady, level, light; pitch advice.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { frameStats, guideState, motionBetween, rollFromGravity } from "../src/lib/cameraGuide.js";
+import { frameStats, guideShape, guideState, motionBetween, rollFromGravity } from "../src/lib/cameraGuide.js";
 
 /** Synthetic view down a pitch: green grass, beige strip narrowing upward. */
 function view({ w = 96, h = 54, shift = 0, dark = false } = {}) {
@@ -54,4 +54,21 @@ test("phone level from gravity in portrait and landscape, either sign convention
   assert.equal(rollFromGravity({ x: 0.1, y: 0.2 }, 0), null, "lying flat");
   assert.equal(rollFromGravity({}, 0), null);
   assert.equal(motionBetween(null, new Uint8Array(2)), Infinity);
+});
+
+test("the guide sits where the stumps and batter stand in clips that measure well", () => {
+  // Share of the picture height, from 16 upright phone clips: [far stumps' feet, batter's head].
+  const clips = [[0.63, 0.55], [0.63, 0.56], [0.64, 0.56], [0.70, 0.62], [0.70, 0.60], [0.70, 0.58], [0.71, 0.57], [0.71, 0.56], [0.70, 0.55]];
+  const { box, strip } = guideShape(1080, 1920);
+  const foot = strip[0][1] / 1920;
+  for (const [feet, head] of clips) {
+    assert.ok(Math.abs(foot - feet) < 0.06, `feet ${feet} vs ${foot}`);
+    assert.ok(Math.abs(box.y / 1920 - head) < 0.09, `head ${head} vs ${box.y / 1920}`);
+  }
+  for (const [w, h] of [[1080, 1920], [1920, 1080], [1280, 720]]) {
+    const g = guideShape(w, h);
+    assert.ok(g.box.y > 0 && g.box.x > 0 && g.box.y + g.box.h < h);
+    assert.ok(g.strip.every(([x, y]) => x > 0 && x < w && y > 0 && y < h), JSON.stringify(g.strip));
+    assert.ok(g.strip[2][0] - g.strip[3][0] > 3 * (g.strip[1][0] - g.strip[0][0]));
+  }
 });
