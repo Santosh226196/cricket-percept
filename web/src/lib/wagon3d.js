@@ -19,9 +19,7 @@ import { PITCH_M } from "./cricketMath.js";
 
 export const CONTACT_H = 0.8;          // typical bat-ball contact height (m), start of each line
 export const STUB_M = 9;               // length of a direction-only stub
-export const RUN_COLORS = {
-  0: "#94a3b8", 1: "#a78bfa", 2: "#d97706", 3: "#eab308", 4: "#f8fafc", 5: "#2563eb", 6: "#ef4444",
-};
+export const RUN_COLORS = { 0: "#9fb3a6", 1: "#ffffff", 2: "#8fc4ff", 3: "#8fc4ff", 4: "#d4f24a", 5: "#d4f24a", 6: "#ffb020" };
 
 const fin = (v) => typeof v === "number" && Number.isFinite(v);
 const norm = (a) => {
@@ -104,7 +102,13 @@ export function wagonShots(deliveries = [], { hand = "right", ropeM = 65, labelO
     const apexRaw = apexOf(d);
     const heightKnown = carryKnown && fin(apexRaw);
     const apex = heightKnown ? Math.max(CONTACT_H, apexRaw) : null;
-    const aerial = heightKnown && apex > 1.6;
+    // No measured height, but it left the ground: from the launch angle, or because a six has to fly.
+    const launch = d?.angles?.bat?.launchDeg;
+    const guess = !carryKnown || heightKnown ? null
+      : fin(launch) && launch > 8 ? (carry * Math.tan((Math.min(launch, 70) * Math.PI) / 180)) / 4
+      : runs === 6 ? carry * 0.16 : null;
+    const top = heightKnown ? apex : guess != null ? Math.max(CONTACT_H, guess) : null;
+    const aerial = top != null && top > 1.6;
     const reach = carryKnown ? carry : STUB_M;
     const scale = boundaryDistance(angle, ropeM) / ropeM;      // metres → drawn metres on this ray
 
@@ -118,7 +122,7 @@ export function wagonShots(deliveries = [], { hand = "right", ropeM = 65, labelO
       if (aerial) {
         // Parabola from the contact height through the apex to the ground.
         // Peak at mid-carry: y(0.5) = apex, y(1) = 0.
-        const a = (apex - CONTACT_H * 0.5) / 0.25;
+        const a = (top - CONTACT_H * 0.5) / 0.25;
         y = Math.max(0.05, CONTACT_H * (1 - u) + a * u * (1 - u));
       } else {
         y = Math.max(0.06, CONTACT_H * Math.max(0, 1 - u * 6));   // drops to the turf in the first metres
@@ -171,4 +175,21 @@ export function wagonSummary(shots = []) {
     if (x.carryKnown) s.measuredCarry += 1;
   }
   return s;
+}
+
+/** The nine areas of the 3D wheel (hand-relative degrees, + = off side). */
+export const AREAS_3D = [
+  [-150, -90, "Fine leg"], [-90, -60, "Square leg"], [-60, -30, "Mid-wicket"], [-30, -12, "Mid-on"],
+  [-12, 12, "Straight"], [12, 30, "Mid-off"], [30, 60, "Cover"], [60, 90, "Point"], [90, 150, "Third man"],
+];
+
+/** Runs and shots in each area; the arc behind the keeper counts to its nearer side. */
+export function zoneRuns(shots = []) {
+  const areas = AREAS_3D.map(([lo, hi, name]) => ({ lo, hi, name, runs: 0, shots: 0 }));
+  for (const s of shots) {
+    const a = Math.max(-149.9, Math.min(149.9, norm(s.angle)));
+    const z = areas.find((q) => a >= q.lo && a < q.hi);
+    z.shots += 1; z.runs += s.runs > 0 ? s.runs : 0;
+  }
+  return areas;
 }

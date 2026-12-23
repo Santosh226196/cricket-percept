@@ -1,13 +1,19 @@
 // clipAnalysis.js — pixel tracks of one clip in, one validated ball out.
 // The app and the tests run this same function, so every fallback and every
 // validation rule here is covered. Pure: no DOM, no React.
-import { PITCH_M } from "./cricketMath.js";
-import { regionForAngle, trackToWorld } from "./pitch.js";
+import { batSpeed3d } from "./biomech.js";
+import { BALL_D, PITCH_M, TENNIS_DRAG_K } from "./cricketMath.js";
+import { groundDepth, regionForAngle, trackToWorld } from "./pitch.js";
+import { fitDepthAt } from "./depth.js";
+import { calibrateFromStumps } from "./crease.js";
+import { fitFlight, flightErrors } from "./flightFit.js";
 import { analyseTracks } from "./delivery.js";
 import { camForEnd, detectCameraEnd, resolveCameraEnd } from "./cameraEnd.js";
 import { cleanPixelTrack, contactTimeOf, stitchTracks } from "./trackGuard.js";
 import { batterMotion } from "./batterMotion.js";
 import { applyPlausibilityGate } from "./plausibility.js";
+import { nameShot } from "./battingCharts.js";
+import { estimateRuns } from "./match.js";
 
 // Bat contact happens at the striker (z ≈ 0–3 m). A shot that starts on the
 // bowler's half means the clip was reconstructed from the wrong camera end.
@@ -111,6 +117,139 @@ export function calibrateFromBatter(players, camC, height) {
   return { ...camC, f, tiltDeg, calibrated: "batter" };
 }
 
+/** A phone's main camera (26-27 mm equivalent) as a share of the long side in pixels. */
+const PHONE_FOCAL = 0.78;
+
+const TENNIS_BALL_D = 0.067;   // the yellow-green ball the colour path follows (m)
+
+/**
+ * Same calibration when the clip says which lens filmed it: the focal length is
+ * known, so the batter's height gives how far away the camera stood instead of
+ * the other way round. Nets are short: a camera 10 m from the batter read as
+ * 24 m away makes every speed more than twice too high.
+ */
+export function calibrateFromLens(lens, players, camC, height) {
+  const b = players?.batter, f = lens?.focalPx;
+  if (!b || !(f > 200) || !(players.detector === "yolo" || players.detector === "hog")) return null;
+  const hPx = b[3] - b[1];
+  if (!(hPx > height * 0.03 && hPx < height * 0.7)) return null;
+  const pxm = hPx / PERSON_H, dist = f / pxm;
+  if (!(dist > 4 && dist < 60)) return null;
+  const horizon = b[3] - pxm * (camC.height ?? 1.6);
+  const tiltDeg = (Math.atan((camC.cy - horizon) / f) * 180) / Math.PI;
+  if (!(tiltDeg > -25 && tiltDeg < 45)) return null;
+  return { ...camC, f, tiltDeg, z0: STRIKER_Z - camC.facing * dist, batterDist: dist, calibrated: "lens" };
+}
+
+/**
+ * Ball sizes that agree with the two distances the picture fixes far better than
+ * a 15 px ball can: it bounces on the ground (its pixel row gives the distance)
+ * and it meets the bat at the batter. Size still gives the speed towards or away
+ * from the camera; each stretch is only shifted, never rescaled, onto its anchor.
+ * An anchor that disagrees with the size by more than 40 % is not used.
+ */
+export function anchorPathDepth(pts, camC, { bounceT = null, contactT = null, landT = null } = {}) {
+  const ts = pts.map((p) => p.t);
+  const size = pts.map((p) => (camC.f * TENNIS_BALL_D) / Math.max(1, p.d));
+  // A stretch too short to measure its own speed shares the line next to it.
+  const knots = [Number.isFinite(bounceT) && bounceT - ts[0] >= 0.25 ? bounceT : null, contactT,
+    Number.isFinite(landT) && Number.isFinite(contactT) && landT - contactT >= 0.25 ? landT : null];
+  const fit = pts.length >= 6 ? fitDepthAt(ts, size, knots) : null;
+  const depth = (t, i) => (fit ? fit.predict(t) : size[i]);
+  const anchor = (t, target) => {
+    if (!Number.isFinite(t)) return null;
+    const i = ts.reduce((b, q, k) => (Math.abs(q - t) < Math.abs(ts[b] - t) ? k : b), 0);
+    const want = target(pts[i]), got = depth(ts[i], i);
+    return Math.abs(ts[i] - t) <= 0.05 && want > 0 && got > 0 && want / got > 0.6 && want / got < 1.4 ? { t, dz: want - got } : null;
+  };
+  const a = anchor(bounceT, (p) => groundDepth(p.v, camC));
+  const b = anchor(contactT, () => camC.batterDist);
+  const shift = (t) => {
+    if (!a || !b) return (a || b)?.dz ?? 0;
+    const k = Math.max(0, Math.min(1, (t - a.t) / (b.t - a.t)));
+    return a.dz + (b.dz - a.dz) * k;
+  };
+  const bySize = (i) => depth(ts[i], i) + shift(ts[i]);
+  // After the hit, a single flight through position and size replaces size alone.
+  const flight = shotFlight(pts, camC, { contactT, landT });
+  const lastIn = flight ? pts.reduce((k, p, i) => (p.t <= flight.until ? i : k), -1) : -1;
+  const carryOn = lastIn >= 0 ? flight.depth(ts[lastIn]) - bySize(lastIn) : 0;
+  return pts.map((p, i) => {
+    const z = !flight || p.t <= contactT ? bySize(i) : i <= lastIn ? flight.depth(p.t) : bySize(i) + carryOn;
+    return { ...p, d: (camC.f * BALL_D) / Math.max(0.5, z) };
+  });
+}
+
+/**
+ * The flight off the bat, over the longest stretch that one flight explains:
+ * a net or the ground ends it, and what comes after must not bend it.
+ */
+export function shotFlight(pts, camC, { contactT = null, landT = null } = {}) {
+  if (!Number.isFinite(contactT) || !(camC.batterDist > 1)) return null;
+  const end = Math.min(Number.isFinite(landT) ? landT : Infinity, pts[pts.length - 1].t);
+  for (const span of [0.8, 0.5, 0.35, 0.22, 0.14]) {
+    const until = Math.min(end, contactT + span);
+    if (span !== 0.14 && end < contactT + span * 0.7) continue;
+    const fit = fitFlight(pts.filter((p) => p.t <= until), camC, { t0: contactT, z0: camC.batterDist, ballD: TENNIS_BALL_D, drag: TENNIS_DRAG_K });
+    // Too short a look to tell its speed along the view: leave it to the size.
+    if (fit?.okPx && fit.vzSd <= 8) return { ...fit, until };
+  }
+  return null;
+}
+
+/** Sizes far off their neighbours (blur, a mesh in front) take the local median. */
+export function steadySizes(pts) {
+  return pts.map((p, i) => {
+    const near = pts.slice(Math.max(0, i - 3), i + 4).map((q) => q.d).sort((a, b) => a - b);
+    const mid = near[Math.floor(near.length / 2)];
+    return near.length >= 5 && mid >= 4 && (p.d < 0.72 * mid || p.d > 1.35 * mid) ? { ...p, d: mid } : p;
+  });
+}
+
+/**
+ * How firmly the ball's size fixes the shot direction: the same flight is read
+ * again from two halves of the size readings after contact. Returns the widest
+ * disagreement in degrees, or null when it cannot be tested.
+ */
+export function directionSpread(read, tracks, contactT) {
+  const base = read(tracks);
+  if (!Number.isFinite(base) || !Number.isFinite(contactT)) return null;
+  const half = (odd) => tracks.map((pts) => {
+    const after = pts.map((p, i) => i).filter((i) => pts[i].t > contactT);
+    const keep = after.filter((_, k) => k % 2 === odd);
+    if (keep.length < 4) return pts;
+    return pts.map((p, i) => {
+      if (!after.includes(i) || keep.includes(i)) return p;
+      const [a, b] = [...keep].sort((x, y) => Math.abs(x - i) - Math.abs(y - i));
+      return { ...p, d: (pts[a].d + pts[b].d) / 2 };
+    });
+  });
+  const off = [0, 1].map((k) => read(half(k))).filter(Number.isFinite)
+    .map((x) => Math.abs(((x - base + 540) % 360) - 180));
+  return off.length ? Math.max(...off) : null;
+}
+
+/**
+ * How far below level the line from the batter's shoulders to the ball is at
+ * contact (degrees). Read in the picture, so ball-size depth plays no part.
+ */
+export function batSlopeAtContact(pts, players, contactT, at = null) {
+  const near = (list) => (list || []).reduce((b, p) => (!b || Math.abs(p.t - contactT) < Math.abs(b.t - contactT) ? p : b), null);
+  // `at`: where the engine placed the contact between two frames.
+  const p = at && Number.isFinite(at.u) && Number.isFinite(at.v) ? { ...at, t: contactT } : near(pts), b = near(players?.batterTrack);
+  if (!Number.isFinite(contactT) || !p || Math.abs(p.t - contactT) > 0.03) return null;
+  const slope = (x, shoulderV) => Math.round((Math.atan2(p.v - shoulderV, Math.abs(p.u - x)) * 180) / Math.PI);
+  if (b?.box && Math.abs(b.t - contactT) <= 0.06) {
+    const [x1, y1, x2, y2] = b.box;
+    return y2 > y1 ? slope((x1 + x2) / 2, y1 + 0.2 * (y2 - y1)) : null;
+  }
+  // The person detector lost the batter here but the pose did not: shoulders
+  // and hips give the same angle (median 2° apart, 8° at most, on 14 net clips).
+  const j = near((players?.swing || []).filter((s) => [5, 6, 11, 12].every((k) => s.joints?.[k])));
+  if (!j || Math.abs(j.t - contactT) > 0.03) return null;
+  return slope((j.joints[11][0] + j.joints[12][0]) / 2, (j.joints[5][1] + j.joints[6][1]) / 2);
+}
+
 /** Ball size is no use for depth: tiny, or jumping more than 3x within the track. */
 function sizeUnreliable(pts) {
   const ds = pts.map((p) => p.d).filter((d) => d > 0).sort((a, b) => a - b);
@@ -135,7 +274,48 @@ function worldPointAt(worlds, t) {
 
 function runEnd(end, tracks, cam, pitchLen, opts, calib = null) {
   const camC0 = camForEnd(end, cam, pitchLen);
-  const camC = (calib && calibrateFromBatter(calib.players, camC0, calib.height)) || camC0;
+  const camC = (calib && ((calib.ballPath && calibrateFromStumps(calib.crease, calib.players, camC0, calib.height))
+    || (calib.ballPath && calibrateFromLens(calib.lens, calib.players, camC0, calib.height))
+    || calibrateFromBatter(calib.players, camC0, calib.height))) || camC0;
+  const bp = calib?.ballPath;
+  if (bp) {
+    // The whole path was seen and its bounce and contact times measured.
+    const toWorlds = (list) => list.map((pts) => (camC.calibrated === "lens"
+      ? trackToWorld(anchorPathDepth(pts, camC, bp), camC, { smoothHalf: 0, regularize: false })
+      : trackToWorld(pts, camC, { knots: [bp.bounceT, bp.contactT, bp.landT] }))).filter((wl) => wl.length >= 4);
+    const steady = tracks.map(steadySizes);
+    const ws = toWorlds(steady);
+    // A net is shorter than a pitch: the ball cannot start behind the camera.
+    const len = camC.calibrated === "lens" ? Math.min(pitchLen, Math.max(5, Math.abs(camC.z0))) : pitchLen;
+    const read = (wl) => analyseTracks(wl, { ...opts, pitchLen: len, pathMeasured: true, drag: TENNIS_DRAG_K });
+    const result = read(ws);
+    if (result.ok && camC.calibrated === "lens") {
+      result.ball.distanceFrom = camC.from === "stumps" ? "stumps" : "lens";
+      result.ball.lensAssumed = calib.lens?.assumed === true;
+    }
+    if (result.ok && result.ball.contact) {
+      const spread = directionSpread((list) => { const q = read(toWorlds(list)); return q.ok && q.ball.contact ? q.ball.angleDeg : null; }, steady, bp.contactT);
+      result.ball.directionSpreadDeg = spread == null ? null : Math.round(spread);
+      // Runs are replayed across this ball's own measured error.
+      const flight = camC.calibrated === "lens" ? shotFlight(steady[0], camC, bp) : null;
+      const errors = flight && flightErrors(flight);
+      if (errors && result.ball.shotResult) {
+        result.ball.shotFit = { missPx: Math.round(flight.rmsPx * 10) / 10, seconds: Math.round((flight.until - bp.contactT) * 100) / 100 };
+        result.ball.shotResult.errors = errors;
+        if (errors.angleDeg > 12 && result.ball.directionQuality?.ok !== false) {
+          result.ball.directionQuality = { ...(result.ball.directionQuality || {}), ok: false, approx: true, confidence: "low",
+            reason: `Direction could be about ${Math.round(errors.angleDeg)}° either way: only ${result.ball.shotFit.seconds} s of the shot was seen` };
+        }
+        const d = estimateRuns(result.ball.shotResult, { ropeM: opts.ropeM, fieldKey: opts.fieldKey });
+        Object.assign(result.ball, { runDetail: d, runs: d.runs, batterRuns: d.runs, dot: d.runs === 0 });
+      }
+      if (spread > 20 && result.ball.directionQuality?.ok !== false) {
+        result.ball.directionQuality = { ...(result.ball.directionQuality || {}), ok: false, approx: true, confidence: "low",
+          reason: `Direction could be about ${Math.round(spread)}° either way: the ball's size barely changes after contact` };
+      }
+    }
+    return { end, worlds: ws, cam: camC, result };
+  }
   const worlds = tracks.map((pts) => trackToWorld(pts, camC)).filter((wl) => wl.length >= 4);
   let run = { end, worlds, cam: camC, result: analyseTracks(worlds, { ...opts, pitchLen }) };
   // A low shot of a ball too small to size: place it on the ground plane from
@@ -194,14 +374,22 @@ function runEnd(end, tracks, cam, pitchLen, opts, calib = null) {
   return run;
 }
 
+/** What the full ball path says about the delivery before the batter met it. */
+export function deliveryRead(pts, bp) {
+  const end = Number.isFinite(bp.contactT) ? bp.contactT : pts[pts.length - 1].t;
+  const before = pts.filter((p) => p.t <= end);
+  return { bounced: Number.isFinite(bp.bounceT), reached: Number.isFinite(bp.contactT) || Boolean(bp.missed),
+    seenS: before.length >= 5 ? Math.round((before[before.length - 1].t - before[0].t) * 100) / 100 : 0 };
+}
+
 /**
  * @param res      { pts, alternatives:[{pts}], width, height } from either engine
- * @param opts     { cam, cameraEnd:"auto"|"bowler"|"batter", side, hand, pitchLen, ropeM, n, ms }
+ * @param opts     { cam, cameraEnd:"auto"|"bowler"|"batter", side, hand, pitchLen, ropeM, fieldKey, n, ms }
  * @returns {{ ok:true, ball, worlds } | { ok:false, reason }}
  *          ball carries camera, trackClean, sampleFps, contactT and its own fallbacks.
  */
 export function analyseClipTracks(res, {
-  cam = {}, cameraEnd = "auto", side = "bowling", hand = "right", pitchLen = PITCH_M, ropeM = 65, n, ms,
+  cam = {}, cameraEnd = "auto", side = "bowling", hand = "right", pitchLen = PITCH_M, ropeM = 65, fieldKey, n, ms,
   lockEnd = false,
 } = {}) {
   // lockEnd: the user films from one known end (the app records from the
@@ -233,14 +421,19 @@ export function analyseClipTracks(res, {
     .filter((p) => p.length >= 4);
   // Join the pieces of one ball path first (bounce blur, bat hiding the ball,
   // a dropped frame): one continuous path is what the analysis reads best.
-  const stitched = stitchTracks([main.pts, ...alts], { width: w, height: h });
+  // The engine's full path is already joined; other paths are other balls.
+  const ballPath = res.ballPath && (Number.isFinite(res.ballPath.contactT) || Number.isFinite(res.ballPath.bounceT)) ? res.ballPath : null;
+  const stitched = ballPath ? { joined: 1, tracks: [main.pts] } : stitchTracks([main.pts, ...alts], { width: w, height: h });
   const tracks = stitched.joined ? stitched.tracks.filter((p) => p.length >= 4) : [main.pts, ...alts];
   const camC = { ...cam, cx: w / 2, cy: h / 2 };
   // Batter-based camera calibration (person model only) and the hit time the
   // engine read from the batter's swing; see calibrateFromBatter.
   const pl = res.players;
   const calib = pl?.batter ? {
-    players: pl, height: h,
+    players: pl, height: h, ballPath, crease: res.crease,
+    // Sent through a chat app or an editor, a clip loses its lens details. A phone's
+    // main camera is then a far better guess than a camera a full pitch away.
+    lens: res.lens?.focalPx > 0 ? res.lens : ballPath ? { focalPx: PHONE_FOCAL * Math.max(w, h), assumed: true } : null,
     hitT: Number.isFinite(pl.contact?.t) ? pl.contact.t : Number.isFinite(pl.swingT) ? pl.swingT : null,
   } : null;
 
@@ -259,7 +452,7 @@ export function analyseClipTracks(res, {
   // The batter detector can confirm a soft contact that has no sharp turn in
   // the pixel track. Use its time, but never when it says the ball never
   // reached the batter. The shot splitter still bounce-checks it.
-  const measuredContact = pl && pl.ballReachedBatter !== false && Number.isFinite(pl.contact?.t)
+  const measuredContact = ballPath ? (ballPath.contactT ?? null) : pl && pl.ballReachedBatter !== false && Number.isFinite(pl.contact?.t)
     ? pl.contact.t
     : null;
   // A reliable person detector that says the ball never reached the batter is
@@ -271,11 +464,12 @@ export function analyseClipTracks(res, {
   // service, but here it must not be promoted to a measured bat strike either.
   const strikerUnverified = Boolean(pl) && (Boolean(pl.batterUnreliable) || !pl.batter);
   const timedByPerson = Number.isFinite(pl?.contact?.t) || Number.isFinite(pl?.swingT);
-  const noContact = Boolean(
+  const noContact = ballPath ? !Number.isFinite(ballPath.contactT) : Boolean(
     (pl?.batter && pl.ballReachedBatter === false && pl.batterPick?.reliable !== false) ||
     (strikerUnverified && !timedByPerson)
   );
-  const analysis = { side, hand, ropeM, n, ms, trackIsDelivery, contactT: measuredContact, noContact };
+  const analysis = { side, hand, ropeM, fieldKey, n, ms, trackIsDelivery, contactT: measuredContact, noContact,
+    bounceT: ballPath?.bounceT ?? null, landT: ballPath?.landT ?? null };
   let run = runEnd(endInfo.end, tracks, camC, pitchLen, analysis, calib);
 
   // Then re-read the end from every ball position before bat contact only.
@@ -406,8 +600,15 @@ export function analyseClipTracks(res, {
     sampleFps: sampleFps ? Math.round(sampleFps) : null,
     contactT: contactTimeOf(run.result.ball).t,
     trackClean: main.report,
+    // The ball was followed past the bat with no change of path: play and miss.
+    ...(ballPath?.missed ? { missed: true } : {}),
+    ...(ballPath && camera.end === "bowler" ? { batSlopeDeg: batSlopeAtContact(main.pts, pl, ballPath.contactT, { u: ballPath.contactU, v: ballPath.contactV }) } : {}),
     fallbacks: [...(endWarning || [])],
+    ...(res.crease ? { crease: res.crease } : {}),
+    // How much of the delivery itself was followed, and whether it bounced.
+    ...(ballPath ? { deliveryRead: deliveryRead(main.pts, ballPath) } : {}),
   };
+  if (ball.lensAssumed) ball.fallbacks.push({ id: "lens-assumed", level: "warn", label: "Speeds assume a normal phone camera", detail: "This file no longer says which lens filmed it, as happens after sharing or editing. If the video was zoomed in, speed, length and carry are wrong. Use the original file for the best result." });
   // Footwork and bat swing (Python engine only: it reports the batter's box
   // and the bat's position per frame), placed in the ball's own world.
   if (res.players && (res.players.batterTrack?.length || res.players.swing?.length)) {
@@ -422,9 +623,22 @@ export function analyseClipTracks(res, {
         contactT: moveContactT,
       });
       if (move) ball.batterMove = move;
+      // One bat speed everywhere: the 3D one, once the engine measured the bat's reach.
+      if (res.players.swing?.some((p) => Number.isFinite(p.reach)) && Number.isFinite(moveContactT)) {
+        ball.batSpeed = batSpeed3d(res.players.swing, res.players.contact?.t ?? moveContactT, ball);
+        if (move) ball.batterMove.batKmh = ball.batSpeed.kmh;
+      }
     } catch { /* footwork is extra: never lose the ball over it */ }
   }
-  if (res.players?.batter && sideNetRebound(ball, calib?.hitT, res.players.batter)) mirrorShot(ball);
+  if (res.players?.batter && sideNetRebound(ball, calib?.hitT, res.players.batter)) {
+    mirrorShot(ball);
+    // The runs were worked out toward the wrong side of the field.
+    if (ball.shotResult) {
+      ball.runDetail = estimateRuns(ball.shotResult, { ropeM, fieldKey });
+      ball.runs = ball.batterRuns = ball.runDetail.runs;
+      ball.dot = ball.runs === 0;
+    }
+  }
   // Delivery hidden from the shot by a gap: join it through the batter's swing.
   if (pl?.detector === "yolo" || pl?.detector === "hog") {
     try { graftDelivery(ball, run.worlds, calib?.hitT, { ...analysis, pitchLen }); } catch { /* delivery is extra */ }
@@ -438,6 +652,6 @@ export function analyseClipTracks(res, {
     ball.preContactCount = pts.filter((p) => Number.isFinite(p?.t) && p.t < contactTForCount - 0.02).length;
     ball.contactT = ball.contactT ?? contactTForCount;
   }
-  const gatedBall = applyPlausibilityGate(ball, { pitchLen, warnings: [...(ball.fallbacks || []), ...(res.warnings || [])] });
+  const gatedBall = nameShot(applyPlausibilityGate(ball, { pitchLen, warnings: [...(ball.fallbacks || []), ...(res.warnings || [])] }));
   return { ok: true, ball: gatedBall, worlds: run.worlds };
 }

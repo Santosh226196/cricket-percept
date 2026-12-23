@@ -164,9 +164,18 @@ export async function analyseOnServer(blob, { signal, timeoutMs = SERVER_ANALYSI
       width: res.width, height: res.height, scene: res.scene || null, scenes: res.scenes || null,
       cameraMotion: res.cameraMotion || null, wicket: res.wicket || null,
       players: res.players && !res.players.error ? res.players : null,
+      // Bounce, bat contact and landing read from the full ball path.
+      ballPath: res.ballPath || null,
+      lens: res.lens || null,
+      // Creases, stumps and camera position, each with its status.
+      crease: res.crease || null,
       analysisWindow: res.analysisWindow || null, tracksFound: res.tracksFound ?? null,
       // Candidate delivery windows from a long selected range (no single swing).
       candidates: Array.isArray(res.candidates) ? res.candidates : [],
+      // Deliveries the engine recognised in a long selection, and the one it
+      // analysed when there was only one.
+      delivery: res.delivery || null,
+      deliveries: Array.isArray(res.deliveries) ? res.deliveries : [],
     };
     if (res.partialSwingOnly) {
       return {

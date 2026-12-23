@@ -85,6 +85,12 @@ export function getField(key) {
   return FIELD_PRESETS[key] || FIELD_PRESETS[DEFAULT_FIELD];
 }
 
+/** The chosen field on this ground: nobody stands on or outside the rope. */
+export function placedField(key, ropeM = 65) {
+  const f = getField(key);
+  return { ...f, fielders: f.fielders.map((p) => ({ ...p, distance: Math.min(p.distance, Math.max(10, ropeM - 3)) })) };
+}
+
 /** Convert a hand-relative field position to physical ground metres.
  *  +x = a right-hander's off side. A left-hander's field is mirrored. */
 export function fielderMetres(fielder, hand = "right") {

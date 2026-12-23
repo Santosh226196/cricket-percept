@@ -18,6 +18,8 @@ import os
 import cv2
 import numpy as np
 
+from bat_track import follow_bat
+
 from config import vision_config
 
 DEFAULT_MODEL = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'models', 'yolo11n.pt')
@@ -266,6 +268,142 @@ def detect_bat_near(frame, batter_box, conf=0.15):
     return out
 
 
+BAT_MODEL = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'models', 'yolov8s-worldv2.pt')
+_bat_model = None
+_bat_error = ''
+
+
+def bat_boxes(picture, conf=0.05):
+    """Bat boxes [x1, y1, x2, y2, score] in a full-size close-up of the batter.
+
+    The larger model sees the bat through most of a swing when it is given source
+    pixels; most boxes are weak, so follow_bat() decides which ones are the bat.
+    """
+    global _bat_model, _bat_error
+    path = os.getenv('BAT_MODEL', '').strip() or BAT_MODEL
+    if path.lower() == 'off' or _bat_error or not os.path.exists(path):
+        return []
+    if _bat_model is None:
+        try:
+            from ultralytics import YOLO  # optional dependency
+            _bat_model = YOLO(path)
+        except Exception as exc:  # noqa: BLE001
+            _bat_error = str(exc)
+            return []
+    out = []
+    for res in _bat_model.predict(picture, conf=conf, classes=BAT_CLASSES, imgsz=640, verbose=False):
+        for box in getattr(res, 'boxes', []) or []:
+            out.append([*[float(v) for v in box.xyxy[0]], float(box.conf[0])])
+    return out
+
+
+def closeup_swing(times, batter_box, hires, centre_t, before, after, contact=None):
+    """The swing read from source pixels: hands, joints and the bat itself.
+
+    Same rows as swing_track(), or [] when the batter's hands were not found.
+    'bat' says where the direction came from: 'seen', 'contact', 'between' (two
+    sightings) or 'arms' (the forearms, when the bat was not found).
+    """
+    at = [i for i, t in enumerate(times) if centre_t - before <= t <= centre_t + after]
+    x1, y1, x2, y2 = batter_box[:4]
+    h, cx = y2 - y1, (x1 + x2) / 2
+    shots = hires.closeups(at, (cx - h, y1 - h * 0.55, cx + h, y2 + h * 0.15))
+    rows, boxes = [], []
+    for i in at:
+        if i not in shots:
+            continue
+        pic, ox, oy, k = shots[i]
+        if pic.size == 0:
+            continue
+        back = lambda p: [p[0] / k + ox, p[1] / k + oy]  # noqa: E731, B023
+        hands = batter_hands(pic, [(x1 - ox) * k, (y1 - oy) * k, (x2 - ox) * k, (y2 - oy) * k])
+        if hands is None:
+            continue
+        u, v = back((hands['u'], hands['v']))
+        rows.append({'t': times[i], 'hands': {**hands, 'u': u, 'v': v, 'joints': [j and back(j) for j in hands['joints']]}})
+        boxes.append([[*back(b[:2]), *back(b[2:4]), b[4]] for b in bat_boxes(pic)])
+    if len(rows) < 6:
+        return []
+    path = follow_bat([r['t'] for r in rows], [(r['hands']['u'], r['hands']['v']) for r in rows], boxes, h, contact,
+                      [r['hands']['joints'] for r in rows])
+    half, out = BAT_LEN_M / 2 * h / PERSON_M, []
+    for n, r in enumerate(rows):
+        hd, seen = r['hands'], path[n] if path else None
+        if seen:
+            mid = (hd['u'] + math.cos(seen[0]) * half, hd['v'] + math.sin(seen[0]) * half)
+        else:
+            mid = bat_from_hands(hd, None, batter_box)
+        if mid is not None:
+            row = {'t': round(r['t'], 4), 'u': mid[0], 'v': mid[1], 'src': 'pose', 'hands': [hd['u'], hd['v']],
+                   'joints': hd['joints'], 'bat': seen[1] if seen else 'arms'}
+            if seen and seen[1] == 'seen':
+                reach = bat_reach((hd['u'], hd['v']), seen[0], boxes[n])
+                if reach:
+                    row['reach'] = round(min(0.9, reach / (h / PERSON_M)), 3)
+            out.append(row)
+    return out
+
+
+def bat_reach(hands, angle, boxes):
+    """How far the bat is seen to reach from the hands along its direction, in pixels.
+
+    A bat pointing at the camera looks short. Taken from the detected box the
+    direction runs through; None when it runs through none.
+    """
+    dx, dy = math.cos(angle), math.sin(angle)
+    best = None
+    for x1, y1, x2, y2, score in boxes:
+        lo, hi = -math.inf, math.inf
+        for p, d, a, b in ((hands[0], dx, x1, x2), (hands[1], dy, y1, y2)):
+            if abs(d) < 1e-6:
+                if not a <= p <= b:
+                    lo, hi = 1, 0
+                continue
+            q = sorted(((a - p) / d, (b - p) / d))
+            lo, hi = max(lo, q[0]), min(hi, q[1])
+        if hi > max(0, lo) and (best is None or score > best[0]):
+            best = (score, hi)
+    return best[1] if best else None
+
+
+def batting_hand(rows, batter_box, centre_t, camera_end='bowler'):
+    """Right- or left-hander, from the way the batter faces while waiting.
+
+    A batter stands side-on: seen from the bowler's end a right-hander faces the
+    left of the picture and a left-hander the right. Nose against ears, hands
+    against hips, shoulders against hips and bent knees each say which way; the
+    pose model's own left/right labels are not used (it swaps them side-on).
+    Returns {'hand', 'confidence', 'frames', 'cues'} or None when they disagree.
+    """
+    if not rows or not batter_box or centre_t is None or camera_end not in (None, 'bowler', 'batter'):
+        return None
+    h = max(1.0, batter_box[3] - batter_box[1])
+    cues = {'face': [], 'hands': [], 'lean': [], 'knees': []}
+    frames = 0
+    for r in rows:
+        j = r.get('joints')
+        if not j or r['t'] > centre_t - 0.08:          # the swing turns the body round
+            continue
+        frames += 1
+        mid = lambda a, b: (np.mean([j[i][0] for i in (a, b) if j[i]]) if j[a] or j[b] else None)  # noqa: E731, B023
+        ears, shoulders, hips, knees, ankles = mid(3, 4), mid(5, 6), mid(11, 12), mid(13, 14), mid(15, 16)
+        for name, front, back in (('face', j[0] and j[0][0], ears), ('hands', r['hands'][0], hips), ('lean', shoulders, hips),
+                                  ('knees', knees, None if hips is None or ankles is None else (hips + ankles) / 2)):
+            if front is not None and back is not None:
+                cues[name].append((front - back) / h)
+    votes = {}
+    for name, vals in cues.items():
+        if len(vals) >= 6 and abs(np.median(vals)) > 0.01:
+            left = float(np.mean([v < 0 for v in vals]))
+            if max(left, 1 - left) >= 0.7:
+                votes[name] = 'left' if left >= 0.5 else 'right'
+    faces = set(votes.values())
+    if len(votes) < 3 or len(faces) != 1:
+        return None
+    hand = 'right' if (faces == {'left'}) == (camera_end != 'batter') else 'left'
+    return {'hand': hand, 'confidence': 'high' if len(votes) == 4 else 'medium', 'frames': frames, 'cues': sorted(votes)}
+
+
 POSE_MODEL = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'models', 'yolo11n-pose.pt')
 _pose = None
 _pose_error = ''
@@ -338,7 +476,9 @@ def batter_hands(frame, batter_box, min_conf=0.3):
             dv += k[wi][1] - k[e][1]
     n = math.hypot(du, dv)
     return {'u': hu + cx1, 'v': hv + cy1, 'du': du / n if n > 1e-6 else 0.0, 'dv': dv / n if n > 1e-6 else 0.0,
-            'conf': round(sum(p[2] for p in wr) / len(wr), 2)}
+            'conf': round(sum(p[2] for p in wr) / len(wr), 2),
+            # Every joint the model was sure of, for replaying the batter's movement.
+            'joints': [[p[0] + cx1, p[1] + cy1] if p[2] >= min_conf else None for p in k]}
 
 
 def bat_from_hands(hands, bat_box, batter_box):
@@ -435,6 +575,18 @@ def _dedupe_boxes(boxes):
     return out
 
 
+def _same_person(b, ref):
+    """Match score of a box with a known person's box; 0 when it cannot be them."""
+    o = _box_iou(b, ref)
+    (bx, by), (rx, ry) = _box_center(b), _box_center(ref)
+    d = math.hypot(bx - rx, by - ry)
+    h = max(16.0, min(ref[3] - ref[1], b[3] - b[1]))
+    if o < 0.2 and d > 0.6 * h:
+        return 0.0
+    feet = abs(b[3] - ref[3]) / h                # two overlapping people differ at the feet
+    return o + max(0.0, 1.0 - d / (1.5 * h)) + 0.5 * max(0.0, 1.0 - 8.0 * feet) + 0.001
+
+
 def _cluster_people(people_by_time):
     """Group detections of the same person across frames into tracks.
 
@@ -443,24 +595,30 @@ def _cluster_people(people_by_time):
     """
     clusters = []
     for t, boxes in people_by_time:
-        for b in _dedupe_boxes(boxes):
-            best, best_s = None, -1.0
-            for cl in clusters:
-                mb = cl['box']
-                o = _box_iou(b, mb)
-                d = math.hypot(_box_center(b)[0] - _box_center(mb)[0], _box_center(b)[1] - _box_center(mb)[1])
-                h = max(16.0, min(mb[3] - mb[1], b[3] - b[1]))
-                if o < 0.2 and d > 0.6 * h:
-                    continue
-                s = o + max(0.0, 1.0 - d / (1.5 * h)) + 0.001 * float(b[4] if len(b) > 4 else 0.0)
-                if s > best_s:
-                    best_s, best = s, cl
-            if best is None:
+        boxes = _dedupe_boxes(boxes)
+        # One person has one box per frame. Matching each box on its own let a
+        # wicketkeeper overlapping the batter fall into the batter's track, and
+        # the median box then sat on the keeper.
+        pairs = []
+        for bi, b in enumerate(boxes):
+            for ci, cl in enumerate(clusters):
+                s = max(_same_person(b, cl['box']), _same_person(b, cl['det'][-1][1]))
+                if s > 0:
+                    pairs.append((s, bi, ci))
+        pairs.sort(key=lambda p: -p[0])
+        used_b, used_c = set(), set()
+        for _, bi, ci in pairs:
+            if bi in used_b or ci in used_c:
+                continue
+            used_b.add(bi)
+            used_c.add(ci)
+            cl = clusters[ci]
+            cl['det'].append((t, boxes[bi]))
+            arr = np.array([d[1][:4] for d in cl['det']], dtype=float)
+            cl['box'] = [float(v) for v in np.median(arr, axis=0)]
+        for bi, b in enumerate(boxes):
+            if bi not in used_b:
                 clusters.append({'box': [float(v) for v in b[:4]], 'det': [(t, b)]})
-            else:
-                best['det'].append((t, b))
-                arr = np.array([d[1][:4] for d in best['det']], dtype=float)
-                best['box'] = [float(v) for v in np.median(arr, axis=0)]
     return clusters
 
 
@@ -650,6 +808,28 @@ def _candidate_scores(clusters, norm_frames, idx, ball_pts, frame_w, frame_h, ca
     return cands
 
 
+def _in_front_of(best, pool):
+    """The batter when `best` may be the wicketkeeper standing behind him.
+
+    Seen from behind the bowler, both are at the far end and often overlap, and
+    the ball ends up nearer the keeper. The feet settle it: the batter stands
+    closer to the camera, so his feet are lower in the picture.
+    """
+    while True:
+        h = max(1.0, best['box'][3] - best['box'][1])
+        front = []
+        for c in pool:
+            ch = c['box'][3] - c['box'][1]
+            lower = (c['box'][3] - best['box'][3]) / h
+            apart = max(c['box'][0] - best['box'][2], best['box'][0] - c['box'][2], 0.0) / h
+            if (c is not best and not c['static'] and 0.03 < lower < 0.6 and apart < 0.8
+                    and 0.75 < ch / h < 1.6 and c['freq'] >= 0.35 * best['freq']):
+                front.append(c)
+        if not front:
+            return best
+        best = max(front, key=lambda c: c['box'][3])
+
+
 def _pick_batter(people_by_time, ball_pts, norm_frames, idx, frame_w, frame_h, camera_end=None,
                  colors=None, bats_allowed=False):
     """Choose the batter, returning (median box in working px, debug dict)."""
@@ -715,6 +895,14 @@ def _pick_batter(people_by_time, ball_pts, norm_frames, idx, frame_w, frame_h, c
         pool = accepted or cands
     pool.sort(key=lambda c: -c['score'])
     best = pool[0]
+    if camera_end == 'bowler':
+        striker = _in_front_of(best, pool)
+        if striker is not best:
+            best['reason'] = (best['reason'] + '; ' if best['reason'] else '') + 'stands behind the batter: wicketkeeper'
+            best['role'] = 'keeper'
+            striker['reason'] = (striker['reason'] + '; ' if striker['reason'] else '') + 'in front of the keeper'
+            best = striker
+            pool = [best] + [c for c in pool if c is not best]
     # Confidence is a selection quality signal, NOT a calibrated probability.
     # A clear runner-up gap, repeated detections, bat overlap and visible motion
     # all make the pick less likely to be a bowler/fielder/printed figure.
@@ -875,7 +1063,8 @@ def swing_track(colors, times, batter_box, centre_t, ball_pts, window=0.4, bats_
             mid = bat_from_hands(hands, bat, batter_box) if hands else None
             if mid is not None:
                 out.append({'t': round(t, 4), 'u': mid[0], 'v': mid[1], 'src': 'pose',
-                            'hands': [hands['u'], hands['v']]})
+                            'hands': [hands['u'], hands['v']], 'joints': hands.get('joints'),
+                            'bat': 'seen' if bat is not None else 'arms'})
                 continue
         if bat is not None:
             out.append({'t': round(t, 4), 'u': (bat[0] + bat[2]) / 2, 'v': (bat[1] + bat[3]) / 2, 'src': 'model'})
@@ -924,22 +1113,50 @@ def peak_motion_time(stab, times, batter_box, t0, t1, with_energy=False):
     return (round(t, 4), e) if with_energy else round(t, 4)
 
 
-def analyse_players(colors, times, ball_pts, scale=1.0, max_frames=40, camera_end=None, hires=None):
+BALL_PER_PERSON = 0.067 / PERSON_M      # ball width as a part of the batter's height
+
+
+def _passed_batter(ball_pts, batter):
+    """The ball was still tracked beyond the batter, so it was not hit.
+
+    At his distance the ball is a known part of his height; smaller than that
+    and still going away means it went past. Ending at the bat proves nothing.
+    """
+    if not batter or len(ball_pts) < 8:
+        return False
+    at_bat = (batter[3] - batter[1]) * BALL_PER_PERSON
+    return float(np.median([p['d'] for p in ball_pts[-6:]])) < 0.8 * at_bat
+
+
+def analyse_players(colors, times, ball_pts, scale=1.0, max_frames=40, camera_end=None, hires=None, ball_read=None):
     """Detect people around the delivery, pick the batter, confirm contact.
 
     colors/times: working-size frames; ball_pts: track in working pixels.
+    ball_read: what the full ball path already showed (ball_colour.read_delivery):
+    its measured contact replaces the search for a kink near the batter.
     Returned boxes and points are in clip pixels (multiplied by `scale`).
     """
     if not colors or not times:
         return None
-    if ball_pts:
+    region = None
+    if ball_read and ball_pts:
+        # Look at the batter's end only, at source resolution, around the time
+        # the ball got there: he is ~50 px tall in a whole shrunken frame.
+        hit = ball_read.get('contact')
+        mid = hit['t'] if hit else (ball_read.get('bounceT') or ball_pts[-1]['t']) + 0.1
+        t0, t1 = mid - 0.7, mid + 0.4
+        at = min(ball_pts, key=lambda p: abs(p['t'] - mid))
+        fh, fw = colors[0].shape[:2]
+        region = (max(0.0, at['u'] - 0.25 * fw), max(0.0, at['v'] - 0.26 * fw),
+                  min(float(fw), at['u'] + 0.25 * fw), min(float(fh), at['v'] + 0.24 * fw))
+    elif ball_pts:
         t0, t1 = ball_pts[0]['t'] - 0.3, ball_pts[-1]['t'] + 0.3
     else:
         t0, t1 = times[0], times[-1]
     idx = [i for i, t in enumerate(times) if t0 <= t <= t1]
     if not idx:
         return None
-    step = max(1, len(idx) // max_frames)
+    step = max(1, math.ceil(len(idx) / max_frames)) if region else max(1, len(idx) // max_frames)
     sample_idx = idx[::step]
     people, kind, bats_by_time = [], 'hog', []
     stab = Stabiliser(colors)
@@ -956,7 +1173,7 @@ def analyse_players(colors, times, ball_pts, scale=1.0, max_frames=40, camera_en
     hi_people = None
     if hires is not None:
         try:
-            hi_people = hires.people(sample_idx)
+            hi_people = hires.people(sample_idx, region) if region else hires.people(sample_idx)
         except Exception:  # noqa: BLE001 - the optional higher-resolution pass failed
             hi_people = None
     for i in sample_idx:
@@ -980,9 +1197,23 @@ def analyse_players(colors, times, ball_pts, scale=1.0, max_frames=40, camera_en
         if boxes:
             people.append((times[i], boxes))
     norm = _normalised_frames(colors, sample_idx) if (kind == 'yolo' and people) else None
-    batter, pick = _pick_batter(people, ball_pts, norm, sample_idx, frame_w, frame_h, camera_end,
+    # Only the ball coming in points at the batter: after the hit or a miss it
+    # runs on to a fielder, a net or the keeper.
+    pick_pts = ball_pts
+    if ball_read and ball_pts:
+        pick_pts = [p for p in ball_pts if p['t'] <= mid] or ball_pts
+    batter, pick = _pick_batter(people, pick_pts, norm, sample_idx, frame_w, frame_h, camera_end,
                                 colors=colors, bats_allowed=(kind == 'yolo'))
-    if ball_pts:
+    missed = False
+    if ball_read and ball_pts:
+        hit = ball_read.get('contact')
+        if hit:
+            contact = {'reached': True, 'kind': 'path', 't': hit['t'], 'u': hit['u'], 'v': hit['v'],
+                       'turnDeg': None, 'speedGain': None}
+        else:
+            missed = _passed_batter(ball_pts, batter)
+            contact = {'reached': missed or bool(batter and any(_inside(p, _expand(batter)) for p in ball_pts))}
+    elif ball_pts:
         contact = find_contact(ball_pts, batter) if batter else {'reached': False}
     else:
         contact = {'reached': None}
@@ -997,6 +1228,11 @@ def analyse_players(colors, times, ball_pts, scale=1.0, max_frames=40, camera_en
         # A track that STARTS at the batter is the shot leaving the bat: the hit
         # came before the first point, so the ball cannot time the swing.
         centre_t = inside[0] if inside and inside[0] > ball_pts[0]['t'] + 1e-6 else None
+    if missed or (ball_read and ball_pts and batter and centre_t is None):
+        # Played and missed: the swing is the batter's biggest movement around
+        # the time the ball went past, not the first frame the ball crossed him.
+        past = ball_read.get('bounceT') or ball_pts[-1]['t']
+        centre_t = peak_motion_time(stab, times, batter, past - 0.2, past + 0.35) or centre_t
     swing_centre = 'contact' if contact.get('t') is not None else 'ball' if centre_t is not None else None
     if ball_pts and centre_t is None and batter and len(ball_pts) >= 6:
         # The ball never entered the batter's zone. It is either the shot
@@ -1031,14 +1267,30 @@ def analyse_players(colors, times, ball_pts, scale=1.0, max_frames=40, camera_en
             m0, m1 = times[idx[0]], times[idx[-1]]
         centre_t = peak_motion_time(stab, times, batter, m0, m1)
         swing_centre = 'motion' if centre_t is not None else None
-    if kind == 'yolo' and batter and centre_t is not None:
+    swing = []
+    if hires is not None and kind == 'yolo' and batter and centre_t is not None and _pose_model() is not None:
+        by_motion = swing_centre == 'motion'
+        try:
+            swing = closeup_swing(times, batter, hires, centre_t, 0.7 if by_motion else 0.45, 0.25 if by_motion else 0.45,
+                                  (contact['t'], contact['u'], contact['v']) if 't' in contact else None)
+        except Exception:  # noqa: BLE001 - fall back to the working frames
+            swing = []
+    if not swing and kind == 'yolo' and batter and centre_t is not None:
         # Bat boxes from close-ups of the batter, every frame of the swing window.
         pre = 0.7 if swing_centre == 'motion' else 0.4
         post = 0.25 if swing_centre == 'motion' else 0.4
-        bats_by_time = [(times[i], b) for i, t in enumerate(times) if centre_t - pre <= t <= centre_t + post
-                        for b in [detect_bat_near(colors[i], batter)] if b]
+        bats_by_time, tried = [], 0
+        for i, t in enumerate(times):
+            if not centre_t - pre <= t <= centre_t + post:
+                continue
+            if tried >= 10 and not bats_by_time:
+                break                       # this bat is invisible to the model: do not pay for every frame
+            tried += 1
+            b = detect_bat_near(colors[i], batter)
+            if b:
+                bats_by_time.append((t, b))
     try:
-        swing = swing_track(colors, times, batter, centre_t, ball_pts, bats_by_time=bats_by_time, stab=stab,
+        swing = swing or swing_track(colors, times, batter, centre_t, ball_pts, bats_by_time=bats_by_time, stab=stab,
                             window=0.25 if swing_centre == 'motion' else 0.4,
                             before=0.7 if swing_centre == 'motion' else None,
                             use_pose=kind == 'yolo' and _pose_model() is not None) if batter else []
@@ -1077,11 +1329,16 @@ def analyse_players(colors, times, ball_pts, scale=1.0, max_frames=40, camera_en
         'batterUnreliable': (not bool(batter)) or (not pick.get('reliable', True)) or kind == 'motion',
         'contact': None,
         'ballReachedBatter': ball_reached,
+        'missed': missed,
         'batterTrack': [{'t': b['t'], 'box': sc(b['box'])} for b in track],
         'swingCentre': swing_centre,
         'swingT': centre_t,
+        'hand': batting_hand(swing, batter, centre_t, camera_end) if batter else None,
         'swing': [{'t': p['t'], 'u': round(p['u'] * scale, 1), 'v': round(p['v'] * scale, 1), 'src': p['src'],
-                   **({'hands': [round(p['hands'][0] * scale, 1), round(p['hands'][1] * scale, 1)]} if 'hands' in p else {})}
+                   **({'hands': [round(p['hands'][0] * scale, 1), round(p['hands'][1] * scale, 1)]} if 'hands' in p else {}),
+                   **({'reach': p['reach']} if p.get('reach') else {}),
+                   **({'bat': p['bat'], 'joints': [j and [round(j[0] * scale), round(j[1] * scale)] for j in p['joints']]}
+                      if p.get('joints') else {})}
                   for p in swing],
     }
     if 't' in contact:

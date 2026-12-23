@@ -29,6 +29,11 @@ Or one at a time, in two terminals:
     bash run-service.sh        # internal Python service
     bash run-web.sh            # React app
 
+**Only starting the web app** (`cd web && npm run dev`) now starts the Python engine too,
+if it is installed and nothing is on port 8000 yet (`web/engineAutostart.js`). `ENGINE=off`
+switches that off. If the engine stops, the header says *Engine off* and the Analyse button
+warns first: the browser scan alone reads far fewer frames and often loses the ball.
+
 ## Run it (Windows)
     run-all.bat                # or run-service.bat and run-web.bat in two windows
 
@@ -63,6 +68,30 @@ Phones and tablets get a single-column layout built around one action:
      shot plane (along the ground / uppish / lofted / skied), exit speed, carry,
      max height, hang time, contact height, front/back foot estimate, power
      with its breakdown, and a shot-direction + launch diagram.
+   - **Shot name:** one of 54 shots scored from the measured ball (direction, launch,
+     contact height, bat slope, power, length, footwork), listed in `web/src/lib/shotCatalog.js`.
+     Close calls show both shots. Five more (switch hit, helicopter, …) cannot be told
+     from ball flight and can only be picked by hand under *Right shot?*.
+   - **Yellow-green tennis ball, filmed from behind the bowler:** the engine follows the
+     ball by colour at full resolution and reads bounce, bat contact or a miss from its
+     path (`service/ball_colour.py`). Red and white balls still use the older passes.
+     A longer video is searched first: one delivery is analysed at once, several are
+     listed with **Analyse all**. When you choose a section yourself, start it before the ball leaves the bowler's hand, or pace and length
+     stay empty. When the phone recorded its lens, the real camera distance is used;
+     otherwise a normal phone camera without zoom is assumed and the result says so.
+   - **Shot report:** the shot, its figures, the full shot list with each shot's share,
+     and a wagon wheel in 3D (delivery, bounce, contact, shot and estimated roll, with
+     playback) or 2D. A miss, a held result or an unmeasured direction still gets a
+     wheel, which says why no shot is drawn. **Both** (bowling + batting) is the default mode.
+     In 3D the batter's body and bat move as traced from the video, contact (or a miss)
+     is marked, and the eleven fielders of the chosen setup are shown.
+   - **Ground or air:** *Grounded* (stays down), *Aerial* (at least 70 % of its travel
+     in the air) or *Mixed* (in the air, then along the ground); "Not clear" when the
+     height was not measured (`web/src/lib/shotHeight.js`).
+   - **Runs:** the ball is played against the selected field and rope
+     (`web/src/lib/runModel.js`), with the chance of each score. Fielder speed, throw
+     and outfield friction are typical values listed at the top of that file. Changing
+     **Field setup** in the shot report re-scores the ball on screen; scores set by hand stay.
    - Every section shows a **confidence** level based on how much flight was tracked.
 5. Tap **Record next ball**. Field, ball list, insights and the manual ball lab sit
    in tabs below, so only one panel shows at a time.
@@ -92,6 +121,11 @@ Phones and tablets get a single-column layout built around one action:
    call follows the DRS idea: the ball's centre outside the zone but part of the
    ball still clipping it. It's an estimate from one phone camera, not certified
    officiating.
+
+**Match graphs** (first tab of the Match page, built from the logged balls in
+`web/src/lib/matchGraphs.js`): Manhattan, worm with an optional target, run rate and
+required rate, how the balls were scored, scoring areas, runs by shot, bowling length
+and line, ball speed, and ground or air. Each graph has a table view.
 
 Angles are stored with each ball (`angles.bowl`, `angles.bat`) and are computed in
 `web/src/lib/angles.js` (unit-tested in `web/tests/angles.test.js`).
@@ -181,8 +215,9 @@ Live-tablet pace is an **estimate**: without camera calibration the service assu
 
 This checkpoint detects the ball only. Player/bat movement and contact still
 come from the separate player and motion analysis, and wicket detection only
-recognizes visible LED-stump lighting; it does not detect catches, LBW, run-outs,
-or wooden-stump wickets. Contact and wicket cues are estimates and require review.
+recognizes visible LED-stump lighting and stumps knocked out of place. Run-outs and
+stumpings are not detected; a catch is only a "chance", from the flight and the field
+chosen in the app. Contact and wicket cues are estimates and require review.
 `/health` shows the active detector, model path and any model error.
 
 ## Python clip engine (more accurate shot direction and beehive)
@@ -208,9 +243,28 @@ The engine uses `service/models/yolo11n.pt` automatically when it is there
 (`PERSON_MODEL=<path>` picks other weights, `PERSON_MODEL=off` turns it off).
 The bat is looked for in a close-up around the batter (COCO "baseball bat" is
 the nearest class to a cricket bat); the batter's own height then scales the
-swing, so heights do not depend on the camera settings. Bat speed still comes
-from the ball's exit speed: one video image cannot see the part of the swing
-toward or away from the camera.
+swing, so heights do not depend on the camera settings. Bat speed is an estimate:
+a bat pointing at the camera looks short, and how short gives its tilt, so the turn
+toward the camera is included. It is shown with a range and compared with the least
+bat speed that explains how fast the ball left (`web/src/lib/biomech.js`).
+
+**Creases.** The popping crease is looked for, never required (`service/crease.py`).
+Every answer has a status and a confidence:
+
+| Status | Meaning |
+| --- | --- |
+| `detected` | The painted line was seen along at least 60 % of its length |
+| `reconstructed` | Part of it was seen (25 % or more); the rest is drawn along the same line |
+| `estimated` | No line seen; placed 1.22 m in front of the stumps from the stumps, the pitch measurements and the camera. If the stumps are hidden, from the batter's size (low confidence) |
+| `unavailable` | Not enough in view |
+
+A white line only counts where a crease can be, so seams and other markings are not
+taken for one. The stumps also set the camera distance and the line of the ball.
+
+**Umpire's view.** Under each analysed ball: stumps hit, LBW, caught, no-ball, wide,
+full toss, bye and leg bye (`web/src/lib/umpire.js`), each with a reason, a confidence
+and "can't tell" when the clip does not show it. These are suggestions. The score only
+changes when you press the button beside one.
 
 Two more models make the ball and bat more accurate (both used automatically
 when present in `service/models/`):
@@ -228,6 +282,11 @@ when present in `service/models/`):
   hands, half a bat length along the detected bat (or the forearms), and the
   same weights power the 17-point skeleton overlay. `POSE_MODEL=off` turns off
   this Python model; it does not disable the browser MediaPipe fallback.
+- `yolov8s-worldv2.pt` (the bat): finds the bat in full-size close-ups of the
+  batter, and `service/bat_track.py` keeps the boxes that make one swing. Without
+  this file the bat follows the forearms, which is wrong in the backlift. See
+  `service/dataset/README.md` for the download. `BAT_MODEL=off` turns it off.
+  It adds about 10 s to a clip on a Mac CPU.
 
 When a clip has a detected batter but no YOLO pose points, the Match Centre can
 use MediaPipe Pose Landmarker Lite as a browser fallback. It processes video
@@ -251,7 +310,8 @@ the clip (the ball shrinks when filmed from behind the bowler, grows from behind
 the batter). The **Camera** setting is used when the clip is unclear; a clear
 reading overrides it and the checks say so.
 
-**Right- and left-handers.** Every ball stores its batter hand. Off/leg side,
+**Right- and left-handers.** *Batter hand* is on **Auto**: the Python engine reads it from
+the batter's stance, or you can fix it to right or left. Every ball stores its batter hand. Off/leg side,
 line, shot region, wagon wheel and commentary follow that hand. If a ball was
 logged with the wrong hand, open *Wrong call?* and tap RH or LH for that ball:
 it is re-analysed from the stored track. Manual run corrections are kept.
@@ -327,7 +387,8 @@ The ball maths needs one fixed camera filming one delivery. The clip engine
   grass), the engine watches the batter's stumps. If lit pixels appear there and
   stay lit, the ball is logged as **W — bowled (to confirm)**. This works even
   when the flight could not be measured. Tap W to confirm, or set the runs to
-  overrule it. Wooden stumps, catches, LBW and run-outs are not detected: use W.
+  overrule it. Wooden stumps, LBW and catch chances are suggested in the umpire's view
+  and never scored on their own. Run-outs and stumpings are not detected: use W.
 
 ## All three references, inside the one app
 

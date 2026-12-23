@@ -6,6 +6,7 @@ export const BALL_R = BALL_D / 2;
 export const STUMP_W = 0.2286;     // 9 inches
 export const G = 9.81;
 const DRAG_K = 0.006;              // 0.5*rho*Cd*A/m for a cricket ball (1/m)
+export const TENNIS_DRAG_K = 0.02; // same for a 58 g tennis ball: it slows three times faster
 
 /* ───────────── BOWLER: speed ─────────────
    Ball covers the pitch between release and the batting crease.
@@ -85,11 +86,14 @@ export function toWorld(mark, cam) {
   const yc = ((cam.cy - mark.v) * zc) / cam.f;
   const th = (cam.tiltDeg * Math.PI) / 180;
   const fwd = yc * Math.sin(th) + zc * Math.cos(th);
+  // Sideways is measured from the middle stump. A calibrated camera knows where
+  // the stumps are (`across`) and how the pitch runs through the view (`slant`).
+  const z = cam.z0 + cam.facing * fwd;
   return {
     t: mark.t,
-    x: cam.facing * xc,
+    x: cam.facing * (xc - (cam.across ?? 0) + (cam.slant ?? 0) * z),
     y: cam.height + yc * Math.cos(th) - zc * Math.sin(th),
-    z: cam.z0 + cam.facing * fwd,
+    z,
   };
 }
 
@@ -104,11 +108,14 @@ function linfit(ts, vs) {
 }
 
 /* ───────────── BATTER: launch state from post-contact points ───────────── */
-export function fitLaunch(points) {
+/** `runOn`: the same ball followed past its first landing. The ground takes its
+    height away, not its heading, so the longer path measures that better. */
+export function fitLaunch(points, { runOn = null } = {}) {
   const t0 = points[0].t;
   const ts = points.map((p) => p.t - t0);
-  const fx = linfit(ts, points.map((p) => p.x));
-  const fz = linfit(ts, points.map((p) => p.z));
+  const flat = runOn?.length > points.length ? runOn : points, tf = flat.map((p) => p.t - t0);
+  const fx = linfit(tf, flat.map((p) => p.x));
+  const fz = linfit(tf, flat.map((p) => p.z));
   const fy = linfit(ts, points.map((p, i) => p.y + 0.5 * G * ts[i] ** 2)); // remove gravity
   const s = { x: fx.a, y: fy.a, z: fz.a, vx: fx.b, vy: fy.b, vz: fz.b };
   // residual (m) — a quality signal for the UI
@@ -124,31 +131,43 @@ export function fitLaunch(points) {
 }
 
 /* Integrate flight with air drag until the ball reaches the ground. */
-export function simulateFlight(s, { dt = 0.002 } = {}) {
+export function simulateFlight(s, { dt = 0.002, drag = DRAG_K } = {}) {
   let { x, y, z, vx, vy, vz } = s;
   let t = 0, maxH = y;
   const path = [{ x, y, z, t }];
   for (let i = 0; i < 30000; i++) {
     const sp = Math.hypot(vx, vy, vz);
-    vx += -DRAG_K * sp * vx * dt;
-    vy += (-G - DRAG_K * sp * vy) * dt;
-    vz += -DRAG_K * sp * vz * dt;
+    vx += -drag * sp * vx * dt;
+    vy += (-G - drag * sp * vy) * dt;
+    vz += -drag * sp * vz * dt;
     x += vx * dt; y += vy * dt; z += vz * dt; t += dt;
     maxH = Math.max(maxH, y);
     if (i % 25 === 0) path.push({ x, y, z, t });
     if (y <= BALL_R && vy < 0) { path.push({ x, y: BALL_R, z, t }); break; }
   }
-  return { landing: { x, z }, vLand: { vx, vz }, flightTime: t, maxHeight: maxH, path };
+  return { landing: { x, z }, vLand: { vx, vy, vz }, flightTime: t, maxHeight: maxH, path };
+}
+
+/* Ball on the outfield: speed kept at the first bounce falls with how steeply it
+   comes down (a skimmed drive keeps nearly all of it, a skied ball about half),
+   then grass friction and air drag slow it. Typical dry outfield, not measured. */
+export const ROLL_FRICTION = 2.5;    // m/s²
+export const ROLL_DRAG = DRAG_K;
+export const rollSpeedKept = (descentDeg) => 0.9 - 0.4 * clampNum((num(descentDeg) ?? 20) / 50, 0, 1);
+export function rollDistance(vh, descentDeg, drag = ROLL_DRAG) {
+  const v = Math.max(0, vh) * rollSpeedKept(descentDeg);
+  return Math.log(1 + (drag / ROLL_FRICTION) * v * v) / (2 * drag);
 }
 
 /* Distance from the batter's stumps + run classification. */
-export function shotResult(points, { ropeM = 65 } = {}) {
+export function shotResult(points, { ropeM = 65, drag = DRAG_K, runOn = null } = {}) {
   if (points.length < 3) return null;
-  const launch = fitLaunch(points);
-  const fl = simulateFlight(launch);
+  const launch = fitLaunch(points, { runOn });
+  const fl = simulateFlight(launch, { drag });
   const landDist = Math.hypot(fl.landing.x, fl.landing.z);
   const vh = Math.hypot(fl.vLand.vx, fl.vLand.vz);
-  const rollM = (0.55 * vh) ** 2 / (2 * 3.5);          // bounce loss + grass friction (estimate)
+  const landingDeg = (Math.atan2(-fl.vLand.vy, vh) * 180) / Math.PI;
+  const rollM = rollDistance(vh, landingDeg, drag);          // estimate, if nobody fields it
   const exitMs = Math.hypot(launch.vx, launch.vy, launch.vz);
   let runs, label;
   if (landDist >= ropeM)             { runs = 6; label = "SIX"; }
@@ -161,7 +180,10 @@ export function shotResult(points, { ropeM = 65 } = {}) {
     exitKmh: exitMs * 3.6,
     launchAngle: (Math.atan2(launch.vy, Math.hypot(launch.vx, launch.vz)) * 180) / Math.PI,
     flightTime: fl.flightTime,
+    landingMs: vh,
+    landingDeg,
     rms: launch.rms,
+    drag,
     runs, label,
     path: fl.path,
   };

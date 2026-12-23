@@ -100,7 +100,8 @@ export function evaluatePlausibility(ball, { pitchLen = 20.12, warnings = [] } =
   }
   // Size/depth artifact: very high launch with tiny carry/exit speed.
   // Makes speed/carry/power unavailable (not credible) but does NOT hold the whole result.
-  const sizeDepthArtifact = (launch != null && launch > 60 && ((carry != null && carry < 5) || (exit != null && exit < 40)));
+  // Not with a lens-measured distance: a ball skied off the edge is really that slow.
+  const sizeDepthArtifact = !['lens', 'stumps'].includes(b.distanceFrom) && (launch != null && launch > 60 && ((carry != null && carry < 5) || (exit != null && exit < 40)));
   if (sizeDepthArtifact) {
     issues.push('launch_speed_carry_artifact');
   }
@@ -202,6 +203,8 @@ export function applyPlausibilityGate(ball, { pitchLen = 20.12, warnings = [] } 
         unverified: true,
         runs: null,
         label: 'unverified',
+        probs: null,
+        catchChance: null,
       };
     }
     out.runs = null;

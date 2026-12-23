@@ -1,13 +1,14 @@
 import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
+import engineAutostart, { PORT as ENGINE_PORT } from "./engineAutostart.js";
 
 // The all-features runner starts the Python service on its own port; keep the
 // browser bridge pointed at whichever port is actually in use.
-const serviceTarget = process.env.SERVICE_URL || "http://localhost:8000";
+const serviceTarget = process.env.SERVICE_URL || `http://localhost:${ENGINE_PORT}`;
 
 export default defineConfig({
-  plugins: [react(), tailwindcss()],
+  plugins: [react(), tailwindcss(), engineAutostart()],
   server: {
     host: true,
     port: Number(process.env.PORT) || 3000,

@@ -70,3 +70,12 @@ test("a four that carried short of the rope rolls to the rope; summary counts si
   const s = wagonSummary(shots);
   assert.equal(s.runs, 5); assert.equal(s.off, 4); assert.equal(s.leg, 1); assert.equal(s.fours, 1);
 });
+
+test("runs by area cover every angle once", async () => {
+  const { zoneRuns } = await import("../src/lib/wagon3d.js");
+  const shots = Array.from({ length: 72 }, (_, i) => ({ angle: i * 5 - 180, runs: i % 5 ? 1 : -1 }));
+  const areas = zoneRuns(shots);
+  assert.equal(areas.reduce((s, z) => s + z.shots, 0), 72);
+  assert.equal(areas.reduce((s, z) => s + z.runs, 0), shots.filter((s) => s.runs > 0).length);
+  assert.equal(zoneRuns([{ angle: 45, runs: 4 }]).find((z) => z.name === "Cover").runs, 4);
+});

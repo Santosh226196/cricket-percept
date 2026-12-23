@@ -3,19 +3,15 @@ import * as THREE from "three";
 import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
 import { PITCH_M, STUMP_W } from "../lib/cricketMath";
 import { HALF_PITCH_W } from "../lib/pitch";
-import { RUN_COLORS, boundaryDistance, boundaryRadius, groundPoint, wagonShots, wagonSummary } from "../lib/wagon3d";
+import { fieldersOnGround } from "../lib/flight3d";
+import { RUN_COLORS, boundaryDistance, boundaryRadius, groundPoint, wagonShots, wagonSummary, zoneRuns } from "../lib/wagon3d";
 
 /* 3D wagon wheel: every logged shot drawn on a stadium ground from its
    measured direction and carry. Broadcast view = behind the bowler, so the
    striker's end is at the top of the screen, as on the 2D wagon wheel. */
 
 const MID = PITCH_M / 2;
-const ZONES = [
-  [-150, -90, "Fine leg"], [-90, -60, "Square leg"], [-60, -30, "Mid-wicket"], [-30, -12, "Mid-on"],
-  [-12, 12, "Straight"], [12, 30, "Mid-off"], [30, 60, "Cover"], [60, 90, "Point"], [90, 150, "Third man"],
-];
-
-function stripeTexture() {
+export function stripeTexture() {
   const c = document.createElement("canvas"); c.width = c.height = 1024;
   const g = c.getContext("2d");
   const stripes = 16;
@@ -32,7 +28,7 @@ function stripeTexture() {
   return t;
 }
 
-function pitchTexture() {
+export function pitchTexture() {
   const c = document.createElement("canvas"); c.width = 128; c.height = 512;
   const g = c.getContext("2d");
   g.fillStyle = "#c9a878"; g.fillRect(0, 0, 128, 512);
@@ -44,37 +40,31 @@ function pitchTexture() {
   return t;
 }
 
-function crowdTexture() {
+/** A quiet, half-full stand: texture enough to read as a ground, no colour to compete with the shots. */
+function standTexture() {
   const c = document.createElement("canvas"); c.width = 1024; c.height = 64;
   const g = c.getContext("2d");
-  g.fillStyle = "#39434d"; g.fillRect(0, 0, 1024, 64);
-  const cols = ["#d9dde2", "#1d4e89", "#e5383b", "#ffd166", "#7bd389", "#f4a261", "#2b2d42"];
-  for (let i = 0; i < 2600; i++) {
-    g.fillStyle = cols[(Math.random() * cols.length) | 0];
-    g.globalAlpha = .55 + Math.random() * .4;
-    g.fillRect(Math.random() * 1024, Math.random() * 64, 3, 4);
+  g.fillStyle = "#8d9a96"; g.fillRect(0, 0, 1024, 64);
+  for (let row = 0; row < 8; row++) {
+    g.fillStyle = row % 2 ? "#87948f" : "#95a19d"; g.fillRect(0, row * 8, 1024, 8);
+    for (let i = 0; i < 1024; i += 6) if (Math.random() > .45) { g.fillStyle = ["#c9d0cc", "#6f7d78", "#b3bdb8", "#5f6d68"][(Math.random() * 4) | 0]; g.fillRect(i, row * 8 + 2, 3, 4); }
   }
   const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace;
   t.wrapS = THREE.RepeatWrapping; t.repeat.set(6, 1);
   return t;
 }
 
-function boardTexture() {
-  const c = document.createElement("canvas"); c.width = 1024; c.height = 48;
-  const g = c.getContext("2d");
-  const cols = ["#0d3b66", "#e5383b", "#1b998b", "#f4a261"];
-  for (let i = 0; i < 8; i++) {
-    g.fillStyle = cols[i % cols.length]; g.fillRect(i * 128, 0, 128, 48);
-    g.fillStyle = "rgba(255,255,255,.92)"; g.font = "700 22px system-ui, sans-serif";
-    g.textAlign = "center"; g.textBaseline = "middle";
-    g.fillText(i % 2 ? "CRICKET PERCEPT" : "LOCAL AI", i * 128 + 64, 25);
-  }
+/** Sky that pales to the horizon. */
+function skyTexture() {
+  const c = document.createElement("canvas"); c.width = 4; c.height = 256;
+  const g = c.getContext("2d"), k = g.createLinearGradient(0, 0, 0, 256);
+  k.addColorStop(0, "#6fa3cc"); k.addColorStop(.42, "#b7d3e4"); k.addColorStop(.5, "#e6eef0"); k.addColorStop(1, "#e6eef0");
+  g.fillStyle = k; g.fillRect(0, 0, 4, 256);
   const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace;
-  t.wrapS = THREE.RepeatWrapping; t.repeat.set(10, 1);
   return t;
 }
 
-function labelSprite(text, color = "#eaf2f7", scale = 5) {
+export function labelSprite(text, color = "#eaf2f7", scale = 5) {
   const font = "700 40px system-ui, sans-serif";
   const probe = document.createElement("canvas").getContext("2d"); probe.font = font;
   const w = Math.max(160, Math.ceil(probe.measureText(text).width + 30));
@@ -88,14 +78,19 @@ function labelSprite(text, color = "#eaf2f7", scale = 5) {
   return s;
 }
 
-const VIEWS = (R) => ({
-  broadcast: { pos: [0, R * .62, MID + R * 1.25], target: [0, 0, MID * .55] },
-  top: { pos: [0, R * 2.05, MID + .01], target: [0, 0, MID] },
+const stageHeight = (w) => (w < 560 ? w * .92 : Math.max(320, Math.min(620, w * .58)));
+/** Camera positions; a narrow screen steps back until the whole ground fits. */
+const VIEWS = (R, w = 900) => {
+  const k = Math.max(1, 1.36 / (w / stageHeight(w)));
+  return {
+  broadcast: { pos: [0, R * 1.12 * k, MID + R * 1.86 * k], target: [0, 0, MID + R * .1] },
+  top: { pos: [0, R * 2.8 * k, MID + .01], target: [0, 0, MID] },
   batter: { pos: [0, 4.2, -9], target: [0, 1, 26] },
-  side: { pos: [-R * 1.2, R * .45, MID], target: [0, 0, MID] },
-});
+  side: { pos: [-R * 1.86 * k, R * 1.12 * k, MID], target: [-R * .1, 0, MID] },
+  };
+};
 
-export default function Wagon3D({ deliveries = [], hand = "right", ropeM = 65, labelOf }) {
+export default function Wagon3D({ deliveries = [], hand = "right", ropeM = 65, labelOf, fieldKey }) {
   const mountRef = useRef(null);
   const tipRef = useRef(null);
   const ctlRef = useRef(null);
@@ -105,6 +100,7 @@ export default function Wagon3D({ deliveries = [], hand = "right", ropeM = 65, l
   const [view, setView] = useState("broadcast");
   const [runFilter, setRunFilter] = useState("all");
   const [zones, setZones] = useState(true);
+  const [men, setMen] = useState(false);
   const [selected, setSelected] = useState(null);
   const [replayKey, setReplayKey] = useState(0);
 
@@ -126,9 +122,11 @@ export default function Wagon3D({ deliveries = [], hand = "right", ropeM = 65, l
     if (!mount) return;
     const textures = [];
     const scene = new THREE.Scene();
-    scene.background = new THREE.Color("#7fb0d6");
-    scene.fog = new THREE.Fog("#9cc3e0", R * 2.2, R * 4.5);
-    const camera = new THREE.PerspectiveCamera(42, 1, .1, R * 8);
+    const sky = skyTexture(); textures.push(sky);
+    const dome = new THREE.Mesh(new THREE.SphereGeometry(R * 5, 32, 24), new THREE.MeshBasicMaterial({ map: sky, side: THREE.BackSide, fog: false, toneMapped: false }));
+    scene.add(dome);
+    scene.fog = new THREE.Fog("#e6eef0", R * 2.4, R * 6);
+    const camera = new THREE.PerspectiveCamera(42, 1, .1, R * 12);
     const renderer = new THREE.WebGLRenderer({ antialias: true });
     renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5));   // light on an 8 GB laptop
     renderer.outputColorSpace = THREE.SRGBColorSpace;
@@ -140,11 +138,13 @@ export default function Wagon3D({ deliveries = [], hand = "right", ropeM = 65, l
     const controls = new OrbitControls(camera, renderer.domElement);
     controls.enableDamping = true; controls.dampingFactor = .08;
     controls.maxPolarAngle = Math.PI * .495;
-    controls.minDistance = 5; controls.maxDistance = R * 3;
-    const v = VIEWS(R)[view] || VIEWS(R).broadcast;
+    controls.minDistance = 5; controls.maxDistance = R * 3.4;
+    controls.enableZoom = false;                               // the page scrolls; zoom has its own buttons
+    const v = VIEWS(R, mount.clientWidth)[view] || VIEWS(R, mount.clientWidth).broadcast;
     camera.position.set(...v.pos); controls.target.set(...v.target); controls.update();
     ctlRef.current = controls;
 
+    const tags = [];
     /* light: afternoon sun + sky fill + floodlight towers */
     scene.add(new THREE.HemisphereLight("#eef7ff", "#2d5a33", .9));
     const sun = new THREE.DirectionalLight("#fff0d0", 1.7);
@@ -173,31 +173,17 @@ export default function Wagon3D({ deliveries = [], hand = "right", ropeM = 65, l
     const rope = new THREE.Mesh(new THREE.TorusGeometry(R, .16, 10, 220), mat("#f4f7fa", { emissive: "#3b4a55", emissiveIntensity: .25 }));
     rope.rotation.x = -Math.PI / 2; rope.position.set(0, .16, MID); rope.castShadow = true; scene.add(rope);
 
-    /* advertising boards and a stepped stand behind them */
-    const boards = boardTexture(); textures.push(boards);
-    const board = new THREE.Mesh(new THREE.CylinderGeometry(R + 7, R + 7, 1.1, 160, 1, true),
-      mat("#ffffff", { map: boards, side: THREE.DoubleSide, emissive: "#ffffff", emissiveMap: boards, emissiveIntensity: .35 }));
-    board.position.set(0, .55, MID); scene.add(board);
-    const crowd = crowdTexture(); textures.push(crowd);
-    for (let tier = 0; tier < 4; tier++) {
-      const r0 = R + 13 + tier * 6, h = 3.2 + tier * 3.4;
-      const step = new THREE.Mesh(new THREE.CylinderGeometry(r0 + 6, r0, 3.4, 96, 1, true),
-        mat("#ffffff", { map: crowd, side: THREE.DoubleSide, roughness: 1 }));
-      step.position.set(0, h, MID); scene.add(step);
+    /* boundary boards and a low stand behind them */
+    const board = new THREE.Mesh(new THREE.CylinderGeometry(R + 7, R + 7, 1, 160, 1, true), mat("#3f6b4d", { side: THREE.DoubleSide }));
+    board.position.set(0, .5, MID); scene.add(board);
+    const stand = standTexture(); textures.push(stand);
+    for (let tier = 0; tier < 2; tier++) {
+      const r0 = R + 12 + tier * 7;
+      const step = new THREE.Mesh(new THREE.CylinderGeometry(r0 + 7, r0, 3, 120, 1, true), mat("#ffffff", { map: stand, side: THREE.DoubleSide, roughness: 1 }));
+      step.position.set(0, 1.5 + tier * 3.4, MID); scene.add(step);
     }
-    const roof = new THREE.Mesh(new THREE.RingGeometry(R + 30, R + 42, 96, 1), mat("#d6dde3", { side: THREE.DoubleSide }));
-    roof.rotation.x = -Math.PI / 2; roof.position.set(0, 18.5, MID); scene.add(roof);
-
-    /* floodlight towers */
-    [45, 135, 225, 315].forEach((deg) => {
-      const a = (deg * Math.PI) / 180, r = R + 36;
-      const x = Math.sin(a) * r, z = MID + Math.cos(a) * r;
-      const pole = new THREE.Mesh(new THREE.CylinderGeometry(.5, .9, 44, 8), mat("#9aa5ae"));
-      pole.position.set(x, 22, z); scene.add(pole);
-      const head = new THREE.Mesh(new THREE.BoxGeometry(7, 4, .8),
-        new THREE.MeshStandardMaterial({ color: "#ffffff", emissive: "#fff8e1", emissiveIntensity: 1.2 }));
-      head.position.set(x, 45, z); head.lookAt(0, 0, MID); scene.add(head);
-    });
+    const beyond = new THREE.Mesh(new THREE.RingGeometry(R + 11, R * 5, 96, 1), mat("#8fae86", { roughness: 1 }));
+    beyond.rotation.x = -Math.PI / 2; beyond.position.set(0, -.05, MID); scene.add(beyond);
 
     /* pitch, creases, stumps */
     const dirt = pitchTexture(); textures.push(dirt);
@@ -220,22 +206,39 @@ export default function Wagon3D({ deliveries = [], hand = "right", ropeM = 65, l
     [body, head, legs].forEach((m) => { m.castShadow = true; striker.add(m); });
     striker.position.set(hand === "left" ? .45 : -.45, 0, .9); scene.add(striker);
 
-    /* fielding zones (hand-relative, mirrored like the 2D wagon wheel) */
+    /* where the runs went: each area shaded by its share, hand-relative like the 2D wheel */
     if (zones) {
-      ZONES.forEach(([lo, hi, name], i) => {
-        const verts = [], n = 20, r0 = 6;
-        for (let k = 0; k < n; k++) {
-          const a0 = lo + ((hi - lo) * k) / n, a1 = lo + ((hi - lo) * (k + 1)) / n;
-          const p = (deg, r) => { const q = groundPoint(deg, r, hand); return [q.x, .04, q.z]; };
-          const rr = (deg) => 0.97 * boundaryDistance(deg, ropeM);
+      const areas = zoneRuns(shots), most = Math.max(1, ...areas.map((z) => z.runs));
+      areas.forEach(({ lo, hi, name, runs, shots: n }) => {
+        const verts = [], steps = 24, r0 = 6;
+        const p = (deg, r) => { const q = groundPoint(deg, r, hand); return [q.x, .04, q.z]; };
+        const rr = (deg) => 0.985 * boundaryDistance(deg, ropeM);
+        for (let k = 0; k < steps; k++) {
+          const a0 = lo + ((hi - lo) * k) / steps, a1 = lo + ((hi - lo) * (k + 1)) / steps;
           verts.push(...p(a0, r0), ...p(a0, rr(a0)), ...p(a1, rr(a1)), ...p(a0, r0), ...p(a1, rr(a1)), ...p(a1, r0));
         }
-        const geo = new THREE.BufferGeometry(); geo.setAttribute("position", new THREE.Float32BufferAttribute(verts, 3));
-        scene.add(new THREE.Mesh(geo, new THREE.MeshBasicMaterial({
-          color: i % 2 ? "#ffffff" : "#0b2d16", transparent: true, opacity: .07, side: THREE.DoubleSide, depthWrite: false,
-        })));
-        const mid = (lo + hi) / 2, q = groundPoint(mid, R * .72, hand);
-        const tag = labelSprite(name, "#eaf2f7", 3.4); tag.position.set(q.x, 1.6, q.z); scene.add(tag);
+        if (runs) {
+          const geo = new THREE.BufferGeometry(); geo.setAttribute("position", new THREE.Float32BufferAttribute(verts, 3));
+          scene.add(new THREE.Mesh(geo, new THREE.MeshBasicMaterial({ color: "#d4f24a", transparent: true, opacity: .06 + .2 * (runs / most), side: THREE.DoubleSide, depthWrite: false })));
+        }
+        const edge = new THREE.Line(new THREE.BufferGeometry().setFromPoints([p(lo, r0), p(lo, rr(lo))].map((q) => new THREE.Vector3(...q))),
+          new THREE.LineBasicMaterial({ color: "#ffffff", transparent: true, opacity: .22 }));
+        scene.add(edge);
+        // a phone has no room for the three straight labels in a row: straight goes nearer the rope
+        const small = mount.clientWidth < 560, centre = (lo + hi) / 2;
+        const q = groundPoint(centre, R * (!small ? .8 : name === "Straight" ? 1.02 : Math.abs(centre) < 30 ? .7 : .8), hand);
+        const tag = labelSprite(n ? `${name}  ${runs}` : name, n ? "#ffffff" : "#c9dccb", 1);
+        tag.userData.base = tag.scale.clone(); tag.userData.px = (n ? 15 : 13) - (small ? 3 : 0); tag.position.set(q.x, 1.6, q.z); scene.add(tag); tags.push(tag);
+      });
+    }
+
+    /* the chosen field, if asked for: placed from the setup, not seen in the video */
+    if (men && fieldKey) {
+      fieldersOnGround(fieldKey, { hand, ropeM }).forEach((f) => {
+        const g = new THREE.Group();
+        const shirt = new THREE.Mesh(new THREE.CapsuleGeometry(.42, 1.1, 4, 10), mat("#c2410c")); shirt.position.y = 1.5;
+        const cap = new THREE.Mesh(new THREE.SphereGeometry(.32, 14, 10), mat("#17324d")); cap.position.y = 2.7;
+        shirt.castShadow = true; g.add(shirt, cap); g.scale.setScalar(1.7); g.position.set(f.x, 0, f.z); scene.add(g);
       });
     }
 
@@ -244,28 +247,35 @@ export default function Wagon3D({ deliveries = [], hand = "right", ropeM = 65, l
     shots.forEach((s, idx) => {
       const col = new THREE.Color(RUN_COLORS[s.runs] || "#7bd389");
       const curve = new THREE.CatmullRomCurve3(s.points.map((p) => new THREE.Vector3(p.x, p.y, p.z)));
-      const radius = s.carryKnown ? (s.aerial ? .1 : .13) : .08;
-      const geo = new THREE.TubeGeometry(curve, 80, radius, 8, false);
-      const m = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({
-        color: col, emissive: col, emissiveIntensity: .55, roughness: .4, transparent: true, opacity: s.carryKnown ? .95 : .6,
-      }));
-      m.castShadow = s.aerial;
-      m.userData = { shot: s, total: geo.index.count, delay: idx * 0.12 };
+      const N = 80, geo = new THREE.TubeGeometry(curve, N, 1, 8, false);
+      const m = new THREE.Mesh(geo, new THREE.MeshBasicMaterial({ color: col, transparent: true, opacity: s.carryKnown ? 1 : .6, toneMapped: false }));
+      m.frustumCulled = false; m.renderOrder = 5;
+      m.userData = { shot: s, total: geo.index.count, delay: idx * 0.1, base: geo.attributes.position.array.slice(), centre: Array.from({ length: N + 1 }, (_, k) => curve.getPointAt(k / N)), w: 0, px: s.carryKnown ? 3.4 : 2.2, extras: [] };
       geo.setDrawRange(0, 0);
       scene.add(m); meshes.push(m);
+      if (s.aerial) {
+        // A sheer curtain from the flight down to the grass: how high, and over what.
+        const v = [], floor = .07;
+        for (let k = 0; k < N; k++) { const a = m.userData.centre[k], b = m.userData.centre[k + 1]; v.push(a.x, floor, a.z, a.x, a.y, a.z, b.x, b.y, b.z, a.x, floor, a.z, b.x, b.y, b.z, b.x, floor, b.z); }
+        const cg = new THREE.BufferGeometry(); cg.setAttribute("position", new THREE.Float32BufferAttribute(v, 3));
+        const sheet = new THREE.Mesh(cg, new THREE.MeshBasicMaterial({ color: col, transparent: true, opacity: .13, side: THREE.DoubleSide, depthWrite: false, toneMapped: false }));
+        sheet.userData.full = .13; scene.add(sheet); m.userData.extras.push(sheet);
+        const under = new THREE.Line(new THREE.BufferGeometry().setFromPoints(m.userData.centre.map((p) => new THREE.Vector3(p.x, .08, p.z))), new THREE.LineBasicMaterial({ color: "#0b2414", transparent: true, opacity: .45 }));
+        under.userData.full = .45; scene.add(under); m.userData.extras.push(under);
+      }
       if (s.rollTo) {
         const a = s.points[s.points.length - 1];
         const roll = new THREE.Line(new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(a.x, .08, a.z), new THREE.Vector3(s.rollTo.x, .08, s.rollTo.z)]),
           new THREE.LineDashedMaterial({ color: col, dashSize: 1.2, gapSize: .8, transparent: true, opacity: .85 }));
-        roll.computeLineDistances(); scene.add(roll);
+        roll.computeLineDistances(); roll.userData.full = .85; scene.add(roll); m.userData.extras.push(roll);
       }
       if (s.land) {
         const mark = new THREE.Mesh(new THREE.RingGeometry(.35, .6, 24), new THREE.MeshBasicMaterial({ color: col, side: THREE.DoubleSide }));
-        mark.rotation.x = -Math.PI / 2; mark.position.set(s.land.x, .07, s.land.z); scene.add(mark);
+        mark.rotation.x = -Math.PI / 2; mark.position.set(s.land.x, .07, s.land.z); mark.scale.setScalar(2); mark.userData.full = 1; mark.material.transparent = true; scene.add(mark); m.userData.extras.push(mark);
       }
       if (s.runs >= 4 || s.runs === 6) {
-        const e = s.end, tag = labelSprite(String(s.runs), RUN_COLORS[s.runs], 3);
-        tag.position.set(e.x, 2.4, e.z); scene.add(tag);
+        const e = s.end, tag = labelSprite(String(s.runs), RUN_COLORS[s.runs], 1);
+        tag.userData.base = tag.scale.clone(); tag.userData.px = 22; tag.userData.full = 1; tag.position.set(e.x, 3, e.z); scene.add(tag); tags.push(tag); m.userData.extras.push(tag);
       }
     });
     meshesRef.current = meshes;
@@ -306,13 +316,15 @@ export default function Wagon3D({ deliveries = [], hand = "right", ropeM = 65, l
     renderer.domElement.addEventListener("click", onClick);
 
     const resize = () => {
-      const w = mount.clientWidth || 640, h = Math.max(320, Math.min(620, w * .62));
+      const w = mount.clientWidth || 640, h = stageHeight(w);
       renderer.setSize(w, h); camera.aspect = w / h; camera.updateProjectionMatrix();
     };
     resize();
     const ro = new ResizeObserver(resize); ro.observe(mount);
 
     const t0 = performance.now();
+    // Metres that one screen pixel covers at a point, so lines and names keep their size on screen.
+    const perPx = (p) => (camera.position.distanceTo(p) * 2 * Math.tan((camera.fov * Math.PI) / 360)) / Math.max(1, renderer.domElement.clientHeight);
     let raf;
     const tick = (now) => {
       const el = (now - t0) / 1000;
@@ -320,14 +332,22 @@ export default function Wagon3D({ deliveries = [], hand = "right", ropeM = 65, l
         const u = Math.min(1, Math.max(0, (el - m.userData.delay) / .9));
         const count = Math.floor((m.userData.total / 6) * (1 - Math.pow(1 - u, 3))) * 6;
         m.geometry.setDrawRange(0, count);
+        const d = m.userData, w = Math.max(.05, (perPx(d.centre[40]) * d.px) / 2);
+        if (Math.abs(w - d.w) > d.w * .06) {
+          const arr = m.geometry.attributes.position.array;
+          for (let i = 0; i < arr.length / 3; i++) { const c = d.centre[Math.floor(i / 9)]; arr[i * 3] = c.x + (d.base[i * 3] - c.x) * w; arr[i * 3 + 1] = Math.max(.05, c.y + (d.base[i * 3 + 1] - c.y) * w); arr[i * 3 + 2] = c.z + (d.base[i * 3 + 2] - c.z) * w; }
+          m.geometry.attributes.position.needsUpdate = true; m.geometry.computeBoundingSphere(); d.w = w;
+        }
       }
+      for (const tag of tags) { const k = (perPx(tag.position) * tag.userData.px * 1.8) / .45; tag.scale.copy(tag.userData.base).multiplyScalar(k); }
+      const bk = Math.max(1, (perPx(ball.position) * 9) / .56);
       const f = flyRef.current;
       if (f) {
-        const u = Math.min(1, (now - f.t0) / f.dur);
+        const u = Math.max(0, Math.min(1, (now - f.t0) / f.dur));     // the first frame's time can be before t0
         const p = f.curve.getPointAt(u);
         ball.visible = shadow.visible = true;
         ball.position.copy(p); shadow.position.set(p.x, .06, p.z);
-        const k = 1 + Math.min(2, p.y * .2); shadow.scale.set(k, k, 1);
+        ball.scale.setScalar(bk); const k = bk * (1 + Math.min(1, p.y * .06)); shadow.scale.set(k, k, 1);
         if (u >= 1 && now - f.t0 > f.dur + 1500) { ball.visible = shadow.visible = false; flyRef.current = null; }
       }
       controls.update(); renderer.render(scene, camera);
@@ -350,21 +370,21 @@ export default function Wagon3D({ deliveries = [], hand = "right", ropeM = 65, l
     };
     // `view` and `selected` are applied by the effects below without a rebuild.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [shots, hand, ropeM, zones, replayKey, R]);
+  }, [shots, hand, ropeM, zones, men, fieldKey, replayKey, R]);
 
   /* highlight the selected shot, dim the rest */
   useEffect(() => {
     for (const m of meshesRef.current) {
       const on = selected == null || m.userData.shot.id === selected;
-      m.material.opacity = on ? (m.userData.shot.carryKnown ? .95 : .6) : .18;
-      m.material.emissiveIntensity = selected != null && on ? 1 : .55;
+      m.material.opacity = on ? (m.userData.shot.carryKnown ? 1 : .6) : .16;
+      for (const x of m.userData.extras) { x.material.opacity = on ? x.userData.full ?? 1 : .05; }
     }
   }, [selected, shots]);
 
   /* smooth camera moves between presets */
   useEffect(() => {
     const ctl = ctlRef.current; if (!ctl) return;
-    const cam = ctl.object, p = VIEWS(R)[view]; if (!p) return;
+    const cam = ctl.object, p = VIEWS(R, mountRef.current?.clientWidth)[view]; if (!p) return;
     const fromP = cam.position.clone(), fromT = ctl.target.clone();
     const toP = new THREE.Vector3(...p.pos), toT = new THREE.Vector3(...p.target);
     const start = performance.now(); let raf;
@@ -377,6 +397,11 @@ export default function Wagon3D({ deliveries = [], hand = "right", ropeM = 65, l
     return () => cancelAnimationFrame(raf);
   }, [view, R]);
 
+  const zoom = (k) => {
+    const ctl = ctlRef.current; if (!ctl) return;
+    const v = ctl.object.position.clone().sub(ctl.target);
+    ctl.object.position.copy(ctl.target).add(v.setLength(Math.max(ctl.minDistance, Math.min(ctl.maxDistance, v.length() * k))));
+  };
   const pct = (x) => (summary.runs ? Math.round((x / summary.runs) * 100) : 0);
   const sel = allShots.find((s) => s.id === selected) || null;
   const noCarry = allShots.filter((s) => !s.carryKnown).length;
@@ -394,7 +419,9 @@ export default function Wagon3D({ deliveries = [], hand = "right", ropeM = 65, l
             <button key={k} type="button" className={runFilter === k ? "on" : ""} aria-pressed={runFilter === k} onClick={() => { setRunFilter(k); setSelected(null); }}>{l}</button>
           ))}
         </div>
-        <label className="w3d-check"><input type="checkbox" checked={zones} onChange={(e) => setZones(e.target.checked)} /> Zones</label>
+        <label className="w3d-check"><input type="checkbox" checked={zones} onChange={(e) => setZones(e.target.checked)} /> Runs by area</label>
+        {fieldKey && <label className="w3d-check"><input type="checkbox" checked={men} onChange={(e) => setMen(e.target.checked)} /> Fielders</label>}
+        <span className="w3d-zoom"><button type="button" className="w3d-btn" aria-label="Zoom in" onClick={() => zoom(.8)}>+</button><button type="button" className="w3d-btn" aria-label="Zoom out" onClick={() => zoom(1.25)}>−</button></span>
         <button type="button" className="w3d-btn" onClick={() => setReplayKey((k) => k + 1)}>↻ Replay</button>
       </div>
 
@@ -409,7 +436,7 @@ export default function Wagon3D({ deliveries = [], hand = "right", ropeM = 65, l
         {[0, 1, 2, 3, 4, 6].map((r) => (
           <span key={r}><i style={{ background: RUN_COLORS[r] }} />{r === 0 ? "Dot" : r}</span>
         ))}
-        <span><i className="w3d-dash" />Roll to the rope (scorecard 4)</span>
+        <span><i className="w3d-dash" />Rolled to the rope</span>
         <span><i className="w3d-thin" />Direction only (carry not measured)</span>
       </div>
 
@@ -436,7 +463,7 @@ export default function Wagon3D({ deliveries = [], hand = "right", ropeM = 65, l
       <p className="mc-note">
         Direction and carry are measured from the tracked ball; flight height comes from the tracked launch and is an estimate.
         {noCarry ? ` ${noCarry} shot${noCarry === 1 ? " has" : "s have"} no measured carry and ${noCarry === 1 ? "is" : "are"} drawn as a short direction line only.` : ""}
-        {" "}Drag to orbit, scroll to zoom, click a line for details.
+        {" "}Drag to turn the view, click a line for details.{men ? " Fielders stand where the chosen field puts them; they are not seen in the video." : ""}
       </p>
     </div>
   );

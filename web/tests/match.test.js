@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { broadcastCall, estimateRuns, fielderForAngle, isDot, lastOverAnalysis, matchStats, runsFromShot, wagonWheel } from "../src/lib/match.js";
+import { shotReport } from "../src/lib/pitch.js";
 
 test("a dot ball is still counted as a delivery", () => {
   const log = [
@@ -79,25 +80,57 @@ test("last-over analysis summarises swing, speed and wagon wheel", () => {
   assert.equal(o.wheel.length, 9);
 });
 
-test("run classification uses carry, exit speed and fielding gaps — not always 1", () => {
-  const base = { label: "IN PLAY", distance: 22, carryAndRoll: 24, exitKmh: 95, launchAngle: 25,
-    direction: { angleDeg: 45 }, path: [{ x: 14, z: 16 }] };
+// A shot leaving the bat at `kmh`, `launch` degrees up, `deg` toward off (+) or leg (-).
+function struck(deg, launch, kmh, opts) {
+  const a = (deg * Math.PI) / 180, l = (launch * Math.PI) / 180, v = kmh / 3.6;
+  const pts = Array.from({ length: 12 }, (_, i) => {
+    const t = i / 60;
+    return { t, x: Math.sin(a) * Math.cos(l) * v * t, z: 1 + Math.cos(a) * Math.cos(l) * v * t, y: 0.5 + Math.sin(l) * v * t - 4.905 * t * t };
+  });
+  return estimateRuns(shotReport(pts, { ropeM: opts?.ropeM ?? 65 }), opts);
+}
+
+test("runs follow the shot and the fielders, not always 1", () => {
   assert.equal(runsFromShot(null), 0);
-  assert.equal(runsFromShot({ ...base, label: "SIX", distance: 70 }), 6);
-  assert.equal(runsFromShot({ ...base, label: "FOUR", carryAndRoll: 68 }), 4);
-  assert.equal(runsFromShot({ ...base, distance: 5, exitKmh: 40 }), 0);   // mistimed → dot
-  assert.equal(runsFromShot({ ...base, distance: 30 }), 2);               // into a gap
-  assert.equal(runsFromShot({ ...base, distance: 60 }), 3);               // deep in the outfield
-  assert.equal(estimateRuns({ ...base, distance: 12 }).runs, 1);          // modest hit
+  assert.equal(struck(0, -5, 25).runs, 0);                                   // block
+  assert.equal(struck(48, 3, 90).runs, 0);                                   // hard, straight at cover
+  assert.equal(struck(48, 2, 50).runs, 1);                                   // pushed softly at cover
+  assert.equal(struck(-146, 3, 80).runs, 1);                                 // down to deep fine leg
+  assert.equal(struck(31, 3, 130).runs, 4);                                  // along the ground through the gap
+  assert.equal(struck(0, 38, 125).runs, 6);
+});
+
+test("the same shot scores differently against a different field", () => {
+  const up = struck(-66, 5, 115, { fieldKey: "attacking" });
+  assert.equal(up.runs, 4);
+  const p4 = (r) => r.probs.find((x) => x.runs === 4)?.p ?? 0;
+  assert.ok(p4(struck(31, 3, 130, { fieldKey: "defensive" })) < p4(struck(31, 3, 130, { fieldKey: "attacking" })));
+});
+
+test("a ball in the air to a fielder is a catching chance, never a wicket", () => {
+  const r = struck(48, 25, 75);
+  assert.equal(r.runs, 0);
+  assert.ok(r.catchChance > 0.3 && r.catchChance < 0.9, String(r.catchChance));   // hard chances are sometimes dropped
+  assert.match(r.reason, /catching chance/);
+});
+
+test("run chances add up, and a weak direction is less certain", () => {
+  const r = struck(48, 2, 50);
+  assert.ok(Math.abs(r.probs.reduce((s, x) => s + x.p, 0) - 1) < 0.03);
+  assert.equal(r.confidence, Math.min(0.95, r.probs[0].p));
+  const shot = { distance: 12, exitKmh: 90, launchAngle: 3, direction: { angleDeg: 48 } };
+  assert.ok(estimateRuns({ ...shot, directionQuality: { ok: false } }).confidence < estimateRuns({ ...shot, directionQuality: { ok: true } }).confidence);
+});
+
+test("unmeasured carry gives unknown runs, not a dot ball", () => {
+  const r = estimateRuns({ distance: null, direction: { angleDeg: 40 } });
+  assert.equal(r.runs, null);
+  assert.equal(r.unverified, true);
 });
 
 test("run estimate honours the configured boundary rope", () => {
-  const shot = { label: "IN PLAY", distance: 52, carryAndRoll: 56,
-    exitKmh: 110, launchAngle: 28, direction: { angleDeg: 35 }, path: [] };
-  // 52 m carry + 4 m roll reaches a 55 m rope (four) but not a 75 m rope.
-  assert.equal(estimateRuns(shot, { ropeM: 55 }).runs, 4);
-  assert.equal(estimateRuns(shot, { ropeM: 75 }).runs, 2);
-  assert.equal(runsFromShot({ ...shot, label: "SIX" }, { ropeM: 55 }), 6);
+  assert.equal(struck(0, 38, 105, { ropeM: 55 }).runs, 6);
+  assert.notEqual(struck(0, 38, 105, { ropeM: 85 }).runs, 6);
 });
 
 test("wagon wheel uses measured angles when present", () => {

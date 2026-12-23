@@ -6,18 +6,18 @@ import {
 
 /* Outcome colours: the same key on the pitch map, wagon wheel and shot distance. */
 const KIND = {
-  dot: { label: "Dot ball", color: "#eb6263" },
-  runs: { label: "1–3 runs", color: "#0aac23" },
-  four: { label: "4 runs", color: "#00a888" },
-  six: { label: "6 runs", color: "#d28e05" },
-  wicket: { label: "Wicket", color: "#9887ef" },
+  dot: { label: "Dot ball", color: "#9aa198" },
+  runs: { label: "1–3 runs", color: "#257de0" },
+  four: { label: "4 runs", color: "#4d8b2a" },
+  six: { label: "6 runs", color: "#f2a600" },
+  wicket: { label: "Wicket", color: "#d63b3b" },
 };
-const RUN_COLOR = { 1: "#c9d4de", 2: "#338ced", 3: "#338ced", 4: "#00a888", 6: "#d28e05" };
+const RUN_COLOR = { 1: "#ffffff", 2: "#8fc4ff", 3: "#8fc4ff", 4: "#d4f24a", 6: "#ffb020" }   /* on grass, as in WagonField */;
 
-function Card({ tag, title, note, children, stats }) {
+function Card({ title, note, children, stats }) {
   return (
     <section className="bc-card">
-      <header><span className="bc-tag">{tag}</span><h3>{title}</h3></header>
+      <header><h3>{title}</h3></header>
       {stats && <div className="bc-stats">{stats.map(([l, v]) => <div key={l}><span>{l}</span><b>{v ?? "–"}</b></div>)}</div>}
       {children}
       {note && <p className="bc-note">{note}</p>}
@@ -46,7 +46,7 @@ function WagonWheel({ deliveries, hand, ropeM, labelOf }) {
     [52, "Cover"], [-52, "Midwicket"], [20, "Long off"], [-20, "Long on"], [0, "Straight"]];
   const runs = spokes.reduce((t, p) => t + p.runs, 0);
   return (
-    <Card tag="A" title="Batting wagon wheel"
+    <Card title="Batting wagon wheel"
       stats={[["Scoring shots", spokes.length], ["Runs", runs], ["Boundaries", spokes.filter((p) => p.runs >= 4).length]]}>
       {spokes.length ? (
         <svg viewBox="0 6 380 372" className="bc-svg" role="img" aria-label={`Wagon wheel of ${spokes.length} scoring shots`}>
@@ -60,7 +60,7 @@ function WagonWheel({ deliveries, hand, ropeM, labelOf }) {
             return (
               <g key={p.id ?? i} className="bc-hover">
                 <line x1={C} y1={C} x2={e[0]} y2={e[1]} stroke={RUN_COLOR[p.runs] || RUN_COLOR[1]} strokeWidth="2" strokeLinecap="round" />
-                <circle cx={e[0]} cy={e[1]} r="4.5" fill={RUN_COLOR[p.runs] || RUN_COLOR[1]} stroke="#0f1b14" strokeWidth="2" />
+                <circle cx={e[0]} cy={e[1]} r="4.5" fill={RUN_COLOR[p.runs] || RUN_COLOR[1]} stroke="#fff" strokeWidth="1.5" />
                 <line x1={C} y1={C} x2={e[0]} y2={e[1]} stroke="transparent" strokeWidth="12">
                   <title>{`${ballName(labelOf, p.d, i)} · ${p.runs} run${p.runs === 1 ? "" : "s"} · ${p.region} · ${p.carry} m`}</title>
                 </line>
@@ -92,7 +92,7 @@ function ShotDistance({ deliveries, hand, ropeM, labelOf }) {
   const rope = Array.from({ length: 73 }, (_, i) => { const a = (i / 72) * 2 * Math.PI; return P(Math.sin(a) * ropeM, Math.cos(a) * ropeM).join(","); }).join(" ");
   const pitch = [[-1.5, -1], [1.5, -1], [1.5, 21], [-1.5, 21]].map(([x, z]) => P(x, z).join(",")).join(" ");
   return (
-    <Card tag="B" title="3D ball trajectory and shot distance"
+    <Card title="3D ball trajectory and shot distance"
       stats={st ? [["Longest shot", `${Math.round(st.longest.carry)} m`], ["Peak height", `${Math.round(st.highest.peak)} m`],
         ["Launch (longest)", Number.isFinite(st.launch) ? `${Math.round(st.launch)}°` : null]] : null}>
       {shown.length ? (
@@ -112,10 +112,10 @@ function ShotDistance({ deliveries, hand, ropeM, labelOf }) {
             const color = KIND[f.kind]?.color || KIND.runs.color;
             return (
               <g key={f.id ?? i} className="bc-hover">
-                <polyline points={pts} fill="none" stroke={longest ? "#d28e05" : color} strokeWidth={longest ? 2.6 : 2}
+                <polyline points={pts} fill="none" stroke={longest ? "#f2a600" : color} strokeWidth={longest ? 2.6 : 2}
                   strokeDasharray={longest ? "6 4" : undefined} strokeLinecap="round" />
                 <line x1={top[0]} y1={top[1]} x2={P(f.x / 2, f.z / 2)[0]} y2={P(f.x / 2, f.z / 2)[1]} className="bc-drop" />
-                <circle cx={end[0]} cy={end[1]} r="4.5" fill={color} stroke="#0f1b14" strokeWidth="2" />
+                <circle cx={end[0]} cy={end[1]} r="4.5" fill={color} stroke="#fff" strokeWidth="1.5" />
                 {(longest || shown.length <= 4) && <text x={end[0] + 7} y={end[1] + 4} className={`bc-dist${longest ? " top" : ""}`}>{Math.round(f.carry)} m</text>}
                 <polyline points={pts} fill="none" stroke="transparent" strokeWidth="12">
                   <title>{`${ballName(labelOf, f.d, i)} · ${Math.round(f.carry)} m · peak ${f.peak.toFixed(1)} m${Number.isFinite(f.launch) ? ` · launch ${Math.round(f.launch)}°` : ""}`}</title>
@@ -126,7 +126,7 @@ function ShotDistance({ deliveries, hand, ropeM, labelOf }) {
           <circle cx={P(0, 0)[0]} cy={P(0, 0)[1]} r="3.5" fill="#fff" />
         </svg>
       ) : <Empty>No hit with a measured carry yet.</Empty>}
-      <Legend items={[["Longest (dashed)", "#d28e05"], ...["dot", "runs", "four", "six"].map((k2) => [KIND[k2].label, KIND[k2].color])]} />
+      <Legend items={[["Longest (dashed)", "#f2a600"], ...["dot", "runs", "four", "six"].map((k2) => [KIND[k2].label, KIND[k2].color])]} />
     </Card>
   );
 }
@@ -138,7 +138,7 @@ function DeliveryPitchMap({ deliveries, labelOf }) {
   const px = (xr) => X0 + W / 2 + Math.max(-1.45, Math.min(1.45, xr)) * (W / 3);
   const py = (z) => Y0 + (Math.min(LEN, Math.max(0, z)) / LEN) * H;
   return (
-    <Card tag="C" title="Delivery pitch map" note="Bounce point of each delivery. Off side on the right for both hands.">
+    <Card title="Delivery pitch map" note="Bounce point of each delivery. Off side on the right for both hands.">
       {pts.length ? (
         <svg viewBox="0 0 300 420" className="bc-svg" role="img" aria-label={`Pitch map of ${pts.length} deliveries`}>
           <text x={X0 + W / 2} y="20" className="bc-axis-t" textAnchor="middle">BATTER</text>
@@ -155,7 +155,7 @@ function DeliveryPitchMap({ deliveries, labelOf }) {
           {[-0.114, 0, 0.114].map((x) => <rect key={x} x={px(x) - 2} y={py(0) - 12} width="4" height="12" className="bc-stump" />)}
           {[-0.5, 0.5].map((x) => <line key={x} x1={px(x)} x2={px(x)} y1={py(0)} y2={py(LEN)} className="bc-dash" />)}
           {pts.map((p, i) => (
-            <circle key={p.id} cx={px(p.xr)} cy={py(p.lengthM)} r="7" fill={KIND[p.kind].color} stroke="#16222e" strokeWidth="2" className="bc-hover">
+            <circle key={p.id} cx={px(p.xr)} cy={py(p.lengthM)} r="7" fill={KIND[p.kind].color} stroke="#fff" strokeWidth="1.5" className="bc-hover">
               <title>{`${ballName(labelOf, p.d, i)} · ${p.d.lengthZone || ""} ${p.lengthM.toFixed(1)} m · ${p.d.line || ""} · ${KIND[p.kind].label}`}</title>
             </circle>
           ))}
@@ -177,7 +177,7 @@ function Beehive({ deliveries, labelOf }) {
   const py = (y) => Y0 + H - (Math.max(0, Math.min(YM, y)) / YM) * H;
   const conn = pts.filter((p) => p.connected).length;
   return (
-    <Card tag="D" title="Beehive" note="Where each ball reached the batter, as the bowler sees it. Off side on the right for both hands."
+    <Card title="Beehive" note="Where each ball reached the batter, as the bowler sees it. Off side on the right for both hands."
       stats={[["Connected", conn], ["Missed", pts.length - conn]]}>
       {pts.length ? (
         <svg viewBox="0 0 360 290" className="bc-svg" role="img" aria-label={`Beehive: ${conn} connected, ${pts.length - conn} missed`}>
@@ -188,7 +188,7 @@ function Beehive({ deliveries, labelOf }) {
           {[-0.114, 0, 0.114].map((x) => <rect key={x} x={px(x) - 3} y={py(0.711)} width="6" height={py(0) - py(0.711)} className="bc-stump" />)}
           <rect x={px(-0.114) - 3} y={py(0.711) - 3} width={px(0.114) - px(-0.114) + 6} height="4" className="bc-stump" />
           {pts.map((p, i) => (
-            <circle key={p.id ?? i} cx={px(p.xr)} cy={py(p.y)} r="7" fill={p.connected ? "#00a888" : "#eb6263"} stroke="#16222e" strokeWidth="2" className="bc-hover">
+            <circle key={p.id ?? i} cx={px(p.xr)} cy={py(p.y)} r="7" fill={p.connected ? "#4d8b2a" : "#d63b3b"} stroke="#fff" strokeWidth="1.5" className="bc-hover">
               <title>{`${ballName(labelOf, p.d, p.index)} · ${p.connected ? "connected" : "missed"} · ${p.y.toFixed(2)} m high · ${Math.round(Math.abs(p.xr) * 100)} cm ${p.xr >= 0 ? "off" : "leg"} side`}</title>
             </circle>
           ))}
@@ -197,7 +197,7 @@ function Beehive({ deliveries, labelOf }) {
           <text x={X0 + W / 2} y={Y0 + H + 34} className="bc-axis" textAnchor="middle">Lateral position at the batting crease</text>
         </svg>
       ) : <Empty>No ball reached the batter in a tracked clip yet.</Empty>}
-      <Legend items={[["Connected", "#00a888"], ["Missed", "#eb6263"]]} />
+      <Legend items={[["Connected", "#4d8b2a"], ["Missed", "#d63b3b"]]} />
     </Card>
   );
 }
@@ -216,7 +216,7 @@ function BatSpeed({ deliveries, labelOf }) {
   const ticks = [lo, Math.round((lo + hi) / 2), hi];
   const h = hover != null ? pts[hover] : null;
   return (
-    <Card tag="E" title="Bat speed analysis"
+    <Card title="Bat speed analysis"
       stats={[["Maximum bat speed", s.max ? `${s.max} km/h` : null], ["Average bat speed", s.avg ? `${s.avg} km/h` : null]]}
       note={pts.length ? `Estimated from the ball's exit speed and the delivery's pace (ball–bat collision model)${s.tracked ? `; ${s.tracked} ball${s.tracked === 1 ? "" : "s"} with no exit speed use the tracked bat` : ""}.` : null}>
       {pts.length ? (
@@ -233,11 +233,11 @@ function BatSpeed({ deliveries, labelOf }) {
             ))}
             <line x1={X0} x2={X0 + W} y1={py(PRO_REF)} y2={py(PRO_REF)} className="bc-ref" />
             <text x={X0 + W} y={py(PRO_REF) - 5} className="bc-axis" textAnchor="end">Pro reference {PRO_REF}</text>
-            {pts.length > 1 && <polyline points={pts.map((p, i) => `${px(i)},${py(p.kmh)}`).join(" ")} fill="none" stroke="#338ced" strokeWidth="2" strokeLinejoin="round" />}
+            {pts.length > 1 && <polyline points={pts.map((p, i) => `${px(i)},${py(p.kmh)}`).join(" ")} fill="none" stroke="#257de0" strokeWidth="2" strokeLinejoin="round" />}
             {h && <line x1={px(hover)} x2={px(hover)} y1={Y0} y2={Y0 + H} className="bc-cross" />}
             {pts.map((p, i) => (
               <circle key={p.id ?? i} cx={px(i)} cy={py(p.kmh)} r={hover === i ? 6 : 4.5}
-                fill={p.src === "tracked" ? "#338ced" : "#16222e"} stroke="#338ced" strokeWidth="2" />
+                fill={p.src === "tracked" ? "#257de0" : "#fff"} stroke="#257de0" strokeWidth="2" />
             ))}
             {pts.map((p, i) => (pts.length <= 12 || i % Math.ceil(pts.length / 12) === 0) && (
               <text key={`x${p.id ?? i}`} x={px(i)} y={Y0 + H + 16} className="bc-axis" textAnchor="middle">{p.label}</text>
@@ -251,7 +251,7 @@ function BatSpeed({ deliveries, labelOf }) {
           )}
         </div>
       ) : <Empty>No hit with a measured exit speed yet.</Empty>}
-      <Legend items={[["Bat speed (filled = tracked swing)", "#338ced"], ["Pro reference", "#8fa3b5"]]} />
+      <Legend items={[["Bat speed (filled = tracked swing)", "#257de0"], ["Pro reference", "#6b6f76"]]} />
     </Card>
   );
 }
@@ -284,7 +284,7 @@ function SwingPath({ deliveries, selected, labelOf }) {
     });
   })() : [];
   return (
-    <Card tag="F" title="Bat swing path"
+    <Card title="Bat swing path"
       stats={g ? [["Backlift angle", `${g.backliftDeg}°`], ["Swing duration", g.durationMs ? `${g.durationMs} ms` : null], ["Bat angle at impact", `${g.impactDeg}°`]] : null}
       note={g ? `${ballName(labelOf, pick, deliveries.indexOf(pick))} · side-on, bowler to the right · ${g.src === "wrists + bat" ? "bat followed from the batter's wrists (pose model)" : g.src === "bat model" ? "bat detected by the model" : "bat found from motion"} · ${g.confidence} confidence${g.heights === "batter" ? " · heights scaled to the batter" : g.heights === "relative" ? " · heights relative (camera tilt not set)" : ""}${g.footwork ? ` · ${g.footwork}` : ""}`
         : null}>
@@ -300,7 +300,7 @@ function SwingPath({ deliveries, selected, labelOf }) {
           </g>
           {swingPts.length > 1 && <polyline points={swingPts.map((p) => `${X(p.h)},${Y(p.y)}`).join(" ")} className="bc-swing" />}
           {[g.top, midP].filter(Boolean).map((p, i) => { const b = batAt(p); return <line key={i} x1={b[0]} y1={b[1]} x2={b[2]} y2={b[3]} className="bc-bat ghost" />; })}
-          {(() => { const b = batAt(g.impact); return <><line x1={b[0]} y1={b[1]} x2={b[2]} y2={b[3]} className="bc-bat" /><circle cx={b[2]} cy={b[3]} r="6" fill="#eb6263" /></>; })()}
+          {(() => { const b = batAt(g.impact); return <><line x1={b[0]} y1={b[1]} x2={b[2]} y2={b[3]} className="bc-bat" /><circle cx={b[2]} cy={b[3]} r="6" fill="#d63b3b" /></>; })()}
           <text x={X(g.top.h)} y={Math.max(14, Y(g.top.y) - 10)} className="bc-lbl" textAnchor="middle">Backlift</text>
           {midP && <text x={X(midP.h) + 12} y={Y(midP.y)} className="bc-lbl">Downswing</text>}
           <text x={batAt(g.impact)[2] + 10} y={batAt(g.impact)[3] - 6} className="bc-lbl">Impact</text>
@@ -328,17 +328,17 @@ function ShotClassification({ deliveries, selected }) {
   });
   const sel = classifyShot(selected);
   return (
-    <Card tag="G" title="Shot classification"
-      note={sel ? `Selected ball: ${sel.label}. Type comes from direction, launch, carry, length and ball height at the hit.` : "Type comes from direction, launch, carry, length and ball height at the hit."}>
+    <Card title="Shot classification"
+      note={sel ? `Selected ball: ${sel.shot}. Type comes from direction, launch, carry, length and ball height at the hit.` : "Type comes from direction, launch, carry, length and ball height at the hit."}>
       {mix.total ? (
         <div className="bc-donut">
           <svg viewBox="0 0 220 220" className="bc-svg bare" role="img" aria-label={`${mix.total} shots by type`}>
-            {arcs.map((a) => <path key={a.key} d={a.d} fill={a.color} stroke="#16222e" strokeWidth="2" className="bc-hover"><title>{`${a.label}: ${a.count} (${Math.round((a.count / mix.total) * 100)}%)`}</title></path>)}
+            {arcs.map((a) => <path key={a.key} d={a.d} fill={a.color} stroke="#fff" strokeWidth="1.5" className="bc-hover"><title>{`${a.label}: ${a.count} (${Math.round((a.count / mix.total) * 100)}%)`}</title></path>)}
             <text x={C} y={C - 2} className="bc-big" textAnchor="middle">{mix.total}</text>
             <text x={C} y={C + 16} className="bc-axis" textAnchor="middle">shots</text>
           </svg>
           <ul className="bc-legend col">
-            {mix.rows.map((t) => <li key={t.key}><i style={{ background: t.color }} />{t.label}<b>{t.count}</b></li>)}
+            {mix.rows.map((t) => <li key={t.key}><i style={{ background: t.color }} />{t.label}<b>{t.count}</b>{t.shots.some((s) => s.label !== t.label) && <small>{t.shots.map((s) => `${s.label}${s.count > 1 ? ` ×${s.count}` : ""}`).join(", ")}</small>}</li>)}
           </ul>
         </div>
       ) : <Empty>No hit recorded yet.</Empty>}
@@ -348,15 +348,21 @@ function ShotClassification({ deliveries, selected }) {
 
 /** Batting dashboard: seven charts from the logged balls of one batter hand. */
 export default function BattingCharts({ deliveries = [], selected = null, hand = "right", ropeM = 65, labelOf }) {
+  // Charts with nothing to draw are named in one line instead of leaving empty boxes.
+  const hasSwing = Boolean((selected && swingGeometry(selected)) || deliveries.some((d) => swingGeometry(d)));
+  const missing = [!beehive(deliveries).length && "the beehive", !hasSwing && "the bat swing path", !batSpeedSeries(deliveries, labelOf).points.length && "bat speed"].filter(Boolean);
   return (
-    <div className="bc-grid">
-      <WagonWheel deliveries={deliveries} hand={hand} ropeM={ropeM} labelOf={labelOf} />
-      <ShotDistance deliveries={deliveries} hand={hand} ropeM={ropeM} labelOf={labelOf} />
-      <DeliveryPitchMap deliveries={deliveries} labelOf={labelOf} />
-      <Beehive deliveries={deliveries} labelOf={labelOf} />
-      <BatSpeed deliveries={deliveries} labelOf={labelOf} />
-      <SwingPath deliveries={deliveries} selected={selected} labelOf={labelOf} />
-      <ShotClassification deliveries={deliveries} selected={selected} />
-    </div>
+    <>
+      <div className="bc-grid">
+        <WagonWheel deliveries={deliveries} hand={hand} ropeM={ropeM} labelOf={labelOf} />
+        <ShotDistance deliveries={deliveries} hand={hand} ropeM={ropeM} labelOf={labelOf} />
+        <DeliveryPitchMap deliveries={deliveries} labelOf={labelOf} />
+        {!missing.includes("the beehive") && <Beehive deliveries={deliveries} labelOf={labelOf} />}
+        {!missing.includes("bat speed") && <BatSpeed deliveries={deliveries} labelOf={labelOf} />}
+        {hasSwing && <SwingPath deliveries={deliveries} selected={selected} labelOf={labelOf} />}
+        <ShotClassification deliveries={deliveries} selected={selected} />
+      </div>
+      {missing.length > 0 && <p className="bc-missing">Not shown yet: {missing.join(", ").replace(/, ([^,]*)$/, " and $1")}. {missing.length > 1 ? "They need" : "It needs"} a ball analysed by the Python engine.</p>}
+    </>
   );
 }

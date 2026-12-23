@@ -81,13 +81,13 @@ test("probabilities cover all ten labels and sum to ~100", () => {
 test("measured shot type gives a finer, clearly heuristic label", () => {
   const cut = measuredShotType(hit(95, { angles: { bat: { foot: "back foot" } } }));
   assert.equal(cut.id, "square_cut");
-  assert.equal(cut.family, "CUT");
+  assert.equal(cut.family, "Cut");
   assert.match(cut.basis, /heuristic/);
   const upper = measuredShotType(hit(115, { angles: { bat: { launchDeg: 28 } } }));
   assert.equal(upper.label, "Upper cut");
   const cover = measuredShotType(hit(42, { lengthM: 2.5, angles: { bat: { foot: "front foot" } } }));
   assert.equal(cover.label, "Cover drive");
-  const paddle = measuredShotType(hit(-115, { carry: 10, angles: { bat: { contactHeightM: 0.35 } } }));
+  const paddle = measuredShotType(hit(-136, { carry: 6, exitSpeed: 40, angles: { bat: { contactHeightM: 0.35 } } }));
   assert.equal(paddle.label, "Paddle sweep");
   assert.equal(measuredShotType({ contact: true, angleDeg: 40, directionQuality: { ok: false } }), null);
 });

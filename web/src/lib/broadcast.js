@@ -1,6 +1,7 @@
 // broadcast.js — keep every ball re-analysable and check it before it goes on air.
 import { analyseTracks } from "./delivery.js";
 import { broadcastCall, fielderForAngle } from "./match.js";
+import { nameShot } from "./battingCharts.js";
 import { applyWicket, validWicket } from "./clipEvents.js";
 import { issue } from "./trackGuard.js";
 import { cleanIssues, contactTimeOf } from "./trackGuard.js";
@@ -27,9 +28,9 @@ const CLIP_FIELDS = ["id", "n", "ms", "worlds", "camera", "clipKey", "sampleFps"
  * The measured flight is the same; only off/leg and every label built on it change.
  * @returns the updated ball, or null when the ball has no stored flight.
  */
-export function reanalyseBall(ball, { hand = ball?.hand || "right", side = ball?.side, pitchLen, ropeM } = {}) {
+export function reanalyseBall(ball, { hand = ball?.hand || "right", side = ball?.side, pitchLen, ropeM, fieldKey } = {}) {
   if (!ball?.worlds?.length) return null;
-  const res = analyseTracks(ball.worlds, { side, hand, pitchLen, ropeM, id: ball.id, n: ball.n, ms: ball.ms,
+  const res = analyseTracks(ball.worlds, { side, hand, pitchLen, ropeM, fieldKey, id: ball.id, n: ball.n, ms: ball.ms,
     trackIsDelivery: ball.players?.swingCentre === "after-track" });
   if (!res.ok) return null;
   // Everything measured from the clip itself (not from the hand) is carried over.
@@ -41,8 +42,9 @@ export function reanalyseBall(ball, { hand = ball?.hand || "right", side = ball?
   } else if (validWicket(ball.wicket)) {
     return applyWicket(next, ball.wicket);   // the detected wicket stands for any hand
   }
-  next.broadcast = broadcastCall(next);
-  return next;
+  const named = nameShot(next);
+  named.broadcast = broadcastCall(named);
+  return named;
 }
 
 // Off and leg swap when the batter's hand changes: the ball went the same way
@@ -73,11 +75,11 @@ function mirrorLabel(text) {
  * hand-relative labels are mirrored, which is exact for the same ground path.
  * @returns {{ ball, how: "same"|"reanalysed"|"mirrored" } | null}
  */
-export function switchBallHand(ball, hand, { pitchLen, ropeM } = {}) {
+export function switchBallHand(ball, hand, { pitchLen, ropeM, fieldKey } = {}) {
   if (!ball || (hand !== "right" && hand !== "left")) return null;
   if ((ball.hand || "right") === hand) return { ball, how: "same" };
   if (ball.worlds?.length) {
-    const next = reanalyseBall(ball, { hand, pitchLen, ropeM });
+    const next = reanalyseBall(ball, { hand, pitchLen, ropeM, fieldKey });
     if (next) return { ball: next, how: "reanalysed" };
   }
   const a = Number.isFinite(ball.angleDeg) ? -ball.angleDeg : ball.angleDeg;
@@ -92,8 +94,27 @@ export function switchBallHand(ball, hand, { pitchLen, ropeM } = {}) {
       issue("hand-mirrored", "ok", `Changed to a ${hand === "left" ? "left" : "right"}-hand batter`,
         "Off and leg labels were mirrored; the ball's path on the ground is unchanged.")],
   };
-  next.broadcast = broadcastCall(next);
-  return { ball: next, how: "mirrored" };
+  // A named shot is not a mirror image: a cover drive becomes a flick, so it is
+  // worked out again from the mirrored direction.
+  const named = ball.shotType ? nameShot({ ...next, shotRegion: mirrorLabel(ball.shotRegion) }) : next;
+  named.broadcast = broadcastCall(named);
+  return { ball: named, how: "mirrored" };
+}
+
+/**
+ * Which hand to analyse for. A hand the user picked always wins; in auto mode
+ * the batter's stance decides, and when it was unclear the last one is kept
+ * and the result says so.
+ */
+export function resolveHand(mode, stance, last = "right") {
+  const seen = stance?.hand === "right" || stance?.hand === "left" ? stance.hand : null;
+  const name = (h) => (h === "left" ? "left" : "right");
+  if (mode === "right" || mode === "left") {
+    return { hand: mode, source: "setting", issue: seen && seen !== mode
+      ? issue("hand-mismatch", "warn", `Batter looks ${name(seen)}-handed`, `The stance reads as a ${name(seen)}-hander but ${name(mode)} hand is selected. Off and leg follow your setting.`) : null };
+  }
+  if (seen) return { hand: seen, source: "stance", issue: null };
+  return { hand: name(last), source: "assumed", issue: issue("hand-assumed", "warn", `Batter hand unclear: ${name(last)} assumed`, "The stance could not be read. If this is wrong, change the batter on the ball's card.") };
 }
 
 /** Same clip section twice = same bytes, duration and start/end frame. */
@@ -176,7 +197,9 @@ export function broadcastChecks(ball, { pitchLen = 20.12, ropeM = 65, duplicate 
   // Delivery plausibility
   if (hasBowl) {
     if (Number.isFinite(pace)) {
-      checks.push(pace >= 55 && pace <= 165 ? check("pace", "ok", `Pace ${pace} km/h`, "")
+      // A pace over a real, lens-measured distance: a slow net throw is genuine.
+      if (["lens", "stumps"].includes(ball.distanceFrom) && pace >= 15 && pace < 55) checks.push(check("pace", "ok", `Pace ${pace} km/h (slow ball)`, "Measured over the camera distance read from the phone's lens."));
+      else checks.push(pace >= 55 && pace <= 165 ? check("pace", "ok", `Pace ${pace} km/h`, "")
         : pace >= 40 && pace <= 175 ? check("pace", "warn", `Pace ${pace} km/h is unusual`, "Check the frame-rate setting matches the video.")
           : check("pace", "error", `Pace ${pace} km/h is not possible`, "Frame rate or tracking is wrong. Do not show pace."));
     }

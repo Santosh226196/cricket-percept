@@ -996,6 +996,31 @@ def _stump_proximity(box, wickets, wicket_zone, striker_end, width, height):
     return _clamp01(1.0 - d / 0.22)
 
 
+def _stands_behind(track, other):
+    """True when `track` is the keeper (or slip) behind `other`, filmed from the bowler's end.
+
+    On flat ground a person further from the camera has feet higher in the
+    picture. Judged on the frames that show both, so two detections of one
+    person (feet level) never count, and neither does a running bowler.
+    """
+    if track is other or track.get("holdLock") or other.get("ran") or not other.get("_batsman_ok"):
+        return False
+    mine = {fi: person["box"] for fi, person in track["samples"]}
+    gaps, sides, sizes = [], [], []
+    for fi, person in other["samples"]:
+        a, b = mine.get(fi), person["box"]
+        if a is None:
+            continue
+        h = max(1.0, b[3] - b[1])
+        gaps.append((b[3] - a[3]) / h)
+        sides.append(abs((a[0] + a[2]) - (b[0] + b[2])) / 2.0 / h)
+        sizes.append(h / max(1.0, a[3] - a[1]))
+    if len(gaps) < 2:
+        return False
+    return (float(np.median(gaps)) > 0.07 and float(np.median(sides)) < 1.0
+            and 0.85 <= float(np.median(sizes)) <= 1.7)
+
+
 def _assign_roles(frames, tracks, width, height, wicket_zone=None, wickets=None, striker_end=None, debug=False):
     """Label at most one batsman and one bowler; never fielders or keepers.
 
@@ -1295,6 +1320,14 @@ def _assign_roles(frames, tracks, width, height, wicket_zone=None, wickets=None,
             if not duplicate:
                 keep.append(t)
         return keep
+
+    # The wicketkeeper crouches right behind the batsman, is as tall in the
+    # picture and stands where the ball ends up, so he wins on those cues.
+    if striker_end == "far":
+        keepers = {t["id"] for t in candidates if any(_stands_behind(t, o) for o in candidates)}
+        for t in candidates:
+            t["behindBatsman"] = t["id"] in keepers
+        candidates = [t for t in candidates if t["id"] not in keepers]
 
     candidates = _dedupe(candidates)
 

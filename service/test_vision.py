@@ -162,3 +162,27 @@ def test_pose_bat_inference_finds_wood_beyond_the_wrist():
     assert bats
     assert bats[0]["source"] == "pose-wood"
     assert bats[0]["box"][2] - bats[0]["box"][0] > 30
+
+
+def test_wicketkeeper_behind_the_batsman_is_not_the_batsman():
+    # Boxes as measured on a real clip: the keeper overlaps the batsman, and the
+    # ball's last sightings are on the keeper.
+    batsman, keeper = [292.0, 628.0, 346.0, 732.0], [250.0, 627.0, 310.0, 712.0]
+    for people in ([keeper, batsman], [batsman, keeper]):
+        frames = [{"t": i / 8, "bats": [], "balls": [{"u": 330.0 - 6 * i, "v": 560.0 + 12 * i}],
+                   "people": [{"box": [c + (i % 2) for c in b], "keypoints": []} for b in people]}
+                  for i in range(10)]
+        tracks = _track_people(frames, 640, 1138)
+        roles = _assign_roles(frames, tracks, 640, 1138, striker_end="far")
+        named = [t for t in tracks if roles.get(str(t["id"])) == "batsman"]
+        assert len(named) == 1
+        assert abs(named[0]["box"][3] - batsman[3]) < 3
+
+
+def test_one_person_seen_twice_is_not_split_into_batsman_and_keeper():
+    twice = [[292.0, 628.0, 346.0, 732.0], [290.0, 630.0, 348.0, 731.0]]
+    frames = [{"t": i / 8, "bats": [], "balls": [], "people": [{"box": list(b), "keypoints": []} for b in twice]}
+              for i in range(10)]
+    tracks = _track_people(frames, 640, 1138)
+    _assign_roles(frames, tracks, 640, 1138, striker_end="far")
+    assert not any(t.get("behindBatsman") for t in tracks)

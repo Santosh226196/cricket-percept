@@ -4,7 +4,7 @@ import unittest
 import numpy as np
 
 from clip import analyse_clip
-from players import (Stabiliser, analyse_players, batter_track, find_contact, moving_people, peak_motion_time,
+from players import (Stabiliser, analyse_players, batter_track, batting_hand, find_contact, moving_people, peak_motion_time,
                      pick_batter, stabilised_people, swing_track)
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -113,6 +113,39 @@ class PlayersTest(unittest.TestCase):
         self.assertGreaterEqual(len(sw), 5)
         self.assertLess(sw[0]['u'], sw[-1]['u'])                 # follows the swing direction
         self.assertTrue(all(220 <= p['v'] <= 250 for p in sw))
+
+
+class BattingHandTest(unittest.TestCase):
+    BOX = [100, 100, 180, 300]
+
+    def rows(self, way, n=12, spoil=()):
+        """A batter in his stance facing `way` (-1: picture left)."""
+        out = []
+        for i in range(n):
+            j = [None] * 17
+            at = lambda x, y: [140 + way * x, y]  # noqa: E731
+            j[0], j[3], j[4] = at(30, 115), at(20, 113), at(19, 113)
+            j[5], j[6], j[11], j[12] = at(18, 145), at(17, 146), at(0, 200), at(1, 200)
+            j[13], j[14], j[15], j[16] = at(10, 250), at(11, 250), at(2, 295), at(3, 295)
+            hands = at(35, 190)
+            if 'face' in spoil:
+                j[0] = at(5, 115)
+            if 'hands' in spoil:
+                hands = at(-25, 190)
+            out.append({'t': i / 60, 'hands': hands, 'joints': j})
+        return out
+
+    def test_right_and_left_from_the_bowlers_end(self):
+        self.assertEqual(batting_hand(self.rows(-1), self.BOX, 1.0)['hand'], 'right')
+        self.assertEqual(batting_hand(self.rows(1), self.BOX, 1.0)['hand'], 'left')
+        self.assertEqual(batting_hand(self.rows(1), self.BOX, 1.0, 'batter')['hand'], 'right')
+
+    def test_cues_that_disagree_give_no_answer(self):
+        self.assertIsNone(batting_hand(self.rows(-1, spoil=('hands',)), self.BOX, 1.0))
+        self.assertIsNone(batting_hand([], self.BOX, 1.0))
+
+    def test_only_the_stance_counts_not_the_swing(self):
+        self.assertIsNone(batting_hand(self.rows(-1), self.BOX, 0.1))
 
 
 if __name__ == '__main__':

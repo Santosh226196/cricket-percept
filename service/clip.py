@@ -9,14 +9,19 @@ the web app runs the identical maths on it and nothing is duplicated.
 import logging
 import math
 import os
+import sys
 
 import cv2
 import numpy as np
 
+from ball_colour import SEEK_LONG_SIDE, ColourSeeker, ball_paths, read_delivery
 from broadcast_video import camera_motion, detect_wicket, scene_cuts, scenes as split_scenes
 from config import vision_config
+from crease import analyse_creases
 from detect import candidates, colour_candidates
 from features.batter_detection import analyse_players, detect_people
+from players import _pose_model
+from lens import read_lens
 from quality import attach as attach_quality
 from track import build_tracks, pick_ball_track
 
@@ -34,8 +39,23 @@ BALL_SAMPLE_FPS = float(os.getenv('BALL_SAMPLE_FPS', '15'))
 log = logging.getLogger('cricket.clip')
 
 
+def open_video(path):
+    """VideoCapture on the Mac's own decoder when it can read the file (3-4x
+    faster on 4K phone clips, same frames and times), else OpenCV's default."""
+    if sys.platform == 'darwin' and os.getenv('VIDEO_BACKEND', '').lower() != 'ffmpeg':
+        try:
+            cap = cv2.VideoCapture(path, cv2.CAP_AVFOUNDATION)
+            if cap.isOpened() and cap.grab():
+                cap.release()                       # reopened: the probe consumed a frame
+                return cv2.VideoCapture(path, cv2.CAP_AVFOUNDATION)
+            cap.release()
+        except cv2.error:
+            pass
+    return cv2.VideoCapture(path)
+
+
 def read_clip(path, width=WORK_WIDTH, max_seconds=MAX_SECONDS, start_seconds=0.0, end_seconds=None):
-    cap = cv2.VideoCapture(path)
+    cap = open_video(path)
     if not cap.isOpened():
         return None
     fps = cap.get(cv2.CAP_PROP_FPS) or 0
@@ -83,7 +103,7 @@ def read_clip(path, width=WORK_WIDTH, max_seconds=MAX_SECONDS, start_seconds=0.0
     cap.release()
     # If seeking failed to produce frames (some codecs), fall back to sequential read and filter.
     if not grays and start_seconds > 0 and read_any:
-        cap = cv2.VideoCapture(path)
+        cap = open_video(path)
         if not cap.isOpened():
             return None
         grays, colors, times = [], [], []
@@ -386,7 +406,7 @@ class HiResFrames:
         if not want:
             return out
         size = size or self.size
-        cap = cv2.VideoCapture(self.path)
+        cap = open_video(self.path)
         if not cap.isOpened():
             return out
         try:
@@ -417,6 +437,14 @@ class HiResFrames:
             cap.release()
         return out
 
+    def seek_colour(self):
+        """Ball-coloured moving blobs for every frame, in working pixels."""
+        k = min(1.0, SEEK_LONG_SIDE / max(self.src_w, self.src_h))
+        size = (int(round(self.src_w * k)), int(round(self.src_h * k)))
+        seeker = ColourSeeker(self.work_long / max(size))
+        self._read(range(self.n), seeker.add, size=size)
+        return seeker.finish()
+
     def detect(self, indices):
         """{index: candidates} for the given working-frame indices."""
         def ball_fn(big):
@@ -428,7 +456,16 @@ class HiResFrames:
             return cands
         return self._read(indices, ball_fn)
 
-    def people(self, indices):
+    def closeups(self, indices, region):
+        """{index: (picture, x, y, k)}: `region` (working pixels) at source size.
+        A working point p is at (p - (x, y)) * k in the picture."""
+        sk = max(self.src_w, self.src_h) / self.work_long
+        x0, y0 = [max(0, int(v * sk)) for v in region[:2]]
+        x1, y1 = [int(v * sk) for v in region[2:]]
+        cut = lambda big: (big[y0:y1, x0:x1].copy(), x0 / sk, y0 / sk, sk)  # noqa: E731
+        return self._read(indices, cut, size=(self.src_w, self.src_h))
+
+    def people(self, indices, region=None):
         """{index: (person boxes, kind, bat boxes)} in working pixels.
 
         The far batter is a few hundred pixels tall in a 4K portrait clip but
@@ -437,6 +474,17 @@ class HiResFrames:
         frames instead and map the boxes back with the same k used for the ball.
         """
         src_long = max(self.src_w, self.src_h)
+        if region:
+            # Only this part of the picture (working pixels), at source size.
+            sk = src_long / self.work_long
+            x0, y0, x1, y1 = [int(round(v * sk)) for v in region]
+
+            def region_fn(big):
+                bats = []
+                boxes, kind = detect_people(big[y0:y1, x0:x1], bats)
+                back = lambda bs: [[(b[0] + x0) / sk, (b[1] + y0) / sk, (b[2] + x0) / sk, (b[3] + y0) / sk, b[4]] for b in bs]  # noqa: E731
+                return back(boxes), kind, back(bats)
+            return self._read(indices, region_fn, size=(self.src_w, self.src_h))
         person_long = min(src_long, max(self.long_side, PERSON_LONG_SIDE))
         size = (int(round(self.src_w * person_long / src_long)),
                 int(round(self.src_h * person_long / src_long)))
@@ -668,6 +716,142 @@ def _blob_pass(clip, grays, times, w, segs, assisted=None, camera_end=None, batt
     return motion, 'motion+model' if assisted else 'motion', swamped
 
 
+def _colour_delivery(hires, times, w):
+    """(read_delivery result, scored tracks) from the full-colour pass, or (None, []).
+    Further ball paths follow as alternatives: a long selection may hold several."""
+    paths = ball_paths(hires.seek_colour(), times, w)
+    reads = [read_delivery(p, w) for p in paths[:4]]
+    reads = [r for r in reads if r['bounceT'] is not None or r['contact']]
+    if not reads:
+        return None, []
+    return reads[0], [(100.0 - k, r['pts'], 0) for k, r in enumerate(reads)]
+
+
+def _is_delivery(read):
+    """The ball ran away from a camera behind the bowler until it pitched or met
+    the bat. A throw back to the bowler grows instead."""
+    event = read['contact']['t'] if read['contact'] else read['bounceT']
+    way_in = [p['d'] for p in read['pts'] if p['t'] <= event]
+    if event is None or len(way_in) < 10:
+        return False
+    return float(np.median(way_in[:5])) >= 1.25 * float(np.median(way_in[-5:]))
+
+
+def find_deliveries(path, start, end):
+    """Every delivery between start and end, from one quick colour pass.
+
+    Returns [{'start', 'end', 'bounceT', 'contactT', 'points'}] in time order;
+    points are in source pixels. Empty when the ball's colour is not covered.
+    """
+    cap = open_video(path)
+    if not cap.isOpened():
+        return []
+    times, seeker, size, k = [], None, None, 1.0
+    try:
+        if start > 0:
+            cap.set(cv2.CAP_PROP_POS_MSEC, start * 1000.0)
+        while True:
+            ok, frame = cap.read()
+            if not ok:
+                break
+            t = (cap.get(cv2.CAP_PROP_POS_MSEC) or 0) / 1000.0
+            if t < start - 0.05:
+                continue
+            if t > end or (times and t <= times[-1]):
+                break                              # past the end, or a file with no usable clock
+            h, w = frame.shape[:2]
+            if seeker is None:
+                r = min(1.0, SEEK_LONG_SIDE / max(w, h))
+                size, k = (int(round(w * r)), int(round(h * r))), w / float(WORK_WIDTH)
+                seeker = ColourSeeker(WORK_WIDTH / size[0])
+            seeker.add(cv2.resize(frame, size, interpolation=cv2.INTER_AREA) if size[0] != w else frame)
+            times.append(t)
+    finally:
+        cap.release()
+    if seeker is None or len(times) < 12:
+        return []
+    found = []
+    for path_pts in ball_paths(seeker.finish(), times, WORK_WIDTH)[:12]:
+        read = read_delivery(path_pts, WORK_WIDTH)
+        if (read['bounceT'] is None and not read['contact']) or not _is_delivery(read):
+            continue
+        event = read['contact']['t'] if read['contact'] else read['bounceT'] + 0.35
+        found.append({'start': round(max(start, min(read['pts'][0]['t'] - 0.35, event - 0.8)), 2),
+                      'end': round(min(times[-1], event + 1.3), 2), 'at': event,
+                      'bounceT': read['bounceT'], 'contactT': read['contact'] and round(read['contact']['t'], 4),
+                      'points': _to_points(read['pts'], k)})
+    out = []
+    # Best path first: a second reading of the same ball is not another ball.
+    for d in found:
+        if all(abs(d['at'] - o['at']) > 1.2 for o in out):
+            out.append(d)
+    return [{key: v for key, v in d.items() if key != 'at'} for d in sorted(out, key=lambda d: d['at'])]
+
+
+def _long_clip(path, detector, assist, start, end, camera_end):
+    """A long selection: go straight to its one delivery, or list the several.
+    None when no delivery was recognised, so the full search still runs."""
+    try:
+        found = find_deliveries(path, start, end)
+    except Exception:  # noqa: BLE001 - the full search still runs
+        log.exception('delivery finder failed')
+        return None
+    windows = [{'start': d['start'], 'end': d['end'], 'contactT': d['contactT'], 'source': 'delivery',
+                'label': f'Delivery {i + 1}'} for i, d in enumerate(found)]
+    if len(found) == 1:
+        out = _analyse_clip(path, detector, assist, found[0]['start'], found[0]['end'], camera_end)
+        if not out.get('ok'):
+            return None
+        w = windows[0]
+        out['delivery'] = w
+        out['deliveries'] = windows
+        out['analysisWindow'] = {'startSeconds': start, 'endSeconds': end}
+        out['warnings'] = [{'id': 'long-clip-one-delivery', 'level': 'info', 'label': 'One delivery found in a long clip',
+                            'detail': f'{w["start"]:.2f}-{w["end"]:.2f} s was analysed; no other delivery was seen in this selection.'}] + (out.get('warnings') or [])
+        return out
+    if len(found) < 2:
+        return None
+    return {'ok': False, 'held': True, 'partialSwingOnly': False, 'swingT': None, 'detector': 'colour-path',
+            'reason': f'{len(found)} deliveries found in this selection. Choose one, or analyse them all.',
+            'points': found[0]['points'], 'alternatives': [d['points'] for d in found[1:]], 'players': None,
+            'tracksFound': len(found), 'candidates': windows, 'deliveries': windows,
+            'analysisWindow': {'startSeconds': start, 'endSeconds': end},
+            'warnings': [{'id': 'range-too-long', 'level': 'info', 'label': f'{len(found)} deliveries found',
+                          'detail': 'Each one is analysed on its own.'}]}
+
+
+PHONE_FOCAL = 0.78       # a phone's main camera, as a share of the long side in pixels
+
+
+def _creases(path, clip, hires, times, players, lens, camera_end, ball_read, track, motion):
+    """Creases, stumps and front foot. Extra evidence: it must never lose a result."""
+    if not isinstance(players, dict) or camera_end not in ('bowler', 'batter'):
+        return None
+    try:
+        frames = hires or HiResFrames(path, clip, None)
+        size = (int(clip['width']), int(clip['height']))
+        focal, assumed = (lens or {}).get('focalPx'), False
+        if not focal:
+            focal, assumed = PHONE_FOCAL * max(size), True
+        hit = (ball_read or {}).get('contact') or {}
+        pass_t = hit.get('t') or (players.get('contact') or {}).get('t') or players.get('swingT')
+        release = track[0]['t'] if ball_read and track else None
+        moving = abs(float((motion or {}).get('panPct') or 0)) > 0.4
+        return analyse_creases(frames, times, size, players, focal, camera_end, assumed, moving, release, pass_t, _ankles)
+    except Exception:  # noqa: BLE001
+        logging.getLogger(__name__).exception('crease reading failed')
+        return None
+
+
+def _ankles(picture):
+    model = _pose_model()
+    if model is None:
+        return None
+    res = model.predict(picture, imgsz=640, conf=0.3, verbose=False)
+    k = res[0].keypoints if res else None
+    return k.data.cpu().numpy().tolist() if k is not None and k.data is not None else None
+
+
 def _analyse_clip(path, detector=None, assist=None, start_seconds=0.0, end_seconds=None, camera_end=None):
     # RANSAC in camera_motion draws random samples. Seed it so the same clip
     # gives the same camera-motion reading on every run.
@@ -679,6 +863,10 @@ def _analyse_clip(path, detector=None, assist=None, start_seconds=0.0, end_secon
         max_seconds = max(0.5, end_seconds - start_seconds)
     else:
         max_seconds = MAX_SECONDS
+    if camera_end == 'bowler' and max_seconds > vision_config().long_range_s:
+        quick = _long_clip(path, detector, assist, start_seconds, start_seconds + max_seconds, camera_end)
+        if quick:
+            return quick
     clip = read_clip(path, max_seconds=max_seconds, start_seconds=start_seconds, end_seconds=end_seconds)
     if clip is None:
         return {'ok': False, 'reason': 'Could not read this video on the server.'}
@@ -701,14 +889,24 @@ def _analyse_clip(path, detector=None, assist=None, start_seconds=0.0, end_secon
     # A batter hint before ball tracking stops the bowler/near-camera figure
     # from becoming the ball corridor anchor. Only do this when the camera end
     # is known: without it, position heuristics can pick a fielder instead.
-    if camera_end in ('bowler', 'batter'):
-        _players_hint = _early_batter_hint(clip, times, camera_end)
     scored, used, model_fallback, swamped = [], 'motion', None, 0
     custom_frames = None
     hires = None
-    if detector is not None and getattr(detector, 'available', False):
+    ball_read = None
+    if HiResFrames.worth_it(clip):
+        hires = HiResFrames(path, clip, detector)
+        if camera_end == 'bowler' and len(segs) == 1:
+            try:
+                ball_read, scored = _colour_delivery(hires, times, w)
+            except Exception:  # noqa: BLE001 - the older passes still run
+                log.exception('colour path failed')
+                ball_read, scored = None, []
+            if ball_read:
+                used = 'colour-path'
+    if ball_read is None and camera_end in ('bowler', 'batter'):
+        _players_hint = _early_batter_hint(clip, times, camera_end)
+    if ball_read is None and detector is not None and getattr(detector, 'available', False):
         try:
-            hires = HiResFrames(path, clip, detector) if HiResFrames.worth_it(clip) else None
             custom_frames, model_gap = _sampled_model_frames(clip['colors'], times, detector, hires=hires)
             scored = scored_tracks(custom_frames, times, w, min_points=3, segs=segs, frame_h=grays[0].shape[0], camera_end=camera_end, max_gap=model_gap)
             if scored:
@@ -724,7 +922,7 @@ def _analyse_clip(path, detector=None, assist=None, start_seconds=0.0, end_secon
             model_fallback = 'ball model found no ball track; motion detection was used'
     # Keep weak YOLO result as fallback, but still try blob/assist passes when it is too short.
     weak_custom = bool(scored) and (len(scored[0][1]) < 8 or (scored[0][1][-1]['t'] - scored[0][1][0]['t']) < 0.25)
-    custom = bool(scored) and not weak_custom
+    custom = bool(scored) and (ball_read is not None or not weak_custom)
     assisted = None
     first = (scored, used, swamped)
     for attempt in (0, 1):
@@ -755,7 +953,7 @@ def _analyse_clip(path, detector=None, assist=None, start_seconds=0.0, end_secon
         if attempt == 1 and not scored:
             scored, used, swamped = first
     # Merge YOLO detections into the selected blob track when they agree in time/space.
-    if custom_frames is not None and scored:
+    if ball_read is None and custom_frames is not None and scored:
         try:
             yolo_scored = scored_tracks(custom_frames, times, w, min_points=3, segs=segs, frame_h=grays[0].shape[0], camera_end=camera_end, max_gap=model_gap)
         except Exception:  # noqa: BLE001
@@ -783,7 +981,7 @@ def _analyse_clip(path, detector=None, assist=None, start_seconds=0.0, end_secon
                 used = f'{used}+yolo'
     # Corridor YOLO pass (front camera small ball): run detector on upscaled crops and score.
     if detector is not None and getattr(detector, 'available', False):
-        need_corridor = (not scored) or (len(scored[0][1]) < 8)
+        need_corridor = ball_read is None and ((not scored) or (len(scored[0][1]) < 8))
         if need_corridor:
             try:
                 batter_hint = None
@@ -827,9 +1025,9 @@ def _analyse_clip(path, detector=None, assist=None, start_seconds=0.0, end_secon
         # The delivery is the one that hit the stumps: prefer tracks from that shot.
         wk = next((k for k, sg in enumerate(segs) if sg['i0'] <= wicket['frame'] < sg['i1']), None)
         scored.sort(key=lambda x: (x[2] != wk, -x[0]))
-    tracks = [steady_sizes(t) for _, t, _ in scored]
+    tracks = [t if ball_read else steady_sizes(t) for _, t, _ in scored]
     # Filter out candidates that mostly follow the bowler/near-camera foreground (front camera).
-    if camera_end == 'bowler' and tracks:
+    if camera_end == 'bowler' and tracks and ball_read is None:
         try:
             from players import detect_people, _is_near_camera_bowler
             h0,w0 = clip['colors'][0].shape[:2]
@@ -980,7 +1178,7 @@ def _analyse_clip(path, detector=None, assist=None, start_seconds=0.0, end_secon
         if len(tr) < 2:
             continue
         dur = tr[-1]['t'] - tr[0]['t']
-        if dur <= max_flight_s:
+        if ball_read or dur <= max_flight_s:   # release to the end of the shot
             filtered.append(tr)
             continue
         # keep the densest 1.5s window
@@ -1003,7 +1201,8 @@ def _analyse_clip(path, detector=None, assist=None, start_seconds=0.0, end_secon
         tracks = filtered
     # Who is in the frame: find the batter, then confirm bat contact near them.
     try:
-        players = analyse_players(clip['colors'], times, tracks[0], scale=s, camera_end=camera_end, hires=hires)
+        players = analyse_players(clip['colors'], times, tracks[0], scale=s, camera_end=camera_end, hires=hires,
+                                  ball_read=ball_read)
     except Exception as exc:  # noqa: BLE001 - player detection must never lose the ball
         players = {'error': str(exc)}
     # Root-cause first when batter evidence is unreliable.
@@ -1053,6 +1252,14 @@ def _analyse_clip(path, detector=None, assist=None, start_seconds=0.0, end_secon
                 'warnings': [warning] + warnings + _player_warnings(players),
             }
 
+    lens = read_lens(path, clip['width'], clip['height'])
+    base['crease'] = _creases(path, clip, hires, times, players, lens, camera_end, ball_read, tracks[0], motion)
+    if ball_read:
+        hit = ball_read['contact']
+        base['lens'] = lens
+        base['ballPath'] = {'bounceT': ball_read['bounceT'], 'contactT': hit and hit['t'],
+                            'contactU': hit and round(hit['u'] * s, 1), 'contactV': hit and round(hit['v'] * s, 1), 'landT': ball_read['landT'],
+                            'missed': bool(isinstance(players, dict) and players.get('missed'))}
     points = _to_points(tracks[0], s)
     alternatives = [_to_points(t, s) for t in tracks[1:]]
     # When the result comes from the ball model, ignore frames where the model

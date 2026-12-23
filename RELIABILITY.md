@@ -59,6 +59,14 @@ the ball, person and batter passes.
   `null`/unverified. A dot ball is a positive scorecard claim and is never
   invented from missing run evidence.
 - A rebuilt 3D bowl flight needs a **measured** pace. There is no default speed.
+- The umpire's view never changes the score. LBW needs pad or body contact, a tracked
+  bounce and a projection; without them it says "Can't tell". Bowled needs the stumps
+  seen to move or light up, not just a path heading for them. Caught is a chance only.
+- A crease is always `detected`, `reconstructed`, `estimated` or `unavailable`, with a
+  confidence and the evidence. An estimated line is drawn dashed.
+- A held result shows no umpire call and no figure from its ball path. Only stumps seen to
+  move, and the bat and body, which are read separately, can still be reported.
+- A measurement that could not be made reads "Not measured", and is left out of averages.
 - A measured bat contact at `t = 0` is kept as evidence rather than being
   mistaken for a missing value.
 
@@ -96,6 +104,53 @@ when every invariant passes.
   weak. The UI says so instead of sharpening the answer.
 - Runs and carry are held when plausibility gates disagree; an `unverified`
   label is not a run/shot accuracy claim.
+- The shot match percentage says how clearly the measurements separate one shot
+  from the others. It is not an accuracy figure: no labelled clips back one.
+- The colour path, the wicketkeeper rule and the bat-slope limit (34°) were set on
+  clips of one net, one phone and right-handed batters, judged by eye. Other
+  grounds and balls are untested. Left-handers were tested only on mirrored copies
+  of the same clips, not on a real left-hander.
+- The batter's hand is read from the stance: face, hands, shoulders and knees must
+  all point the same way, at least three of the four. Otherwise the last hand is kept
+  and the result says it was assumed. A hand picked by the user always wins.
+- The quick search for deliveries in a long selection covers the yellow-green ball
+  filmed from behind the bowler. Other clips still need a start and end.
+- The shot direction is read twice, from two halves of the ball-size readings. When
+  they differ by more than 20° the direction is labelled approximate.
+- In the 3D view, flight after the last tracked frame is calculated and roll is an
+  estimate. The batter's body and bat are traced from the video in the plane facing
+  the bowler; their depth is not measured, and the bat is filled in between frames
+  where it was hidden. An untraced batter is drawn standing still.
+- Fielders come from the chosen setup, never from the video. Predicted runs depend on
+  that setup and are an estimate, not a result.
+- Grounded, aerial and mixed are worked out from launch angle and calculated carry.
+  Shots near a limit are marked approximate.
+- Exit speed comes from one flight (gravity and air drag) fitted to the ball's
+  position and size together (`web/src/lib/flightFit.js`). A fit that is too short to
+  pin the speed is not used. It has not been checked against a radar, and the camera
+  is assumed to look straight down the pitch.
+- A clip that lost its lens details (sent through a chat app, edited or re-saved) is
+  read as filmed with a phone's main camera without zoom, and the result says so.
+- Run chances cover direction and speed error (taken from that fit when there is one),
+  misfields, dropped catches and how batters judge a quick single. Those rates, the
+  fielders' speed and the outfield are typical values, not measured on this ground, and
+  the field is the preset chosen in the app, not the real one.
+- Match graphs only count logged balls. A ball without a measured direction, bounce or
+  speed is left out of the graph that needs it. "At this rate" is plain arithmetic, not
+  a forecast.
+- Creases: the user's 15 test clips have no painted crease, so on real footage only
+  `estimated` and `unavailable` have been seen. `detected` and `reconstructed` are tested
+  on drawn scenes only.
+- Umpire calls: none of those clips has an LBW, a bowled, a wide, a no-ball or a full
+  toss. They gave no false "out", but the positive calls are tested on made-up balls only.
+  Percentages say how sure the app is, not a tested accuracy.
+- Overstepping is judged only when the bowler's front foot and stumps are both in view,
+  which a camera behind the stumps often misses.
+- Bat speed is an estimate with a wide range at 60 frames/s. It has not been checked
+  against a sensor. On the 14 hits in the test clips it is never below the least speed the
+  ball needed, which is a check on sense, not on accuracy.
+- Body angles are as seen from the bowler's end. A limb pointing at the camera has no
+  angle. They describe the movement; they are not medical or coaching advice.
 - No system can guarantee perfect measurement on unseen footage. This design
   makes the failure modes explicit, consistent and testable, which is the
   professional way to approach that goal.

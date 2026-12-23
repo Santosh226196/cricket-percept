@@ -19,6 +19,7 @@ from call import build_call
 from features.ball_detection import analyse_clip, make_assist, make_detector
 from features.pose_detection.api import analyze_video as analyze_vision_video, info as vision_model_info
 from features.shot_detection import info as shot_model_info, model as shot_model, predict_video as predict_shot_video, training
+from lens import lens_tags
 from machines import make_machine
 from live_analysis import analyse_live_frames
 from remote import RemoteHub, normalize_code, normalize_role
@@ -155,7 +156,9 @@ def _run_ffmpeg_mp4(src: str, dst: str) -> tuple[bool, str]:
         '-map', '0:v:0', '-map', '0:a?',
         '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '23',
         '-pix_fmt', 'yuv420p',
-        '-movflags', '+faststart',
+        # Keep the phone's lens tags: they set the camera distance (lens.py).
+        *[x for k, v in lens_tags(src).items() for x in ('-metadata', f'{k}={v}')],
+        '-movflags', '+faststart+use_metadata_tags',
         '-c:a', 'aac', '-b:a', '128k',
         '-vf', 'scale=trunc(iw/2)*2:trunc(ih/2)*2',
         dst,
@@ -182,7 +185,7 @@ def _run_ffmpeg_mp4(src: str, dst: str) -> tuple[bool, str]:
 # Same bytes in → same track out. The track is a few KB, so caching it is cheap
 # and makes re-uploading a clip instant *and* byte-for-byte identical. The key
 # includes the detector setup; bump CACHE_VERSION when the engine maths changes.
-CACHE_VERSION = 'clip-v9-windowed-contact-gated'
+CACHE_VERSION = 'clip-v16-bat-reach'
 CLIP_CACHE = OrderedDict()
 CLIP_CACHE_MAX = 16
 

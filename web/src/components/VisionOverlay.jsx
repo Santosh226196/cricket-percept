@@ -8,6 +8,7 @@ const BALL_COLOUR = "#FFB45B";
 const BAT_COLOUR = "#FF6B6B";
 const WICKET_COLOUR = "#5FA8FF";
 const LINE_COLOUR = "#D8E36A";
+const CREASE_COLOUR = "#FFFFFF";
 
 /**
  * Draws cricket detections on the Match Centre video:
@@ -16,11 +17,11 @@ const LINE_COLOUR = "#D8E36A";
  * interpolated at video time and painted every animation frame so posture and
  * detections move smoothly frame-by-frame.
  */
-export default function VisionOverlay({ videoRef, vision, ballPath = [], visionStatus = "idle", children }) {
+export default function VisionOverlay({ videoRef, vision, ballPath = [], visionStatus = "idle", crease = null, children }) {
   const canvasRef = useRef(null);
   const wrapRef = useRef(null);
   const [layers, setLayers] = useState({
-    players: true, bones: true, ball: true, bat: true, wicket: true, debug: false,
+    players: true, bones: true, ball: true, bat: true, wicket: true, crease: true, debug: false,
   });
   const [isFullscreen, setIsFullscreen] = useState(false);
 
@@ -177,6 +178,26 @@ export default function VisionOverlay({ videoRef, vision, ballPath = [], visionS
           g.stroke();
           g.restore();
         }
+      }
+
+      // Popping creases: solid where the paint was seen, dashed where worked out.
+      if (layers.crease && Array.isArray(crease?.size)) {
+        const kx = vw / crease.size[0], ky = vh / crease.size[1];
+        ["striker", "bowler"].forEach((end) => {
+          const c = crease[end];
+          if (!Array.isArray(c?.line) || c.status === "unavailable") return;
+          const [[u1, v1], [u2, v2]] = c.line, seen = c.status === "detected";
+          const a = [px(u1 * kx), py(v1 * ky)], b = [px(u2 * kx), py(v2 * ky)];
+          g.save();
+          g.lineCap = "butt";
+          g.strokeStyle = "rgba(8, 12, 20, 0.55)"; g.lineWidth = Math.max(3.5, line * 2);
+          g.beginPath(); g.moveTo(...a); g.lineTo(...b); g.stroke();
+          g.strokeStyle = CREASE_COLOUR; g.lineWidth = Math.max(2, line * 1.1);
+          if (!seen) g.setLineDash(c.status === "reconstructed" ? [line * 6, line * 2] : [line * 2.5, line * 2]);
+          g.beginPath(); g.moveTo(...a); g.lineTo(...b); g.stroke();
+          g.restore();
+          tag(`Crease, ${c.status}`, a[0], a[1] + line * 7, CREASE_COLOUR);
+        });
       }
 
       // Flow of the ball and the bat up to the frame on screen: fading trails
@@ -427,7 +448,7 @@ export default function VisionOverlay({ videoRef, vision, ballPath = [], visionS
       document.removeEventListener("webkitfullscreenchange", wake);
       observer?.disconnect();
     };
-  }, [videoRef, vision, ballPath, layers, isFullscreen]);
+  }, [videoRef, vision, ballPath, crease, layers, isFullscreen]);
 
   const frames = Array.isArray(vision?.frames) ? vision.frames : [];
   const ballCount = frames.some((f) => (f.balls || []).length) ? 1 : 0;
@@ -476,6 +497,7 @@ export default function VisionOverlay({ videoRef, vision, ballPath = [], visionS
         {toggle("ball", "Ball")}
         {toggle("bat", "Bat")}
         {toggle("wicket", "Wicket/Line")}
+        {crease ? toggle("crease", "Crease") : null}
         {vision?.debug ? toggle("debug", "Debug") : null}
         <button type="button" className="mc-vision-expand" aria-pressed={isFullscreen}
           onClick={toggleFullscreen}>{isFullscreen ? "Exit full" : "Fullscreen"}</button>

@@ -430,6 +430,8 @@ select,input,textarea{font-family:var(--cc-font);}
 .bc-legend li{display:flex;align-items:center;gap:6px}
 .bc-legend i{width:10px;height:10px;border-radius:50%;flex:none}
 .bc-legend.col{display:grid;gap:6px}
+.bc-legend.col li{flex-wrap:wrap}
+.bc-legend.col small{flex-basis:100%;padding-left:16px;opacity:.72}
 .bc-legend.col b{margin-left:auto;padding-left:10px;font-variant-numeric:tabular-nums}
 .bc-hover{cursor:pointer}
 .bc-hover:hover{filter:brightness(1.25)}
