@@ -72,18 +72,19 @@ export function estimateRuns(shot, { ropeM = 65, fieldKey } = {}) {
   const r = simulateRuns(shot, { ropeM, fieldKey });
   const by = fielderForAngle(shot.direction?.angleDeg);
   const hit = `${Math.round(carry)} m carry at ${Math.round(finite(shot.exitKmh) ?? 0)} km/h toward ${by}`;
-  const vs = `${r.field} field`;
+  const vs = r.open ? "no fielders" : `${r.field} field`;
   let reason;
   if (r.runs === 6) reason = `${hit}: clears the ${ropeM} m rope`;
+  else if (r.runs === 4 && r.open) reason = `${hit}: runs on to the ${ropeM} m boundary`;
   else if (r.runs === 4) reason = `${hit}: beats the ${vs} to the ${ropeM} m rope`;
   else if (r.runs === 0 && r.catchChance >= 0.35) reason = `${hit}: in the air near ${r.fielder}, a catching chance`;
-  else if (r.runs === 0) reason = r.fielder ? `${hit}: ${r.fielder} cuts it off, no run` : `${hit}: stays close to the bat`;
+  else if (r.runs === 0) reason = r.fielder ? `${hit}: ${r.fielder} ${r.open ? "picks it up" : "cuts it off"}, no run` : `${hit}: stays close to the bat`;
   else reason = `${hit}: ${r.fielder} fields it, time for ${r.runs}`;
   if (r.runs === 0 && r.catchChance >= 0.35) reason += ` (held ${pct(r.catchChance)} of the time, ${vs})`;
   else if (r.p < 0.95) reason += ` (${pct(r.p)} likely, ${vs})`;
   return { runs: r.runs, label: RUN_LABEL[r.runs] ?? `${r.runs} RUNS`, reason,
     confidence: Math.round(Math.min(0.95, r.p) * 100) / 100,
-    probs: r.probs, expected: r.expected, boundaryChance: r.boundaryChance, catchChance: r.catchChance, nearest: r.fielder || by, field: r.field, rollM: r.rollM, stop: r.stop };
+    probs: r.probs, expected: r.expected, boundaryChance: r.boundaryChance, catchChance: r.catchChance, nearest: r.fielder || by, field: r.field, open: r.open, rollM: r.rollM, stop: r.stop };
 }
 
 /** What `estimateRuns` and `shotHeight` need of a shot, small enough to keep with a logged ball. */
@@ -115,6 +116,13 @@ export function rescore(ball, opts) {
 /** Auto result from the measured shot: boundaries, gaps, dots — not always 1. */
 export function runsFromShot(shot, opts = {}) {
   return estimateRuns(shot, opts).runs;
+}
+
+/** Runs off the bat; -1 stays a wicket. Penalty runs and byes are not the batter's: a four off a no-ball is a four. */
+export function batRunsOf(d) {
+  if (d?.runs === -1) return -1;
+  if (finite(d?.batterRuns) != null) return Math.max(0, d.batterRuns);
+  return d?.extraType ? 0 : Math.max(0, finite(d?.runs) ?? 0);
 }
 
 export const isDot = (runs) => runs === 0;
@@ -205,8 +213,8 @@ export function matchStats(deliveries = []) {
     overs: oversText(balls),
     runRate: balls ? runs / (balls / 6) : 0,
     extras: deliveries.reduce((a, d) => a + (d.extras || 0), 0),
-    fours: deliveries.filter((d) => d.runs === 4).length,
-    sixes: deliveries.filter((d) => d.runs === 6).length,
+    fours: deliveries.filter((d) => batRunsOf(d) === 4).length,
+    sixes: deliveries.filter((d) => batRunsOf(d) === 6).length,
     avgMs: deliveries.length ? Math.round(deliveries.reduce((a, d) => a + (d.ms || 0), 0) / deliveries.length) : 0,
     perOver: perOver.reverse().slice(0, 4),
   };

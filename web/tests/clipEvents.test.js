@@ -1,10 +1,11 @@
 // Wickets and broadcast footage: what the engine saw besides the ball.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { applyWicket, resolveWicket, validWicket, wicketOnlyBall } from "../src/lib/clipEvents.js";
+import { applyWicket, resolveWicket, validWicket, readSavedBalls, wicketOnlyBall, scoreByHand } from "../src/lib/clipEvents.js";
 import { broadcastChecks, reanalyseBall } from "../src/lib/broadcast.js";
 import { broadcastCall, matchStats } from "../src/lib/match.js";
 import { issue } from "../src/lib/trackGuard.js";
+import { ballsFromDeliveries } from "../src/lib/liveBall.js";
 
 const BOWLED = { kind: "bowled", cue: "stumps lit", t: 8.233, confidence: 0.81 };
 
@@ -62,4 +63,29 @@ test("re-analysis for the other hand keeps the detected wicket", () => {
   if (!r) return;                                         // flight too short to re-analyse: nothing to check
   assert.equal(r.runs, -1);
   assert.equal(r.wicket.kind, "bowled");
+});
+
+test("a corrected score leaves nothing of the old call behind", () => {
+  const ball = { id: "a", runs: 1, batterRuns: 1, contact: true, shot: "Cover", angleDeg: 40, runDetail: { probs: [] } };
+  const legBye = scoreByHand(ball, { type: "Leg-bye" });
+  assert.deepEqual([legBye.runs, legBye.batterRuns, legBye.extras, legBye.extraType, legBye.legalBall], [1, 0, 1, "Leg-bye", true]);
+  const single = scoreByHand(legBye, { runs: 1 });
+  assert.deepEqual([single.runs, single.batterRuns, single.extras, single.extraType, single.runsCorrected], [1, 1, 0, undefined, true]);
+  const out = scoreByHand(single, { runs: -1 });
+  assert.deepEqual([out.runs, out.batterRuns, out.dot, out.shot], [-1, 0, false, "Cover"]);
+  assert.equal(scoreByHand(ball, { type: "Wide" }).legalBall, false);
+});
+
+test("a saved match read back keeps the analysis of balls still here, and the names of the others", () => {
+  const seen = { id: "v1", shot: "Cover drive", angleDeg: 40, carry: 30, runs: 2, batterRuns: 2, extras: 0, legalBall: true, contact: true, hand: "right", report: { path: [1, 2] } };
+  const gone = { ...seen, id: "v2", shot: "Pull" };
+  const file = JSON.parse(JSON.stringify(ballsFromDeliveries([seen, gone])));
+  const [a, b] = readSavedBalls(file, [seen]);
+  assert.equal(a, seen);
+  assert.equal(b.shot, "Pull");
+  assert.equal(b.runDetail.reason, "Read from a saved match");
+
+  const fourByes = file.map((r) => ({ ...r, runs: 0, extra: "bye", extraRuns: 4 }));
+  const [c] = readSavedBalls(fourByes, [seen]);
+  assert.deepEqual([c.runs, c.batterRuns, c.extras, c.extraType, c.shot, c.report], [4, 0, 4, "Bye", "Cover drive", seen.report]);
 });

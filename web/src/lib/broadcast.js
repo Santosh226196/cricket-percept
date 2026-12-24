@@ -78,6 +78,8 @@ function mirrorLabel(text) {
 export function switchBallHand(ball, hand, { pitchLen, ropeM, fieldKey } = {}) {
   if (!ball || (hand !== "right" && hand !== "left")) return null;
   if ((ball.hand || "right") === hand) return { ball, how: "same" };
+  // Typed in from the batter's side already: cover is cover for either hand.
+  if (ball.wire) return { ball: { ...ball, hand }, how: "same" };
   if (ball.worlds?.length) {
     const next = reanalyseBall(ball, { hand, pitchLen, ropeM, fieldKey });
     if (next) return { ball: next, how: "reanalysed" };
@@ -137,6 +139,8 @@ const check = (id, level, label, detail) => ({ id, level, label, detail });
  */
 export function broadcastChecks(ball, { pitchLen = 20.12, ropeM = 65, duplicate = false } = {}) {
   if (!ball) return { status: "hold", checks: [] };
+  // Typed in: there is no reading to check.
+  if (ball.wire) return { status: "manual", checks: [check("manual", "ok", "Entered by hand", "No video was read for this ball, so it shows only what you typed.")] };
   const checks = [];
   const bowl = ball.angles?.bowl;
   const bat = ball.angles?.bat;

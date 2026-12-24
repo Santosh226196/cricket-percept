@@ -1,16 +1,20 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import * as THREE from "three";
 import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
-import { PITCH_M, STUMP_W } from "../lib/cricketMath";
+import { PITCH_M } from "../lib/cricketMath";
 import { HALF_PITCH_W } from "../lib/pitch";
 import { fieldersOnGround } from "../lib/flight3d";
-import { RUN_COLORS, boundaryDistance, boundaryRadius, groundPoint, wagonShots, wagonSummary, zoneRuns } from "../lib/wagon3d";
+import { RUN_COLORS, boundaryDistance, boundaryRadius, groundCentre, groundPoint, wagonShots, wagonSummary, zoneRuns } from "../lib/wagon3d";
+import { battingStance, createPlayer, sizeFromAfar, stanceFor, wicketMesh } from "../lib/cricketer";
+import { createStadium, crowdSize } from "../lib/stadium.js";
+import { useFullScreen } from "../lib/useFullScreen.js";
+import { roar } from "../lib/crowdSound.js";
+import { drawLoop } from "../lib/drawLoop.js";
 
 /* 3D wagon wheel: every logged shot drawn on a stadium ground from its
    measured direction and carry. Broadcast view = behind the bowler, so the
    striker's end is at the top of the screen, as on the 2D wagon wheel. */
 
-const MID = PITCH_M / 2;
 export function stripeTexture() {
   const c = document.createElement("canvas"); c.width = c.height = 1024;
   const g = c.getContext("2d");
@@ -41,19 +45,6 @@ export function pitchTexture() {
 }
 
 /** A quiet, half-full stand: texture enough to read as a ground, no colour to compete with the shots. */
-function standTexture() {
-  const c = document.createElement("canvas"); c.width = 1024; c.height = 64;
-  const g = c.getContext("2d");
-  g.fillStyle = "#8d9a96"; g.fillRect(0, 0, 1024, 64);
-  for (let row = 0; row < 8; row++) {
-    g.fillStyle = row % 2 ? "#87948f" : "#95a19d"; g.fillRect(0, row * 8, 1024, 8);
-    for (let i = 0; i < 1024; i += 6) if (Math.random() > .45) { g.fillStyle = ["#c9d0cc", "#6f7d78", "#b3bdb8", "#5f6d68"][(Math.random() * 4) | 0]; g.fillRect(i, row * 8 + 2, 3, 4); }
-  }
-  const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace;
-  t.wrapS = THREE.RepeatWrapping; t.repeat.set(6, 1);
-  return t;
-}
-
 /** Sky that pales to the horizon. */
 function skyTexture() {
   const c = document.createElement("canvas"); c.width = 4; c.height = 256;
@@ -70,7 +61,7 @@ export function labelSprite(text, color = "#eaf2f7", scale = 5) {
   const w = Math.max(160, Math.ceil(probe.measureText(text).width + 30));
   const c = document.createElement("canvas"); c.width = w; c.height = 72;
   const g = c.getContext("2d"); g.font = font; g.textAlign = "center"; g.textBaseline = "middle";
-  g.lineWidth = 7; g.strokeStyle = "rgba(6,16,22,.85)"; g.strokeText(text, w / 2, 36);
+  g.lineWidth = 7; g.lineJoin = "round"; g.strokeStyle = "rgba(6,16,22,.85)"; g.strokeText(text, w / 2, 36);
   g.fillStyle = color; g.fillText(text, w / 2, 36);
   const tex = new THREE.CanvasTexture(c); tex.colorSpace = THREE.SRGBColorSpace;
   const s = new THREE.Sprite(new THREE.SpriteMaterial({ map: tex, transparent: true, depthTest: false }));
@@ -80,7 +71,7 @@ export function labelSprite(text, color = "#eaf2f7", scale = 5) {
 
 const stageHeight = (w) => (w < 560 ? w * .92 : Math.max(320, Math.min(620, w * .58)));
 /** Camera positions; a narrow screen steps back until the whole ground fits. */
-const VIEWS = (R, w = 900) => {
+const VIEWS = (R, MID, w = 900) => {
   const k = Math.max(1, 1.36 / (w / stageHeight(w)));
   return {
   broadcast: { pos: [0, R * 1.12 * k, MID + R * 1.86 * k], target: [0, 0, MID + R * .1] },
@@ -112,7 +103,8 @@ export default function Wagon3D({ deliveries = [], hand = "right", ropeM = 65, l
     return String(s.runs) === runFilter;
   }), [allShots, runFilter]);
   const summary = useMemo(() => wagonSummary(allShots), [allShots]);
-  const R = boundaryRadius(ropeM);
+  const boxRef = useRef(null), [full, toggleFull] = useFullScreen(boxRef);
+  const R = boundaryRadius(ropeM), MID = groundCentre(ropeM);
   const filters = [
     ["all", "All"], ["0", "Dots"], ["1", "1s"], ["2-3", "2s/3s"], ["4", "4s"], ["6", "6s"], ["air", "In the air"],
   ].filter(([k]) => k === "all" || allShots.some((s) => (k === "air" ? s.aerial : k === "2-3" ? s.runs === 2 || s.runs === 3 : String(s.runs) === k)));
@@ -125,14 +117,14 @@ export default function Wagon3D({ deliveries = [], hand = "right", ropeM = 65, l
     const sky = skyTexture(); textures.push(sky);
     const dome = new THREE.Mesh(new THREE.SphereGeometry(R * 5, 32, 24), new THREE.MeshBasicMaterial({ map: sky, side: THREE.BackSide, fog: false, toneMapped: false }));
     scene.add(dome);
-    scene.fog = new THREE.Fog("#141813", R * 2.4, R * 6);
-    const camera = new THREE.PerspectiveCamera(42, 1, .1, R * 12);
+    scene.fog = new THREE.Fog("#141813", R * 3.4 + 20, R * 8 + 40);
+    const camera = new THREE.PerspectiveCamera(42, 1, .5, R * 12);
     const renderer = new THREE.WebGLRenderer({ antialias: true });
     renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5));   // light on an 8 GB laptop
     renderer.outputColorSpace = THREE.SRGBColorSpace;
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
     renderer.shadowMap.enabled = true;
-    renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    renderer.shadowMap.type = THREE.PCFShadowMap;
     mount.appendChild(renderer.domElement);
 
     const controls = new OrbitControls(camera, renderer.domElement);
@@ -140,7 +132,7 @@ export default function Wagon3D({ deliveries = [], hand = "right", ropeM = 65, l
     controls.maxPolarAngle = Math.PI * .495;
     controls.minDistance = 5; controls.maxDistance = R * 3.4;
     controls.enableZoom = false;                               // the page scrolls; zoom has its own buttons
-    const v = VIEWS(R, mount.clientWidth)[view] || VIEWS(R, mount.clientWidth).broadcast;
+    const v = VIEWS(R, MID, mount.clientWidth)[view] || VIEWS(R, MID, mount.clientWidth).broadcast;
     camera.position.set(...v.pos); controls.target.set(...v.target); controls.update();
     ctlRef.current = controls;
 
@@ -168,43 +160,29 @@ export default function Wagon3D({ deliveries = [], hand = "right", ropeM = 65, l
         new THREE.MeshBasicMaterial({ color, transparent: opacity < 1, opacity, side: THREE.DoubleSide, depthWrite: false }));
       m.rotation.x = -Math.PI / 2; m.position.set(0, y, MID); scene.add(m); return m;
     };
-    ring(27.43, "#ffffff", .16, .03, .7);                          // 30-yard circle (from the pitch middle)
+    if (ropeM >= 55) ring(27.43, "#ffffff", .16, .03, .7);                          // 30-yard circle (from the pitch middle)
     // Boundary rope: a padded cushion, not a painted line.
     const rope = new THREE.Mesh(new THREE.TorusGeometry(R, .16, 10, 220), mat("#f4f7fa", { emissive: "#3b4a55", emissiveIntensity: .25 }));
     rope.rotation.x = -Math.PI / 2; rope.position.set(0, .16, MID); rope.castShadow = true; scene.add(rope);
 
-    /* boundary boards and a low stand behind them */
-    const board = new THREE.Mesh(new THREE.CylinderGeometry(R + 7, R + 7, 1, 160, 1, true), mat("#3f6b4d", { side: THREE.DoubleSide }));
-    board.position.set(0, .5, MID); scene.add(board);
-    const stand = standTexture(); textures.push(stand);
-    for (let tier = 0; tier < 2; tier++) {
-      const r0 = R + 12 + tier * 7;
-      const step = new THREE.Mesh(new THREE.CylinderGeometry(r0 + 7, r0, 3, 120, 1, true), mat("#ffffff", { map: stand, side: THREE.DoubleSide, roughness: 1 }));
-      step.position.set(0, 1.5 + tier * 3.4, MID); scene.add(step);
-    }
-    const beyond = new THREE.Mesh(new THREE.RingGeometry(R + 11, R * 5, 96, 1), mat("#12180f", { roughness: 1 }));
+    /* a full house behind the rope */
+    const stadium = createStadium({ R, z: MID, people: crowdSize() }); scene.add(stadium.group);
+    const beyond = new THREE.Mesh(new THREE.RingGeometry(R + 4, R * 5, 96, 1), mat("#12180f", { roughness: 1 }));
     beyond.rotation.x = -Math.PI / 2; beyond.position.set(0, -.05, MID); scene.add(beyond);
 
     /* pitch, creases, stumps */
     const dirt = pitchTexture(); textures.push(dirt);
     const pitch = new THREE.Mesh(new THREE.BoxGeometry(HALF_PITCH_W * 2, .05, PITCH_M + 2.4), mat("#ffffff", { map: dirt, roughness: .95 }));
-    pitch.position.set(0, .02, MID); pitch.receiveShadow = true; scene.add(pitch);
+    pitch.position.set(0, .02, PITCH_M / 2); pitch.receiveShadow = true; scene.add(pitch);
     [0, 1.22, PITCH_M - 1.22, PITCH_M].forEach((z) => {
       const c = new THREE.Mesh(new THREE.BoxGeometry(HALF_PITCH_W * 2 + 1.2, .012, .05), new THREE.MeshBasicMaterial({ color: "#ffffff" }));
       c.position.set(0, .05, z); scene.add(c);
     });
-    [0, PITCH_M].forEach((z) => [-STUMP_W, 0, STUMP_W].forEach((x) => {
-      const s = new THREE.Mesh(new THREE.CylinderGeometry(.024, .024, .71, 8), mat("#f2e6c9"));
-      s.position.set(x, .38, z); s.castShadow = true; scene.add(s);
-    }));
+    [0, PITCH_M].forEach((z) => { const w = wicketMesh(); w.position.set(0, .045, z); scene.add(w); });
 
-    /* the striker: a simple figure so the lines start somewhere readable */
-    const striker = new THREE.Group();
-    const body = new THREE.Mesh(new THREE.CapsuleGeometry(.24, .9, 4, 10), mat("#1d4e89")); body.position.y = 1.05;
-    const head = new THREE.Mesh(new THREE.SphereGeometry(.17, 14, 10), mat("#16305a")); head.position.y = 1.78;
-    const legs = new THREE.Mesh(new THREE.BoxGeometry(.42, .7, .3), mat("#f4f7fa")); legs.position.y = .36;
-    [body, head, legs].forEach((m) => { m.castShadow = true; striker.add(m); });
-    striker.position.set(hand === "left" ? .45 : -.45, 0, .9); scene.add(striker);
+    /* the striker, where the lines start */
+    const striker = createPlayer({ role: "batter", shadow: true, stance: battingStance(hand) }).group, people = [striker];
+    striker.position.set(hand === "left" ? -.45 : .45, .045, 1); scene.add(striker);
 
     /* where the runs went: each area shaded by its share, hand-relative like the 2D wheel */
     if (zones) {
@@ -234,11 +212,9 @@ export default function Wagon3D({ deliveries = [], hand = "right", ropeM = 65, l
 
     /* the chosen field, if asked for: placed from the setup, not seen in the video */
     if (men && fieldKey) {
-      fieldersOnGround(fieldKey, { hand, ropeM }).forEach((f) => {
-        const g = new THREE.Group();
-        const shirt = new THREE.Mesh(new THREE.CapsuleGeometry(.42, 1.1, 4, 10), mat("#c2410c")); shirt.position.y = 1.5;
-        const cap = new THREE.Mesh(new THREE.SphereGeometry(.32, 14, 10), mat("#17324d")); cap.position.y = 2.7;
-        shirt.castShadow = true; g.add(shirt, cap); g.scale.setScalar(1.7); g.position.set(f.x, 0, f.z); scene.add(g);
+      fieldersOnGround(fieldKey, { hand, ropeM }).forEach((f, i) => {
+        const stance = stanceFor(f.name, f.role, Math.hypot(f.x, f.z)), g = createPlayer({ role: stance === "keeper" ? "keeper" : "fielder", tone: i, detail: 1.6, stance, shadow: true }).group;
+        g.position.set(f.x, 0, f.z); g.lookAt(0, 0, 0); scene.add(g); people.push(g);
       });
     }
 
@@ -287,7 +263,7 @@ export default function Wagon3D({ deliveries = [], hand = "right", ropeM = 65, l
     shadow.rotation.x = -Math.PI / 2; shadow.visible = false; scene.add(shadow);
     const startFly = (s) => {
       if (!s) return;
-      flyRef.current = { curve: new THREE.CatmullRomCurve3([...s.points, ...(s.rollTo ? [s.rollTo] : [])].map((p) => new THREE.Vector3(p.x, p.y, p.z))), t0: performance.now(), dur: 900 + Math.min(1800, (s.carry || 9) * 25) };
+      flyRef.current = { curve: new THREE.CatmullRomCurve3([...s.points, ...(s.rollTo ? [s.rollTo] : [])].map((p) => new THREE.Vector3(p.x, p.y, p.z))), t0: performance.now(), runs: s.runs, dur: 900 + Math.min(1800, (s.carry || 9) * 25) };
     };
     startFly(shots.find((s) => s.id === selected) || shots[shots.length - 1]);
 
@@ -311,23 +287,23 @@ export default function Wagon3D({ deliveries = [], hand = "right", ropeM = 65, l
         + (s.carryKnown ? ` · ${Math.round(s.carry)} m carry` : " · carry not measured")
         + (s.heightKnown ? ` · peak ${s.apex.toFixed(1)} m (est.)` : "");
     };
-    const onClick = (e) => { const s = pick(e); if (s) { setSelected(s.id); startFly(s); } };
+    const onClick = (e) => { const s = pick(e); if (s) { setSelected(s.id); startFly(s); if (s.runs >= 4) roar(0.9); } };
     renderer.domElement.addEventListener("pointermove", onMove);
     renderer.domElement.addEventListener("click", onClick);
 
     const resize = () => {
-      const w = mount.clientWidth || 640, h = stageHeight(w);
+      const w = mount.clientWidth || 640, h = mount.closest(".is-full") ? Math.max(120, mount.clientHeight) : stageHeight(w);
       renderer.setSize(w, h); camera.aspect = w / h; camera.updateProjectionMatrix();
     };
     resize();
     const ro = new ResizeObserver(resize); ro.observe(mount);
 
-    const t0 = performance.now();
+    const t0 = performance.now(), still = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
     // Metres that one screen pixel covers at a point, so lines and names keep their size on screen.
     const perPx = (p) => (camera.position.distanceTo(p) * 2 * Math.tan((camera.fov * Math.PI) / 360)) / Math.max(1, renderer.domElement.clientHeight);
-    let raf;
     const tick = (now) => {
       const el = (now - t0) / 1000;
+      people.forEach((g) => sizeFromAfar(g, camera, 50));
       for (const m of meshes) {
         const u = Math.min(1, Math.max(0, (el - m.userData.delay) / .9));
         const count = Math.floor((m.userData.total / 6) * (1 - Math.pow(1 - u, 3))) * 6;
@@ -342,28 +318,29 @@ export default function Wagon3D({ deliveries = [], hand = "right", ropeM = 65, l
       for (const tag of tags) { const k = (perPx(tag.position) * tag.userData.px * 1.8) / .45; tag.scale.copy(tag.userData.base).multiplyScalar(k); }
       const bk = Math.max(1, (perPx(ball.position) * 9) / .56);
       const f = flyRef.current;
+      const landed = f && now - f.t0 > f.dur * 0.75 && f.runs >= 4;
+      stadium.tick(still ? 0 : el, landed ? 1 : f ? 0.4 : 0.2, landed ? (f.runs === 6 ? "SIX" : "FOUR") : "");
       if (f) {
         const u = Math.max(0, Math.min(1, (now - f.t0) / f.dur));     // the first frame's time can be before t0
         const p = f.curve.getPointAt(u);
         ball.visible = shadow.visible = true;
         ball.position.copy(p); shadow.position.set(p.x, .06, p.z);
         ball.scale.setScalar(bk); const k = bk * (1 + Math.min(1, p.y * .06)); shadow.scale.set(k, k, 1);
-        if (u >= 1 && now - f.t0 > f.dur + 1500) { ball.visible = shadow.visible = false; flyRef.current = null; }
+        if (u >= 1 && now - f.t0 > f.dur + 2600) { ball.visible = shadow.visible = false; flyRef.current = null; }
       }
       controls.update(); renderer.render(scene, camera);
-      raf = requestAnimationFrame(tick);
     };
-    raf = requestAnimationFrame(tick);
+    const stopDrawing = drawLoop(mount, tick);
 
     return () => {
-      cancelAnimationFrame(raf); ro.disconnect(); controls.dispose();
+      stopDrawing(); ro.disconnect(); controls.dispose();
       renderer.domElement.removeEventListener("pointermove", onMove);
       renderer.domElement.removeEventListener("click", onClick);
       scene.traverse((o) => {
-        if (o.geometry) o.geometry.dispose();
+        o.skeleton?.dispose(); o.geometry?.dispose();
         if (o.material) (Array.isArray(o.material) ? o.material : [o.material]).forEach((m) => { m.map?.dispose?.(); m.dispose(); });
       });
-      textures.forEach((t) => t.dispose());
+      stadium.dispose(); textures.forEach((t) => t.dispose());
       renderer.dispose();
       if (renderer.domElement.parentNode === mount) mount.removeChild(renderer.domElement);
       meshesRef.current = []; ballRef.current = null; ctlRef.current = null; flyRef.current = null;
@@ -384,7 +361,7 @@ export default function Wagon3D({ deliveries = [], hand = "right", ropeM = 65, l
   /* smooth camera moves between presets */
   useEffect(() => {
     const ctl = ctlRef.current; if (!ctl) return;
-    const cam = ctl.object, p = VIEWS(R, mountRef.current?.clientWidth)[view]; if (!p) return;
+    const cam = ctl.object, p = VIEWS(R, MID, mountRef.current?.clientWidth)[view]; if (!p) return;
     const fromP = cam.position.clone(), fromT = ctl.target.clone();
     const toP = new THREE.Vector3(...p.pos), toT = new THREE.Vector3(...p.target);
     const start = performance.now(); let raf;
@@ -407,7 +384,7 @@ export default function Wagon3D({ deliveries = [], hand = "right", ropeM = 65, l
   const noCarry = allShots.filter((s) => !s.carryKnown).length;
 
   return (
-    <div className="w3d">
+    <div className={`w3d${full ? " is-full" : ""}`} ref={boxRef}>
       <div className="w3d-bar" role="toolbar" aria-label="3D wagon wheel controls">
         <div className="mc-seg mc-seg-sm" role="group" aria-label="Camera">
           {[["broadcast", "Broadcast"], ["top", "Top"], ["side", "Side-on"], ["batter", "Batter"]].map(([k, l]) => (
@@ -427,6 +404,7 @@ export default function Wagon3D({ deliveries = [], hand = "right", ropeM = 65, l
 
       <div className="w3d-stage" ref={mountRef}>
         <div className="w3d-tip" ref={tipRef} role="tooltip" />
+        <button type="button" className="fs-btn" aria-pressed={full} onClick={toggleFull}>{full ? "Exit full screen" : "Full screen"}</button>
         {!allShots.length && (
           <p className="w3d-empty">No hit with a measured direction yet. Analyse a batting (or Both) clip with bat contact and the shot appears here.</p>
         )}

@@ -76,6 +76,7 @@ def scene_cuts(colors):
     """
     cuts, prev = [], None
     prev_g = None
+    changes = []
     for i, (h, g) in enumerate(pmap(lambda f: (_hist(f), _norm_gray(f)), colors)):
         if prev is not None:
             hist_dist = cv2.compareHist(prev, h, cv2.HISTCMP_BHATTACHARYYA)
@@ -93,9 +94,18 @@ def scene_cuts(colors):
             card = hist_dist > 0.85 and ncc < 0.30 and mean_diff > 0.70
             if structural or card:
                 cuts.append(i)
+            changes.append((i, mean_diff, changed_frac, edge_diff, ncc))
         prev = h
         prev_g = g
-    return cuts
+    # Two takes of the same place have the same colours, so the histogram says
+    # nothing: the whole picture jumps once, between frames that hardly change.
+    # A pan or a shaking camera changes the frames around it as well.
+    for n, (i, mean_diff, changed_frac, edge_diff, ncc) in enumerate(changes):
+        beside = [c[1] for c in changes[max(0, n - 3):n] + changes[n + 1:n + 4]]
+        if i not in cuts and len(beside) >= 3 and mean_diff > 0.65 and changed_frac > 0.33 and edge_diff > 0.25 \
+                and ncc < 0.60 and mean_diff > 2.5 * max(beside):
+            cuts.append(i)
+    return sorted(cuts)
 
 
 def scenes(n, cuts, times):

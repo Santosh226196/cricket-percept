@@ -17,7 +17,7 @@ const APPLY = { W: "Give out", Wide: "Score as wide", "No-ball": "Score as no-ba
 function Umpire({ calls, onApply, applied }) {
   if (!calls) return null;
   return (
-    <section className="br-card br-ump" aria-labelledby="br-ump-h">
+    <section id="rp-umpire" className="br-card br-ump" aria-labelledby="br-ump-h">
       <header><div><h3 id="br-ump-h">Umpire’s view</h3><p>{calls.headline}</p></div></header>
       <ul>
         {calls.calls.map((c) => (
@@ -83,7 +83,7 @@ function Crease({ ball, hand }) {
   const striker = creaseAt(ball?.crease, "striker"), bowler = creaseAt(ball?.crease, "bowler");
   const cal = pitchCalibration(ball?.crease);
   return (
-    <section className="br-card br-creases" aria-labelledby="br-cr-h">
+    <section id="rp-crease" className="br-card br-creases" aria-labelledby="br-cr-h">
       <header><div><h3 id="br-cr-h">Crease and pitch</h3><p>{cal ? cal.label : "The pitch could not be measured from this clip"}</p></div></header>
       <div className="br-cr-body">
         <PitchMap ball={ball} striker={striker} bowler={bowler} hand={hand} />
@@ -180,7 +180,7 @@ function LiftChart({ bio }) {
 
 function Movement({ bio }) {
   return (
-    <section className="br-card br-move" aria-labelledby="br-mv-h">
+    <section id="rp-move" className="br-card br-move" aria-labelledby="br-mv-h">
       <header><div><h3 id="br-mv-h">Bat and body movement</h3><p>{bio ? `Seen from the bowler’s end · ${pct(bio.confidence)} sure` : "The batter was not followed closely enough in this clip"}</p></div></header>
       {bio && (
         <div className="br-mv-body">
@@ -205,7 +205,7 @@ function Figures({ groups }) {
   // On a phone the list is six screens long: folded until it is wanted.
   const [open, setOpen] = useState(() => typeof window === "undefined" || window.innerWidth > 700);
   return (
-    <details className="br-card br-figs" open={open} onToggle={(e) => setOpen(e.currentTarget.open)}>
+    <details id="rp-figs" className="br-card br-figs" open={open} onToggle={(e) => setOpen(e.currentTarget.open)}>
       <summary><h3>All figures</h3><p>{known} of {total} could be read from this ball</p></summary>
       <div className="br-fig-grid">
         {groups.map((g) => (

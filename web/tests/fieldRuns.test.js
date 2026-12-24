@@ -1,9 +1,10 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { predictRuns, rescore, runInput } from "../src/lib/match.js";
+import { measuredShotType } from "../src/lib/shotFusion.js";
 import { ballFlight, fieldersOnGround } from "../src/lib/flight3d.js";
 import { placedField, FIELD_LEVELS, FIELD_PRESETS } from "../src/lib/field.js";
-import { boundaryRadius } from "../src/lib/wagon3d.js";
+import { boundaryRadius, groundCentre } from "../src/lib/wagon3d.js";
 import { shotHeight } from "../src/lib/shotHeight.js";
 import { simulateRuns } from "../src/lib/runModel.js";
 
@@ -70,10 +71,12 @@ test("no runs are predicted for a miss, a held ball or an unknown carry", () => 
   for (const x of [null, ball({ missed: true }), ball({ contact: false }), ball({ untrusted: true }), ball({ carryUnavailable: true })]) assert.equal(predictRuns(x), null);
 });
 
-test("all eleven players stand inside the rope, mirrored for a left-hander", () => {
-  for (const key of Object.keys(FIELD_PRESETS)) for (const ropeM of [35, 50, 65, 80]) {
-    assert.equal(placedField(key, ropeM).fielders.length, 11);
-    for (const f of fieldersOnGround(key, { ropeM })) assert.ok(Math.hypot(f.x, f.z - 10.06) < boundaryRadius(ropeM), `${key} ${ropeM} ${f.name}`);
+test("every player stands inside the rope, mirrored for a left-hander", () => {
+  for (const key of Object.keys(FIELD_PRESETS)) for (const ropeM of [30, 45, 65, 80]) {
+    const men = placedField(key, ropeM).fielders.length;
+    // Net practice has a bowler and a keeper; every other field is a whole side.
+    assert.equal(men, FIELD_PRESETS[key].open ? 2 : 11, `${key} ${ropeM}`);
+    for (const f of fieldersOnGround(key, { ropeM })) assert.ok(Math.hypot(f.x, f.z - groundCentre(ropeM)) < boundaryRadius(ropeM), `${key} ${ropeM} ${f.name}`);
   }
   const at = (hand) => fieldersOnGround("attacking", { hand }).find((f) => f.name === "Cover").x;
   assert.ok(at("right") < 0 && Math.abs(at("right") + at("left")) < 1e-9);
@@ -125,4 +128,16 @@ test("the keeper stays at the stumps for a shot rolling through the covers", () 
   }
   const edge = simulateRuns({ distance: 14, exitKmh: 70, launchAngle: 12, direction: { angleDeg: 172 } });
   assert.match(edge.fielder || "", /keeper|slip/i);
+});
+
+test("a saved ball keeps the shot name it was given", () => {
+  // IMG_3341: read only after it hit the ground, so its pace and carry name nothing.
+  const fresh = {
+    contact: true, side: "both", angleDeg: -23.3, carry: 1, exitSpeed: 24, lengthM: 1.54, pace: { kmh: 96.1 }, batSlopeDeg: 46,
+    angles: { bat: { launchDeg: -28.4, contactHeightM: 0.46, foot: "back" } }, directionQuality: { ok: true }, batterMove: { swingDir: "leg side", confidence: "Medium" },
+    shotResult: { grounded: true, distance: 1, exitKmh: 24, launchAngle: -28.4, direction: { angleDeg: -23.3 } },
+  };
+  const saved = JSON.parse(JSON.stringify({ ...fresh, runInput: runInput(fresh.shotResult), shotResult: undefined }));
+  assert.equal(measuredShotType(fresh).label, "Flick");
+  assert.equal(measuredShotType(saved).label, "Flick");
 });

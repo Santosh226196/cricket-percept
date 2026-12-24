@@ -1090,9 +1090,6 @@ select,input,textarea{font-family:var(--cc-font);}
 }
 
 /* desktop: phone remote is opt-in */
-.mc-remote-toggle{margin:-4px 0 12px}
-.mc-remote-toggle button{width:100%;text-align:left;color:var(--dim,#a6a6a0)}
-.mc-remote-toggle.open button{color:inherit}
 
 /* ───────── phone + tablet layout (one task at a time) ───────── */
 .mcx{max-width:760px;display:flex;flex-direction:column;gap:12px;padding-bottom:calc(16px + env(safe-area-inset-bottom))}
@@ -1329,58 +1326,7 @@ select,input,textarea{font-family:var(--cc-font);}
   .pmb-filters select{width:100%}
 }
 
-/* ---- components/RemoteDock.css ---- */
-.remote-dock{border:1px solid #333331;border-radius:2px;background:linear-gradient(180deg,#1a1a1a,#121212);
-  padding:10px 12px;display:flex;flex-direction:column;gap:8px;color:#f4f4f1;min-width:0}
-.remote-dock *{box-sizing:border-box}
-.remote-head{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
-.remote-head>div:first-child{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
-.remote-head b{font-size:.8rem;letter-spacing:.07em;text-transform:uppercase}
-.remote-state{display:inline-flex;align-items:center;gap:5px;font-size:.68rem;color:#a6a6a0;
-  text-transform:uppercase;letter-spacing:.05em}
-.remote-state i{width:7px;height:7px;border-radius:50%;background:#a6a6a0;display:inline-block}
-.remote-state.waiting i{background:#ffd166;box-shadow:0 0 0 3px rgba(255,209,102,.12)}
-.remote-state.paired i{background:#d0fd20;box-shadow:0 0 0 3px rgba(123,211,137,.15)}
-.remote-state.error i{background:#e5383b}
-.remote-room{display:flex;align-items:center;gap:7px;flex-wrap:wrap}
-.remote-room>span{font-size:.64rem;color:#a6a6a0;text-transform:uppercase;letter-spacing:.07em}
-.remote-code{font:800 .9rem/1 ui-monospace,SFMono-Regular,Menlo,monospace;letter-spacing:.18em;
-  background:#0b0b0b;border:1px solid #333331;border-radius:2px;padding:7px 9px;color:#d0fd20}
-.remote-new{background:#121212;border:1px solid #333331;border-radius:2px;color:#d2d2cd;
-  font:inherit;font-size:.68rem;padding:5px 8px;min-height:30px;cursor:pointer}
-.remote-new:hover{border-color:#d0fd20;color:#f4f4f1}
-.remote-body{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:11px;align-items:start}
-.remote-main{display:grid;gap:7px;min-width:0}
-.remote-steps{display:flex;flex-wrap:wrap;gap:5px}
-.remote-steps span{font-size:.67rem;color:#d2d2cd;background:#121212;border:1px solid #333331;
-  border-radius:2px;padding:3px 7px}
-.remote-link-row{display:flex;gap:5px;min-width:0}
-.remote-link-row input{flex:1;min-width:0;background:#0b0b0b;border:1px solid #333331;border-radius:2px;
-  color:#f4f4f1;padding:6px 7px;font:inherit;font-size:.72rem}
-.remote-link-row button,.remote-link-row a{display:inline-flex;align-items:center;justify-content:center;
-  border:1px solid #333331;border-radius:2px;background:#121212;color:#f4f4f1;padding:6px 8px;
-  font:inherit;font-size:.72rem;text-decoration:none;cursor:pointer;white-space:nowrap;min-height:32px}
-.remote-link-row button:hover,.remote-link-row a:hover{border-color:#d0fd20}
-.remote-meta{display:grid;gap:2px;font-size:.68rem;color:#a6a6a0;line-height:1.35}
-.remote-meta span:last-child{color:#d2d2cd;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.remote-hint{margin:0;font-size:.66rem;line-height:1.4;color:#a6a6a0;border-top:1px solid #333331;padding-top:6px}
-.remote-qr{display:grid;justify-items:center;gap:4px;padding:8px;border:1px solid #333331;border-radius:2px;
-  background:#f4f4f1;color:#121212;min-width:188px}
-.remote-qr .qr-code{display:block;border-radius:2px}
-.remote-qr span{font-size:.6rem;text-transform:uppercase;letter-spacing:.05em;color:#333331;text-align:center}
-.remote-qr b{font:800 .78rem/1 ui-monospace,Menlo,monospace;letter-spacing:.16em;color:#0b3d24}
-.qr-placeholder{display:grid;place-items:center;background:#f4f4f1;color:#333331;font-size:.66rem;
-  border-radius:2px;text-align:center;padding:6px}
-@media(max-width:760px){
-  .remote-body{grid-template-columns:1fr}
-  .remote-qr{grid-auto-flow:column;justify-content:start;justify-items:start;align-items:center;gap:10px;min-width:0}
-  .remote-qr span{text-align:left}
-}
-@media(max-width:520px){
-  .remote-link-row{flex-wrap:wrap}
-  .remote-link-row input{flex:1 1 100%}
-  .remote-link-row button,.remote-link-row a{flex:1 1 40%}
-}
+.qr-placeholder{display:grid;place-items:center;background:#f4f4f1;color:#333331;font-size:.75rem;text-align:center;padding:6px}
 
 /* ---- components/WagonField.css ---- */
 .wf{--ink:#121212;--panel:#121212;--line:#333331;--chalk:#f4f4f1;--dim:#a6a6a0;
@@ -1479,7 +1425,7 @@ select,input,textarea{font-family:var(--cc-font);}
 /* =========================
    Responsive + pro polish
    ========================= */
-html, body { overflow-x: hidden; }
+html { overflow-x: hidden; }                       /* not on body too: nothing could stay at the top then */
 img, svg, video, canvas { max-width: 100%; }
 .mc { width: 100%; max-width: 1480px; margin: 0 auto; padding: 4px 0 24px; }
 .mc * { min-width: 0; }
@@ -1543,13 +1489,7 @@ img, svg, video, canvas { max-width: 100%; }
 .mc-below { margin-top: 26px; }
 .mc-tracking { padding: 16px; border-radius: 2px; }
 .mc-side-tag { white-space: nowrap; }
-.mc-feedback-actions button, .mc-cam-bar button, .mc-remote-toggle button { min-height: 42px; }
-.mc-remote-toggle button { border-radius: 2px; padding: 12px 14px; }
-.remote-dock { border-radius: 2px; }
-.remote-body { gap: 16px; }
-.remote-steps li { line-height: 1.55; }
-.remote-link-row input { min-height: 42px; }
-.remote-link-row a, .remote-link-row button { min-height: 42px; }
+.mc-feedback-actions button, .mc-cam-bar button { min-height: 42px; }
 details.mc-advanced-tools summary { padding: 4px 0; }
 
 /* Better focus */
@@ -1613,8 +1553,6 @@ details.mc-advanced-tools summary { padding: 4px 0; }
   .mc-map-head .mc-seg button { width: 100%; }
   .mc-table { min-width: 680px; font-size: .76rem; }
   .mc-overs > div { flex-direction: column; align-items: flex-start; gap: 4px; }
-  .remote-head { flex-direction: column; align-items: flex-start; }
-  .remote-qr { width: 100%; justify-content: center; }
 }
 @media (max-width: 420px) {
   .mc-score { grid-template-columns: 1fr 1fr; }

@@ -59,7 +59,7 @@ export function cameraQuality(stream) {
   const weak = [long < 1280 && "picture is small", rate > 0 && rate < 50 && "under 50 frames a second"].filter(Boolean);
   return {
     text: `${s.width}×${s.height}${rate ? ` at ${rate} fps` : ""}`,
-    weak: weak.length ? `${weak.join(" and ")}: a fast ball may be lost. The phone's own camera app at 4K 60 fps gives the best result.` : null,
+    weak: weak.length ? `That is too little (${weak.join(" and ")}), so a fast ball may be lost. The phone's own camera app at 4K 60 fps gives the best result.` : null,
   };
 }
 

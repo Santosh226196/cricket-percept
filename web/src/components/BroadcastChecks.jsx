@@ -3,6 +3,7 @@ import { useState } from "react";
 const STATUS = {
   ready: { label: "Reliable", hint: "All checks passed" },
   check: { label: "Check these figures", hint: "Some need a look" },
+  manual: { label: "Entered by hand", hint: "Not read from a video" },
   hold: { label: "Do not rely on this", hint: "A figure is not possible" },
 };
 

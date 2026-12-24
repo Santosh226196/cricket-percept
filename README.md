@@ -84,9 +84,10 @@ Phones and tablets get a single-column layout built around one action:
      contact height, bat slope, power, length, footwork), listed in `web/src/lib/shotCatalog.js`.
      Close calls show both shots. Five more (switch hit, helicopter, …) cannot be told
      from ball flight and can only be picked by hand under *Right shot?*.
-   - **Yellow-green, red or pink ball, filmed from behind the bowler:** the engine follows the
+   - **Yellow-green, red, pink or white ball, filmed from behind the bowler:** the engine follows the
      ball by colour at full resolution and reads bounce, bat contact or a miss from its
-     path (`service/ball_colour.py`). A white ball still uses the older passes.
+     path (`service/ball_colour.py`; a white ball is picked out by how it flies, `service/white_ball.py`).
+     This works on small videos (720p, shared clips) too, and each cut in an edited video starts a new ball.
      When you choose a section yourself, start it before the ball leaves the bowler's hand, or pace and length
      stay empty. When the phone recorded its lens, the real camera distance is used;
      otherwise a normal phone camera without zoom is assumed and the result says so.
@@ -105,16 +106,28 @@ Phones and tablets get a single-column layout built around one action:
      playback) or 2D. A miss, a held result or an unmeasured direction still gets a
      wheel, which says why no shot is drawn. **Both** (bowling + batting) is the default mode.
      In 3D the batter's body and bat move as traced from the video, contact (or a miss)
-     is marked, and the eleven fielders of the chosen setup are shown.
+     is marked, and the fielders of the chosen setup are shown. The ball bounces on after it
+     lands, both batters run the 1, 2 or 3 it was worth, and the throw comes back; the
+     **Runners** camera follows them.
    - **Ground or air:** *Grounded* (stays down), *Aerial* (at least 70 % of its travel
      in the air) or *Mixed* (in the air, then along the ground); "Not clear" when the
      height was not measured (`web/src/lib/shotHeight.js`).
    - **Runs:** the ball is played against the selected field and rope
      (`web/src/lib/runModel.js`), with the chance of each score. Fielder speed, throw
      and outfield friction are typical values listed at the top of that file.
-     **Field difficulty** in the shot report is *Low* (catchers close in, wide gaps, slower
-     fielders), *Medium* or *High* (boundary riders and a tight ring, quick fielders); four
-     named fields are in the list beside it. Changing it scores every measured ball of the
+     **Ground size** (box cricket 30 m, 45, 55, 65 or 75 m) decides what is a 4 or a 6; it
+     starts at box cricket. **Field** in the shot report is *Low* (catchers close in, wide gaps, slower
+     fielders), *Medium* (the starting choice), *High* (boundary riders and a tight ring, quick
+     fielders) or *No fielders* (net practice: a ball that reaches the boundary is 4, over it 6);
+     four named fields are in the list beside it. A field always has the whole side of 11,
+     closer together on a small ground. **All players** in the 3D view shows them together.
+   - **Distance of the ball:** the 3D view counts the metres from the bat and the ball's speed as the
+     shot plays, with a line on the grass every 5 or 10 m. *Ball travelled* under it splits the
+     distance into air and ground and says who or what stopped it (`web/src/lib/ballTravel.js`).
+     A shot whose carry was not measured gets no distance.
+   - **Stadium:** both 3D wagon wheels stand in a full, moving crowd that cheers a boundary
+     (`web/src/lib/stadium.js`). It is scenery. *Crowd sound* turns the roar off.
+     **Full screen** is on every wagon wheel; Esc or the same button leaves it. Changing the ground or the field scores every measured ball of the
      innings again. Scores set by hand, wickets and extras stay.
    - Every section shows a **confidence** level based on how much flight was tracked.
 5. Tap **Record next ball**. Field, ball list, insights and the manual ball lab sit
@@ -155,24 +168,19 @@ Angles are stored with each ball (`angles.bowl`, `angles.bat`) and are computed 
 `web/src/lib/angles.js` (unit-tested in `web/tests/angles.test.js`).
 
 ## Phone as the camera, laptop as the broadcast desk (optional)
-On a laptop, the remote is hidden behind **"Use a phone as the camera"**. Open it only if you want to pair a phone.
-The Match centre shows a **Phone camera remote** card with a **QR code** and a short
-room code. Put the phone on the same Wi-Fi, scan the QR, and the phone opens
-`/remote?code=…` already paired. Record one delivery on the phone (or pick a clip
-from the gallery when mobile browsers block HTTP camera access); the clip is sent
-over a local WebSocket relay and the laptop runs the normal analysis, pitch map,
-wagon wheel and score strip automatically.
+On the laptop, open **Video analysis** and then **Use a phone as the camera**. The panel
+shows a QR code and a 6-character pairing code. Put the phone on the same Wi-Fi and scan
+the QR: the phone opens `/remote?code=…` already paired. Record a ball there, or choose
+a clip from the gallery (a whole over works too). The laptop analyses it like any other
+video. Clips sent while one is still being read wait their turn.
 
-- Every Match Centre instance creates its **own room code** (kept in `sessionStorage`).
-  Two laptops therefore show different rooms and different phone/laptop counts — a
-  phone in room `AB12CD` never appears in room `QR34XY`. Use **New room** to rotate
-  the code for the current Match Centre.
-- The QR is generated locally with `qrcode-generator` (no image service). On
-  `localhost`, the link is rewritten to the laptop's LAN IP via the service's
-  `/local-ip` helper so the phone can reach it.
-- The relay lives in `service/remote.py` and is exposed at `ws://…/remote-ws`; Vite
-  proxies `/remote-ws` and `/local-ip` to the Python service. Video is forwarded only
-  to the laptop in the same room.
+- The link uses `https://<this computer>:3443` when that port runs, because phones only
+  open the camera on https pages. The phone warns once about the home-made certificate.
+- The pairing code belongs to one browser tab (`sessionStorage`), so two laptops stay
+  apart. **New code** makes another. Closing the panel disconnects the phone.
+- The phone uploads the full-quality video to the engine (`POST /clip`) and tells the
+  laptop its id over `/remote-ws` (`service/remote.py`); the laptop then fetches it.
+- The address and code rules are in `web/src/lib/phoneLink.js`.
 
 ## Enter balls by hand
 The **Manual entry** tab on the match page keeps one canonical ball log for the

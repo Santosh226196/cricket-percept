@@ -27,14 +27,13 @@ const dotColor = (ball) => {
 };
 
 const lengthKey = (ball) => {
-  const m = ball.lengthM ?? ball.bounce?.z ?? 0;
+  const m = ball.lengthM;
   return BANDS.find((b) => m >= b.lo && m < b.hi)?.key || "bouncer";
 };
 
-const speedBand = (ball) => {
-  if (!Number.isFinite(ball.speed)) return "unknown";
-  return ball.speed < 105 ? "spin" : "pace";
-};
+/** Pace or spin only when it was entered: a slow ball is not proof of spin. */
+const typeOf = (ball) => ({ pace: "pace", spin: "spin" })[String(ball.bowlType || "").toLowerCase()] || "unknown";
+const bounced = (ball) => Number.isFinite(ball.lengthM) && Number.isFinite(ball.bounce?.x);
 
 function PitchPanel({ title, hand, balls, showAngle, showRelease }) {
   const overs = balls.map((b) => b.over).filter(Number.isFinite);
@@ -42,7 +41,7 @@ function PitchPanel({ title, hand, balls, showAngle, showRelease }) {
     <div className="pmb-panel">
       <div className="pmb-panel-head">
         <b>{title}</b>
-        <span>{hand === "right" ? "off side right · home view" : "off side right · mirrored view"}</span>
+        <span>off side on the right</span>
       </div>
       <svg viewBox={`0 0 ${PANEL_W} ${PANEL_H}`} className="pmb-svg" role="img" aria-label={`Pitch map for ${title}`}>
         <rect x="0" y="0" width={PANEL_W} height={PANEL_H} rx="12" fill="#0b1d17" />
@@ -88,7 +87,7 @@ function PitchPanel({ title, hand, balls, showAngle, showRelease }) {
               {showAngle && (
                 <line x1={px(rx)} y1={py(rz)} x2={px(bx)} y2={py(bz)}
                   stroke={color} strokeOpacity=".52" strokeWidth="1.5" strokeDasharray="5 4"
-                  markerEnd="url(#pmb-arrow)" />
+                  markerEnd={`url(#pmb-arrow-${hand})`} />
               )}
               {showRelease && <circle cx={px(rx)} cy={py(rz)} r="2.5" fill={color} opacity=".7" />}
               <circle cx={px(bx)} cy={py(bz)} r={ball.wicket ? 6.5 : 5.4} fill={color}
@@ -99,20 +98,20 @@ function PitchPanel({ title, hand, balls, showAngle, showRelease }) {
           );
         })}
         <defs>
-          <marker id="pmb-arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="4" markerHeight="4" orient="auto-start-reverse">
+          <marker id={`pmb-arrow-${hand}`} viewBox="0 0 10 10" refX="8" refY="5" markerWidth="4" markerHeight="4" orient="auto-start-reverse">
             <path d="M 0 0 L 10 5 L 0 10 z" fill="#eaf2f7" />
           </marker>
         </defs>
         <text x={PANEL_W / 2} y={PANEL_H - 10} textAnchor="middle" className="pmb-count">
-          {balls.length} deliveries · {overs.filter((o) => o === Math.max(...overs, 0)).length} in over {Math.max(...overs, 0) || "–"}
+          {balls.length} {balls.length === 1 ? "ball" : "balls"}{balls.length ? ` · ${overs.filter((o) => o === Math.max(...overs)).length} in over ${Math.max(...overs)}` : ""}
         </text>
       </svg>
     </div>
   );
 }
 
-/** Broadcast-style pitch maps: same delivery dots in right- and left-hand views. */
-export default function PitchMapBoard({ balls = [], className = "" }) {
+/** Broadcast-style pitch maps, one for each batting hand that faced a ball. */
+export default function PitchMapBoard({ balls = [], hand = "right", className = "" }) {
   const [bowler, setBowler] = useState("all");
   const [overFrom, setOverFrom] = useState(1);
   const [overTo, setOverTo] = useState(99);
@@ -126,18 +125,23 @@ export default function PitchMapBoard({ balls = [], className = "" }) {
   const filtered = useMemo(() => balls.filter((b) => {
     if (bowler !== "all" && b.bowler !== bowler) return false;
     if (num(b.over, 1) < overFrom || num(b.over, 1) > overTo) return false;
-    if (kind !== "all" && speedBand(b) !== kind) return false;
+    if (kind !== "all" && typeOf(b) !== kind) return false;
     if (line !== "all" && (b.lineSide || "unknown") !== line) return false;
     if (length !== "all" && lengthKey(b) !== length) return false;
     return true;
   }), [balls, bowler, overFrom, overTo, kind, line, length]);
 
+  const seen = filtered.filter(bounced);
+  const handOf = (b) => b.hand || hand;
+  const hands = ["right", "left"].filter((h) => balls.some((b) => handOf(b) === h));
+  const unseen = filtered.length - seen.length;
+
   return (
     <section className={`pmb ${className}`} aria-label="Pitch map and filters">
       <div className="pmb-head">
         <div>
-          <h3>Pitch map <span>both hands</span></h3>
-          <p>Bounce points, release-to-bounce angle, line and length. Red dot, blue 1–3, yellow boundary, white wicket.</p>
+          <h3>Pitch map</h3>
+          <p>Where each ball bounced, and the line it came from.</p>
         </div>
         <div className="pmb-legend">
           <span><i style={{ background: "#e5383b" }} />Dot</span>
@@ -156,14 +160,14 @@ export default function PitchMapBoard({ balls = [], className = "" }) {
         </label>
         <label>Overs
           <span className="pmb-range">
-            <input type="number" min="1" max="50" value={overFrom} onChange={(e) => setOverFrom(clamp(+e.target.value || 1, 1, 50))} />
+            <input type="number" aria-label="From over" min="1" max="50" value={overFrom} onChange={(e) => setOverFrom(clamp(+e.target.value || 1, 1, 50))} />
             <b>–</b>
-            <input type="number" min="1" max="50" value={overTo > 50 ? 50 : overTo} onChange={(e) => setOverTo(clamp(+e.target.value || 50, 1, 50))} />
+            <input type="number" aria-label="To over" min="1" max="50" value={overTo > 50 ? 50 : overTo} onChange={(e) => setOverTo(clamp(+e.target.value || 50, 1, 50))} />
           </span>
         </label>
         <label>Type
           <select value={kind} onChange={(e) => setKind(e.target.value)}>
-            <option value="all">Pace + spin</option><option value="pace">Pace</option><option value="spin">Spin</option><option value="unknown">Unclassified</option>
+            <option value="all">Any type</option><option value="pace">Pace</option><option value="spin">Spin</option><option value="unknown">Not entered</option>
           </select>
         </label>
         <label>Line
@@ -176,15 +180,17 @@ export default function PitchMapBoard({ balls = [], className = "" }) {
             <option value="all">Any length</option>{BANDS.map((b) => <option key={b.key} value={b.key}>{b.label}</option>)}
           </select>
         </label>
-        <label className="pmb-toggle"><input type="checkbox" checked={showAngle} onChange={(e) => setShowAngle(e.target.checked)} />Angle</label>
-        <label className="pmb-toggle"><input type="checkbox" checked={showRelease} onChange={(e) => setShowRelease(e.target.checked)} />Release</label>
+        <label className="pmb-toggle"><input type="checkbox" checked={showAngle} onChange={(e) => setShowAngle(e.target.checked)} />Ball path</label>
+        <label className="pmb-toggle"><input type="checkbox" checked={showRelease} onChange={(e) => setShowRelease(e.target.checked)} />Release point</label>
       </div>
 
-      <div className="pmb-panels">
-        <PitchPanel title="Right-hand batter" hand="right" balls={filtered} showAngle={showAngle} showRelease={showRelease} />
-        <PitchPanel title="Left-hand batter" hand="left" balls={filtered} showAngle={showAngle} showRelease={showRelease} />
+      <div className={`pmb-panels${hands.length < 2 ? " one" : ""}`}>
+        {(hands.length ? hands : [hand]).map((h) => (
+          <PitchPanel key={h} title={h === "left" ? "Left-hand batter" : "Right-hand batter"} hand={h}
+            balls={seen.filter((b) => handOf(b) === h)} showAngle={showAngle} showRelease={showRelease} />
+        ))}
       </div>
-      <p className="pmb-foot">{filtered.length} of {balls.length} deliveries shown · zone colours follow the measured bounce length.</p>
+      <p className="pmb-foot">{seen.length} of {balls.length} {balls.length === 1 ? "ball" : "balls"} shown.{unseen > 0 ? ` ${unseen} ${unseen === 1 ? "has" : "have"} no line and length, so ${unseen === 1 ? "it is" : "they are"} not on the map.` : ""}</p>
     </section>
   );
 }

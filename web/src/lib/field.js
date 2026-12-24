@@ -10,6 +10,17 @@
 // below them use normal fielders.
 
 export const FIELD_PRESETS = {
+  open: {
+    key: "open",
+    label: "No fielders",
+    short: "Open",
+    open: true,
+    help: "Net practice: nobody stops the ball. Reaching the boundary is 4, over it is 6; anything shorter is fetched by the bowler or keeper.",
+    fielders: [
+      { name: "Keeper", angle: 180, distance: 3.5, role: "keeper" },
+      { name: "Bowler", angle: 0, distance: 20.12, role: "bowler" },
+    ],
+  },
   low: {
     key: "low",
     label: "Low",
@@ -148,17 +159,33 @@ export const FIELD_PRESETS = {
 };
 
 export const DEFAULT_FIELD = "attacking";
+/** What a new user sees: a whole bowling side, not an empty ground. */
+export const START_FIELD = "medium";
 export const FIELD_LEVELS = Object.values(FIELD_PRESETS).filter((f) => f.level);
-export const NAMED_FIELDS = Object.values(FIELD_PRESETS).filter((f) => !f.level);
+export const NAMED_FIELDS = Object.values(FIELD_PRESETS).filter((f) => !f.level && !f.open);
 
 export function getField(key) {
   return FIELD_PRESETS[key] || FIELD_PRESETS[DEFAULT_FIELD];
 }
 
+/** Grounds to choose from: metres from the bat to the boundary. */
+export const GROUNDS = [
+  { m: 30, label: "Box cricket", help: "A netted turf: the net is the boundary." },
+  { m: 45, label: "Small ground", help: "Street, school or park ground." },
+  { m: 55, label: "Club ground", help: "A shortened club boundary." },
+  { m: 65, label: "Full ground", help: "A full adult boundary." },
+  { m: 75, label: "Large ground", help: "A big stadium." },
+];
+export const groundOf = (ropeM) => GROUNDS.reduce((a, g) => (Math.abs(g.m - ropeM) < Math.abs(a.m - ropeM) ? g : a));
+
 /** The chosen field on this ground: nobody stands on or outside the rope. */
 export function placedField(key, ropeM = 65) {
-  const f = getField(key);
-  return { ...f, fielders: f.fielders.map((p) => ({ ...p, distance: Math.min(p.distance, Math.max(10, ropeM - 3)) })) };
+  const f = getField(key), small = ropeM < 55;
+  // On a small ground the ring and the deep come in with the rope, though not as much:
+  // they still have to stop the same single. The catchers and the bowler do not move.
+  const men = f.fielders.map((p) => ({ ...p, distance: small && p.role !== "bowler" && p.distance > 15
+    ? Math.max(12, Math.min(ropeM - 2, p.distance * (ropeM / 65) ** 0.7)) : Math.min(p.distance, Math.max(10, ropeM - 3)) }));
+  return { ...f, fielders: men };
 }
 
 /** Convert a hand-relative field position to physical ground metres.

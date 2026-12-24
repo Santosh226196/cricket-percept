@@ -19,6 +19,8 @@ import math
 import cv2
 import numpy as np
 
+from turbo import crew_map, pmap
+
 STUMP_H = 0.711          # Law 8: 28 in
 WICKET_W = 0.2286        # 9 in over the three stumps
 STUMP_D = 0.0365         # 3.5-3.8 cm
@@ -37,10 +39,7 @@ def background(frames):
     if len(frames) < 3:
         return frames[0]
     stack = np.stack(frames)
-    out = np.empty(stack.shape[1:], np.uint8)
-    for y in range(0, stack.shape[1], 128):
-        out[y:y + 128] = np.median(stack[:, y:y + 128], axis=0)
-    return out
+    return np.vstack(pmap(lambda y: np.median(stack[:, y:y + 128], axis=0).astype(np.uint8), range(0, stack.shape[1], 128)))
 
 
 def _ridge(lab, w):
@@ -137,7 +136,7 @@ def find_wicket(images, region, heights, need=2, cropped=False):
         cuts = [cv2.resize(c, None, fx=k, fy=k, interpolation=cv2.INTER_AREA if k < 1 else cv2.INTER_CUBIC) for c in cuts]
     else:
         k = 1.0
-    labs = [cv2.cvtColor(c, cv2.COLOR_BGR2LAB).astype(np.float32) for c in cuts]
+    labs = pmap(lambda c: cv2.cvtColor(c, cv2.COLOR_BGR2LAB).astype(np.float32), cuts)
     h, w = labs[0].shape[:2]
     ridges, best = {}, None
     for tall in [float(q) * k for q in heights]:
@@ -146,8 +145,9 @@ def find_wicket(images, region, heights, need=2, cropped=False):
             continue
         key = max(1, int(round(bar)))
         if key not in ridges:
-            each = [_ridge(q, key) for q in labs]
-            r = each[0] if len(each) == 1 else np.percentile(each, 65, axis=0).astype(np.float32)
+            each = pmap(lambda q, key=key: _ridge(q, key), labs)
+            r = each[0] if len(each) == 1 else np.vstack(pmap(
+                lambda a, each=each: np.percentile([e[a:a + 64] for e in each], 65, axis=0).astype(np.float32), range(0, h, 64)))
             ridges[key] = (r, np.vstack([np.zeros((1, w), np.float32), np.cumsum(r, axis=0)]),
                            np.vstack([np.zeros((1, w), np.float32), np.cumsum((r >= 4.0).astype(np.float32), axis=0)]))
         r, c, on = ridges[key]
@@ -630,11 +630,22 @@ def _best_near(frames, talls, w, h):
     return max([q for q in (whole, cut) if q], key=lambda q: sum(q['bars']), default=None)
 
 
-def analyse_creases(hires, times, size, players, focal, camera_end='bowler', assumed_lens=False, moving=False,
-                    release_t=None, pass_t=None, pose=None):
-    """The whole reading for one analysed clip. Frames are decoded once.
+def analyse_creases(hires, *args, **kw):
+    """plan_creases(), read and finished in one go. hires: clip.HiResFrames."""
+    plan = plan_creases(*args, **kw)
+    if plan is None:
+        return None
+    wanted, cut, finish = plan
+    return finish(hires._read(wanted, cut, size=(hires.src_w, hires.src_h)))
 
-    hires: clip.HiResFrames. pass_t: when the ball met the bat or went by.
+
+def plan_creases(times, size, players, focal, camera_end='bowler', assumed_lens=False, moving=False,
+                 release_t=None, pass_t=None, pose=None):
+    """The whole reading for one analysed clip: (frame numbers, cut, finish), so the
+    frames can come from a pass over the video that somebody else needs anyway.
+    finish({number: cut(frame)}) is the answer.
+
+    pass_t: when the ball met the bat or went by.
     pose: function(picture) -> [[(u, v, conf) x 17]] or None.
     """
     n, (W, H) = len(times), size
@@ -665,7 +676,15 @@ def analyse_creases(hires, times, size, players, focal, camera_end='bowler', ass
     y2 = int(0.55 * H)
     k = min(1.0, 1100.0 / W)
     cut = lambda im: (im[y0:y1, x0:x1].copy(), cv2.resize(im[y2:], None, fx=k, fy=k, interpolation=cv2.INTER_AREA))  # noqa: E731
-    pics = hires._read(sorted(set(still) | set(close) | event | foot), cut, size=(W, H))
+
+    def finish(pics):
+        return _creases_from(pics, times, (W, H), players, focal, camera_end, assumed_lens, moving, release_t, pass_t, pose,
+                             (x0, y0, y2, k), batter, (still, close, event, foot))
+    return sorted(set(still) | set(close) | event | foot), cut, finish
+
+
+def _creases_from(pics, times, size, players, focal, camera_end, assumed_lens, moving, release_t, pass_t, pose, place, batter, groups):
+    (W, H), (x0, y0, y2, k), (still, close, event, foot) = size, place, groups
     end = 'striker' if camera_end != 'batter' else 'bowler'
     out = cam = None
     # A camera that drifts blurs frames taken far apart: then try neighbouring ones too.
@@ -694,12 +713,10 @@ def analyse_creases(hires, times, size, players, focal, camera_end='bowler', ass
     out['size'] = [int(W), int(H)]
     out['frontFoot'] = {'status': 'unavailable', 'marginM': None}
     if foot and cam and cam.get('near') and out['bowler'].get('distM'):
-        feet = []
-        for i in sorted(foot):
-            if i not in pics:
-                continue
+        feet, seen = [], [i for i in sorted(foot) if i in pics]
+        for i, people_seen in zip(seen, crew_map(lambda i: pose(pics[i][1]), seen)):
             best = None
-            for joints in pose(pics[i][1]) or []:
+            for joints in people_seen or []:
                 a = [(joints[j][0] / k, joints[j][1] / k + y2, joints[j][2]) for j in (15, 16)]
                 low = max(a[0][1], a[1][1])
                 if best is None or low > best[0]:                             # the nearest person is the bowler

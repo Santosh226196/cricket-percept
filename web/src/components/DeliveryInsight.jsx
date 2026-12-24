@@ -36,7 +36,7 @@ function BowlingDiagram({ a, hand }) {
   return (
     <svg className="di-svg" viewBox={`0 0 ${W} 200`} role="img"
       aria-label={`Delivery from ${a.releaseHeightM} metres, pitching ${bnc.z} metres from the stumps`}>
-      <text x={W - 8} y="12" className="di-cap" textAnchor="end">SIDE-ON</text>
+      <text x="10" y="12" className="di-cap">SIDE-ON</text>
       <line x1="10" x2={W - 6} y1={sy(0)} y2={sy(0)} className="di-ground" />
       <rect x={sx(0) - 1.5} y={sy(0.711)} width="3" height={0.711 * 28} className="di-stump" />
       <rect x={sx(20.12) - 1.5} y={sy(0.711)} width="3" height={0.711 * 28} className="di-stump dim" />
@@ -47,10 +47,10 @@ function BowlingDiagram({ a, hand }) {
       )}
       <circle cx={sx(rel.z)} cy={sy(rel.y)} r="4" className="di-release" />
       <circle cx={sx(bnc.z)} cy={sy(0.04)} r="4" className="di-bounce" />
-      <text x={sx(rel.z) + 6} y={sy(rel.y) - 4} className="di-lbl">Release {deg(a.releaseDeg)} ↓</text>
+      <text x={sx(rel.z) > W - 100 ? sx(rel.z) - 7 : sx(rel.z) + 7} y={sy(rel.y) - 4} className="di-lbl" textAnchor={sx(rel.z) > W - 100 ? "end" : "start"}>Release {deg(a.releaseDeg)} ↓</text>
       <text x={Math.min(W - 70, Math.max(70, sx(bnc.z)))} y={sy(0) + 13} className="di-lbl" textAnchor="middle">in {deg(a.entryDeg)} · out {deg(a.bounceDeg)}</text>
 
-      <text x={W - 8} y="110" className="di-cap" textAnchor="end">FROM ABOVE</text>
+      <text x="10" y="110" className="di-cap">FROM ABOVE</text>
       <rect x={sx(20.12)} y={ty(1.525 * flip)} width={sx(0) - sx(20.12)} height={1.525 * 2 * 20} className="di-pitch" />
       <line x1={sx(1.22)} x2={sx(1.22)} y1={ty(1.525)} y2={ty(-1.525)} className="di-crease" />
       <line x1={sx(0)} x2={sx(0)} y1={ty(0.114)} y2={ty(-0.114)} className="di-stumps-top" />

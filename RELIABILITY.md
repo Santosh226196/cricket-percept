@@ -118,8 +118,8 @@ when every invariant passes.
 - The batter's hand is read from the stance: face, hands, shoulders and knees must
   all point the same way, at least three of the four. Otherwise the last hand is kept
   and the result says it was assumed. A hand picked by the user always wins.
-- The quick search for deliveries in a long selection covers the yellow-green ball
-  filmed from behind the bowler. Other clips still need a start and end.
+- The quick search for deliveries in a long selection covers a yellow-green, red, pink or
+  white ball filmed from behind the bowler. Other clips still need a start and end.
 - The shot direction is read twice, from two halves of the ball-size readings. When
   they differ by more than 20° the direction is labelled approximate.
 - In the 3D view, flight after the last tracked frame is calculated and roll is an
@@ -127,7 +127,12 @@ when every invariant passes.
   the bowler; their depth is not measured, and the bat is filled in between frames
   where it was hidden. An untraced batter is drawn standing still.
 - Fielders come from the chosen setup, never from the video. Predicted runs depend on
-  that setup and are an estimate, not a result.
+  that setup and on the chosen ground size, and are an estimate, not a result.
+- Distance after landing is calculated: the loss at the first bounce and the height of
+  the bounces were read from two tennis-ball clips on artificial turf (IMG_3341 and
+  IMG_3379). Leather-ball bounce and rolling friction are typical values.
+- The batters' running and the throw in the 3D replay act out the score. They are not
+  seen in the video.
 - Grounded, aerial and mixed are worked out from launch angle and calculated carry.
   Shots near a limit are marked approximate.
 - Exit speed comes from one flight (gravity and air drag) fitted to the ball's
@@ -154,6 +159,12 @@ when every invariant passes.
 - A red or pink ball is looked for only when no yellow-green delivery is found. It was
   checked on four of the test clips with the ball recoloured red, not on real red-ball
   footage. Bounce and contact came out at the same times, except one missed bounce.
+- A white ball is looked for last, and has been checked on one real video only (720p, three
+  balls): bounce and contact were within about a frame of what the eye sees. Things that
+  stay white (lines, pads, sheets) are ignored, so a white ball against white can be lost.
+- When only two to five frames of the shot are seen (the bowler's body hides the ball), the
+  direction, speed and runs are always marked approximate: at least 15° and 15 % either way.
+  With fewer than two, the ball counts as hit but the shot is "not measured", without runs.
 - 1080p (the live camera in the page) measures less than 4K. The 16 test clips were
   shrunk to 1080p and compared: where the ball path was found, bounce and bat contact
   were within about 10 ms, but speeds, carry, direction and sometimes the shot name

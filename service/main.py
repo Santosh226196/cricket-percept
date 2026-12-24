@@ -29,7 +29,7 @@ from live_analysis import analyse_live_frames
 from over import BallFinder, Recording, video_seconds
 from remote import RemoteHub, normalize_code, normalize_role
 from source import make_source
-from turbo import Stopped, give_way, run_until, use_cores
+from turbo import CREW, First, Stopped, crew_map, give_way, run_until, use_cores
 
 SOURCE = os.getenv('SOURCE', 'sample.mp4')
 AUTO_GAP = float(os.getenv('AUTO_GAP', '8'))
@@ -138,7 +138,19 @@ def _warm_up():
         blank = np.zeros((640, 640, 3), np.uint8)
         players.detect_people(blank, [])
         players.batter_hands(blank, [200, 100, 440, 600])
-        players.bat_boxes(blank)
+        # The chip prepares itself once per picture shape, about a second: this is the
+        # shape of the batter's close-up.
+        players.bat_boxes(np.zeros((850, 1000, 3), np.uint8))
+        together = threading.Barrier(CREW)                   # one blank picture for every worker, not all for one
+
+        def get_ready(_):
+            together.wait(20)
+            players.batter_hands(blank, [200, 100, 440, 600])
+            players.detect_people(blank, [])
+        crew_map(get_ready, range(CREW))
+        if detector.available:
+            detector.detect(blank)
+        shot_model.warm_up()
     except Exception:  # noqa: BLE001 - the first clip loads them instead
         pass
 
@@ -465,6 +477,12 @@ async def analyse_clip_endpoint(request: Request, start_seconds: float = 0.0, en
     return result
 
 
+def _shot_first(*window):
+    """The name of the shot goes before the player marks: it is quick and part of the result."""
+    with First():
+        return predict_shot_video(*window)
+
+
 @app.post('/predict-shot')
 async def predict_shot_endpoint(request: Request, start_seconds: float = 0.0, end_seconds: float = None, clip: str = None):
     """Classify batting shot from uploaded video clip/window. Optional ML feature."""
@@ -477,7 +495,7 @@ async def predict_shot_endpoint(request: Request, start_seconds: float = 0.0, en
     try:
         with CLIPS.use(cid) as path:
             await asyncio.to_thread(give_way)                    # the ball analysis goes first
-            return await _while_wanted(request, predict_shot_video, path, start_seconds, end_seconds)
+            return await _while_wanted(request, _shot_first, path, start_seconds, end_seconds)
     except Stopped:
         return _no('The browser stopped waiting.', 499)
     except Exception as exc:  # noqa: BLE001

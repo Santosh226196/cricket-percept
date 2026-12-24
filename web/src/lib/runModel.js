@@ -1,13 +1,13 @@
 // runModel.js — how many runs a tracked shot is worth against a set field.
 // Pure: no DOM, no React.
 //
-// The ball is followed over the ground (flight, landing, roll). Every fielder
+// The ball is followed over the ground (flight, landing, bounces, roll). Every fielder
 // runs to cut it off; the first who can reach it picks up and throws to the
 // nearer end, and the batters take every run they can finish before that throw.
 // Direction and speed from one camera carry error, so the shot is replayed
 // across that error and the answer is the most likely score with its chance,
 // not one number presented as certain.
-import { rollDistance, rollSpeedKept, ROLL_DRAG, ROLL_FRICTION, PITCH_M, G } from "./cricketMath.js";
+import { groundRun, ROLL_DRAG, PITCH_M, G } from "./cricketMath.js";
 import { fielderMetres, placedField } from "./field.js";
 
 const fin = (v) => (Number.isFinite(v) ? v : null);
@@ -30,6 +30,7 @@ export const RUN_ASSUMPTIONS = {
   judgeRuns: 0.12,      // how sharply batters judge a run (share of one length)
   cleanMs: 22,          // ball speed a set fielder still stops cleanly half the time at full stretch
   catchReactS: 0.35,    // a catch seen for less than this is a reflex chance
+  fetchMs: 1.5,         // with nobody in the field, the ball is only fetched once it is this slow
   deadM: 12,            // a ball that stops this close is not run on
   keeperM: 12,          // in front of the wicket the keeper only leaves the stumps this far
 };
@@ -37,7 +38,7 @@ const A = RUN_ASSUMPTIONS;
 const DT = 0.05;
 
 /** Distance from the bat and height at each step until the ball stops or passes the rope. */
-function ballTrack({ carry, air, vh, apex, y0, descent, drag = ROLL_DRAG }, ropeM) {
+function ballTrack({ carry, air, vh, apex, y0, descent, grounded, drag = ROLL_DRAG }, ropeM) {
   const out = [];
   let t = 0;
   for (; t < air; t += DT) {
@@ -45,12 +46,9 @@ function ballTrack({ carry, air, vh, apex, y0, descent, drag = ROLL_DRAG }, rope
     out.push({ s: carry * u, y: y0 * (1 - u) + 4 * apex * u * (1 - u) });
     if (carry * u >= ropeM) return out;
   }
-  let s = carry, v = vh * rollSpeedKept(descent);
-  for (; t < 14; t += DT) {
-    out.push({ s, y: 0 });
-    if (s >= ropeM) break;
-    s += v * DT;
-    v = Math.max(0, v - (ROLL_FRICTION + drag * v * v) * DT);
+  for (const p of groundRun(vh, descent, { drag, rolling: grounded, dt: DT, maxS: 14 })) {
+    out.push({ s: carry + p.s, y: p.y });
+    if (carry + p.s >= ropeM) break;
   }
   return out;
 }
@@ -104,6 +102,7 @@ function play(flight, angleDeg, men, ropeM) {
     let who = null, best = Infinity;
     for (const m of men) {
       if (beaten.has(m)) continue;
+      if (m.fetch && (i * DT < flight.air || (i ? now.s - track[i - 1].s : 1) / DT > A.fetchMs)) continue;
       // Somebody has to take the throw: a drive into the covers is not the keeper's ball.
       if (m.role === "keeper" && cos > 0 && now.s > A.keeperM) continue;
       const d = spare(m, i);
@@ -154,7 +153,7 @@ function flightOf(shot) {
   const air = fin(shot.flightTime) ?? Math.max((2 * exit * Math.sin(up)) / G, carry / Math.max(1, exit * Math.cos(up)));
   const vh = fin(shot.landingMs) ?? exit * Math.cos(up) * 0.85;      // air drag takes some speed
   const apex = Math.max(0, (fin(shot.maxHeight) ?? (exit * Math.sin(up)) ** 2 / (2 * G)));
-  return { carry, launch, air: Math.max(DT, air), vh, apex, drag: fin(shot.drag) ?? ROLL_DRAG, y0: 0.5, descent: fin(shot.landingDeg) ?? Math.max(4, launch * 1.1) };
+  return { carry, launch, air: Math.max(DT, air), vh, apex, grounded: Boolean(shot.grounded), drag: fin(shot.drag) ?? ROLL_DRAG, y0: 0.5, descent: fin(shot.landingDeg) ?? Math.max(4, launch * 1.1) };
 }
 
 const NODES = [-2, -1.5, -1, -0.5, 0, 0.5, 1, 1.5, 2];
@@ -174,7 +173,7 @@ export function simulateRuns(shot, { ropeM = 65, fieldKey } = {}) {
     name: f.name, role: f.role, ...fielderMetres(f, "right"),
     react: (f.role === "bowler" ? A.bowlerReactS : A.reactS) + skill.react,
     run: (f.role === "bowler" ? A.bowlerRunMs : A.runMs) * skill.run,
-    hands: skill.hands,
+    hands: skill.hands, fetch: Boolean(field.open),
   }));
   const flight = flightOf(shot);
   const angle = fin(shot.direction?.angleDeg) ?? 0;
@@ -211,6 +210,6 @@ export function simulateRuns(shot, { ropeM = 65, fieldKey } = {}) {
   // The replay shows the likeliest way that score happens: this fielder, this place.
   const shown = plays.filter((r) => r.runs === runs && (r.who?.name ?? null) === fielder).sort((a, b) => b.w - a.w)[0];
   const stop = shown?.who ? { name: shown.who.name, s: shown.s, t: shown.t, caught: Boolean(shown.caught) } : null;
-  return { runs, stop, airS: flight.air, p: tally.get(runs) / total, probs, expected: Math.round(expected * 100) / 100, boundaryChance: Math.round(boundaryChance * 100) / 100, catchChance: Math.round((caught / total) * 100) / 100, fielder, field: field.short,
-    rollM: rollDistance(flight.vh, flight.descent, flight.drag) };
+  return { runs, stop, airS: flight.air, p: tally.get(runs) / total, probs, expected: Math.round(expected * 100) / 100, boundaryChance: Math.round(boundaryChance * 100) / 100, catchChance: Math.round((caught / total) * 100) / 100, fielder, field: field.short, open: Boolean(field.open),
+    rollM: groundRun(flight.vh, flight.descent, { drag: flight.drag, rolling: flight.grounded }).at(-1).s };
 }

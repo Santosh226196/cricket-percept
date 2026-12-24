@@ -16,7 +16,7 @@ import time
 
 import cv2
 
-from ball_colour import SEEK_LONG_SIDE, ColourSeeker
+from ball_colour import ColourSeeker, seek_side
 from clip import WORK_WIDTH, deliveries_in
 from lens import lens_tags
 from turbo import InOrder, open_video, use_cores
@@ -29,7 +29,7 @@ LOOK_EVERY = 2.0       # s of new video between searches
 SETTLED = 1.6          # a delivery is taken once this much video after its bat contact has been read
 BACK = 7.5             # s searched each time: a whole delivery always fits in one search
 APART = 1.2            # two readings closer than this are the same ball
-RED_AFTER = 30.0       # s without a yellow-green ball before red finds count
+OTHER_AFTER = 30.0     # s without a yellow-green ball before red or white finds count
 PRE, POST = 0.6, 0.4   # s kept around a ball's section in its clip
 
 
@@ -181,13 +181,18 @@ class BallFinder:
 
     def _scan(self, cap, path):
         """Read every frame once. Returns how many there were."""
-        times, seekers, size, k, looked = [], {}, None, 1.0, 0.0
-        waiting = []                                     # red finds, until it is clear there is no yellow ball
+        times, seekers, sizes, k, looked = [], {}, {}, 1.0, 0.0
+        waiting = {'red': [], 'white': []}               # their finds, until it is clear there is no yellow ball
 
-        def look_at(frame, small):
-            pic = cv2.resize(frame, small, interpolation=cv2.INTER_AREA) if small[0] != frame.shape[1] else frame
-            for s in list(seekers.values()):
-                s.add(pic)
+        def look_at(frame, colours):
+            pics = {}
+            for c in colours:
+                s, small = seekers.get(c), sizes[c]
+                if s is None:
+                    continue
+                if small not in pics:
+                    pics[small] = cv2.resize(frame, small, interpolation=cv2.INTER_AREA) if small[0] != frame.shape[1] else frame
+                s.add(pics[small])
 
         def search(last=False):
             now = times[-1]
@@ -199,25 +204,28 @@ class BallFinder:
                 a = next((i for i, t in enumerate(times[:n]) if t >= now - BACK), n)
                 if n - a < 12:
                     continue
-                for d in deliveries_in(blobs[a:n], times[a:n], k, times[a]):
+                for d in deliveries_in(blobs[a:n], times[a:n], k, times[a], colour):
                     if not last and d['at'] > now - SETTLED:
                         continue                          # its end is still to come
-                    if any(abs(d['at'] - b['at']) <= APART for b in self.balls + waiting):
+                    if any(abs(d['at'] - b['at']) <= APART for b in self.balls + waiting.get(colour, [])):
                         continue
-                    if colour == 'yellow':
-                        waiting.clear()
-                        seekers.pop('red', None)          # one ball is in play, and it is not red
-                        self._keep(path, d)
+                    if colour in waiting:
+                        waiting[colour].append(d)
                     else:
-                        waiting.append(d)
-            if 'red' in seekers and not self.balls and (last or now >= RED_AFTER) and waiting:
-                seekers.pop('yellow', None)
-            if 'yellow' not in seekers:
-                for d in waiting[:]:
+                        # One ball is in play, and this is its colour.
+                        for other in [c for c in seekers if c != colour]:
+                            del seekers[other]
+                        waiting.clear()
+                        self._keep(path, d)
+            if waiting and not self.balls and (last or now >= OTHER_AFTER) and any(waiting.values()):
+                colour = max(waiting, key=lambda c: len(waiting[c]))
+                for d in waiting[colour]:
                     self._keep(path, d)
+                for other in [c for c in seekers if c != colour]:
+                    del seekers[other]
                 waiting.clear()
 
-        work = InOrder()
+        work, beside = InOrder(), InOrder()              # white is looked for at the same time as the colours
         try:
             while cap.isOpened() and not self.stop.is_set():
                 ok, frame = cap.read()
@@ -228,22 +236,29 @@ class BallFinder:
                     continue
                 if not seekers:
                     h, w = frame.shape[:2]
-                    r = min(1.0, SEEK_LONG_SIDE / max(w, h))
-                    size, k = (int(round(w * r)), int(round(h * r))), w / float(WORK_WIDTH)
-                    seekers.update({c: ColourSeeker(WORK_WIDTH / size[0], c) for c in ('yellow', 'red')})
-                work.add(look_at, frame, size)
+                    k = w / float(WORK_WIDTH)
+                    for c in ('yellow', 'red', 'white'):
+                        r = min(1.0, seek_side(c) / max(w, h))
+                        sizes[c] = (int(round(w * r)), int(round(h * r)))
+                        seekers[c] = ColourSeeker(WORK_WIDTH / sizes[c][0], c, rough=c == 'white')
+                work.add(look_at, frame, ('yellow', 'red'))
+                if 'white' in seekers:
+                    beside.add(look_at, frame, ('white',))
                 times.append(t)
                 self.scanned = t
                 if t - looked >= LOOK_EVERY:
                     looked = t
-                    while work.waiting:
-                        work.waiting.popleft().result()
+                    for line in (work, beside):
+                        while line.waiting:
+                            line.waiting.popleft().result()
                     search()
             work.finish()
+            beside.finish()
             if len(times) >= 12 and not self.stop.is_set():
                 search(last=True)
         finally:
             work.worker.shutdown(wait=True)
+            beside.worker.shutdown(wait=True)
             cap.release()
         return len(times)
 

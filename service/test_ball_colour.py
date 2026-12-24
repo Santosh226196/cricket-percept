@@ -218,7 +218,7 @@ class RedBall(unittest.TestCase):
         read, _ = clip._colour_delivery(Frames(), times, W)
         self.assertAlmostEqual(read['contact']['t'], tc, delta=0.035)
         # Something red that comes nearer (a hand, a throw back) is not a delivery.
-        pick = {'yellow': none, 'red': [[{**b, 'd': 40 - b['d']} for b in f] for f in ball]}
+        pick = {'yellow': none, 'red': [[{**b, 'd': 40 - b['d']} for b in f] for f in ball], 'white': none}
         self.assertIsNone(clip._colour_delivery(Frames(), times, W)[0])
 
 

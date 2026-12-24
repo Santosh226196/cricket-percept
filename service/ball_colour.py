@@ -12,8 +12,9 @@ Three steps, none of which invents a position:
                     bounce, the bat or a hidden frame split,
   3. path_events    read bounces and bat contact from the path.
 
-A yellow-green ball is looked for first, then a red or pink one. A white ball
-has no colour of its own and keeps the older model/motion passes in clip.py.
+A yellow-green ball is looked for first, then a red or pink one, then a white
+one. White has no colour of its own: it is found by what turned whiter for a
+moment, and linked by how a bowled ball flies (white_ball.py).
 """
 import math
 
@@ -23,6 +24,7 @@ import numpy as np
 from track import build_tracks
 
 SEEK_LONG_SIDE = 1920        # chroma resolution of a 4K 4:2:0 clip
+WHITE_LONG_SIDE = 1280       # brightness is stored at full resolution: this is enough for it
 BALL_M = 0.067               # tennis ball diameter
 CAMERA_M = 1.5               # phone height, hand-held or on a tripod
 # Red sits at both ends of the hue circle. Skin and sand share its hue but are far
@@ -35,18 +37,33 @@ GAP = 3                      # compare with the frames this many steps away
 DENSE = 0.03                 # share of the picture in the ball's colour
 MIN_PATH_POINTS = 12
 MIN_PATH_S = 0.2
+# White, as shares of the whitest things in the picture: how much whiter than the
+# same place just before and after, how white at least; and how much colour it may have.
+WHITER, WHITE, TINT = 0.17, 0.45, 0.45
+
+
+def seek_side(colour):
+    return WHITE_LONG_SIDE if colour == 'white' else SEEK_LONG_SIDE
+
+
+def _least_most(frame):
+    b, g, r = cv2.split(frame)
+    return cv2.min(cv2.min(b, g), r), cv2.max(cv2.max(b, g), r)
 
 
 class ColourSeeker:
     """Feed frames in order; blobs for a frame are ready GAP frames later."""
 
-    def __init__(self, scale, colour='yellow'):
+    def __init__(self, scale, colour='yellow', rough=False):
+        """rough: specks keep the size of their patch; enough to tell when a ball was bowled."""
+        self.rough = rough
         self.scale = scale   # working px per frame px
-        self.ranges = COLOURS[colour]
+        self.colour = colour
+        self.ranges = COLOURS.get(colour)
         self.buf, self.n, self.out = {}, 0, []
 
     def add(self, frame):
-        self.buf[self.n] = (frame, cv2.cvtColor(frame, cv2.COLOR_BGR2HSV))
+        self.buf[self.n] = (frame, _least_most(frame) if self.colour == 'white' else cv2.cvtColor(frame, cv2.COLOR_BGR2HSV))
         self.n += 1
         if self.n > GAP:
             self._find(self.n - 1 - GAP)
@@ -58,7 +75,37 @@ class ColourSeeker:
         self.buf.clear()
         return self.out
 
+    def _find_white(self, k):
+        """What is whiter here than in the same place both just before and just after."""
+        frame, (least, most) = self.buf[k]
+        level = max(90.0, float(np.percentile(least[::8, ::8], 99.5)))
+        rise = None
+        for side in (-1, 1):
+            # One frame away the ball has often left the spot already; three away the bat may have come to it.
+            near = [self.buf[k + side * g][1][0] for g in (1, GAP) if k + side * g in self.buf]
+            if not near:
+                continue
+            more = cv2.subtract(least, near[0])
+            for other in near[1:]:
+                more = cv2.max(more, cv2.subtract(least, other))
+            rise = more if rise is None else cv2.min(rise, more)
+        blobs = []
+        if rise is not None:
+            seen = cv2.threshold(rise, WHITER * level, 255, cv2.THRESH_BINARY)[1]
+            seen &= cv2.threshold(least, WHITE * level, 255, cv2.THRESH_BINARY)[1]
+            seen &= cv2.compare(cv2.subtract(most, least), cv2.convertScaleAbs(most, alpha=TINT), cv2.CMP_LT)
+            n, _, st, cen = cv2.connectedComponentsWithStats(seen, connectivity=8)
+            for i in np.argsort(-st[1:, 4], kind='stable')[:200] + 1:
+                if st[i][4] < 5:
+                    break
+                b = st[i][4] >= 0.4 * st[i][2] * st[i][3] and self._blob(frame, seen, st[i], cen[i])
+                if b:
+                    blobs.append(b)
+        self.out.append(blobs)
+
     def _find(self, k):
+        if self.colour == 'white':
+            return self._find_white(k)
         frame, hsv = self.buf[k]
         colour = cv2.inRange(hsv, *self.ranges[0])
         for r in self.ranges[1:]:
@@ -113,7 +160,7 @@ class ColourSeeker:
         # Motion blur stretches one side only: the ball is as wide as the short
         # side, never wider than a disc of this area.
         d = min(math.sqrt(4 * area / math.pi), float(min(w, h)))
-        d = _soft_width(frame, colour, u, v, d) or d
+        d = not (self.rough and d * self.scale < 4) and _soft_width(frame, colour, u, v, d) or d
         s = self.scale
         return {'u': u * s, 'v': v * s, 'd': max(1.0, d * s), 'area': area * s * s, 'source': 'colour'}
 
@@ -185,7 +232,9 @@ def _speed(pts):
 
 
 def _size(pts):
-    return float(np.median([p['d'] for p in pts]))
+    ds = sorted([p['d'] for p in pts])             # a few numbers: far quicker than numpy
+    n = len(ds)
+    return float(ds[n // 2] if n % 2 else (ds[n // 2 - 1] + ds[n // 2]) / 2)
 
 
 def _join_cost(a, b, w):
@@ -199,9 +248,9 @@ def _join_cost(a, b, w):
     # Between the pieces the ball flew on as in a, turned once (bounce or bat),
     # then flew as in b. Try every moment for the turn.
     (ua, va), (ub, vb) = _speed(a[-5:]), _speed(b[:5])
-    miss = min(math.hypot(a[-1]['u'] + ua * x + ub * (gap - x) - b[0]['u'],
-                          a[-1]['v'] + va * x + vb * (gap - x) - b[0]['v'])
-               for x in np.linspace(0, gap, 7))
+    u, v = a[-1]['u'] + ub * gap - b[0]['u'], a[-1]['v'] + vb * gap - b[0]['v']
+    du, dv = (ua - ub) * gap / 6, (va - vb) * gap / 6
+    miss = min([math.hypot(u + du * n, v + dv * n) for n in range(7)])
     if miss > 0.012 * w + 0.35 * max(math.hypot(ua, va), math.hypot(ub, vb)) * gap:
         return None
     return miss + 100.0 * gap
@@ -214,7 +263,7 @@ def _trim_overlap(a, b, w):
         return None
     best = None
     for p in a:
-        if p['t'] < b[0]['t'] - 0.1:
+        if p['t'] < b[0]['t'] - 0.1 or p['t'] >= b[-1]['t']:
             continue
         head, tail = [q for q in a if q['t'] <= p['t']], [q for q in b if q['t'] > p['t']]
         if len(head) < 4 or len(tail) < 4:

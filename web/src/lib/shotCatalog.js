@@ -167,7 +167,9 @@ export function rankShots(ev) {
   // from where the bat met it.
   has.shortBall = (has.length && ev.lengthM >= 7) || (has.height && ev.contactH >= 0.8);
   // An edge keeps most of the ball's pace; a slow ball there was guided.
-  has.fast = fin(ev.exit) && (ev.exit >= 65 || (fin(ev.pace) && has.bat && ev.exit >= 0.75 * ev.pace));
+  // It adds none either: a ball that left much faster than it came was hit.
+  const struck = fin(ev.exit) && fin(ev.pace) && ev.exit > 1.3 * ev.pace + 10;
+  has.fast = !struck && fin(ev.exit) && (ev.exit >= 65 || (fin(ev.pace) && has.bat && ev.exit >= 0.75 * ev.pace));
   const blur = ev.angleApprox ? 1.6 : 1;
   // Each ball's own measurement error widens every shot's window by the same
   // amount, so a shaky track shares its vote out instead of naming one shot.

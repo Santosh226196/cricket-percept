@@ -22,7 +22,7 @@ import os
 import cv2
 import numpy as np
 
-from turbo import fast_device, still_wanted
+from turbo import fast_device, gpu, pick_on_processor, still_wanted
 
 
 class YoloBallDetector:
@@ -92,8 +92,10 @@ class YoloBallDetector:
         scale = long_side / max(h, w)
         inference_size = tuple(max(32, int(np.ceil(d * scale / 32)) * 32) for d in (h, w))
         extra = {'device': self.device} if self.device else {}
-        results = self.model.predict(frame, conf=self.conf, imgsz=inference_size, verbose=False,
-                                     classes=getattr(self, '_ids', None), **extra)
+        with gpu:
+            pick_on_processor(self.model)
+            results = self.model.predict(frame, conf=self.conf, imgsz=inference_size, verbose=False,
+                                         classes=getattr(self, '_ids', None), **extra)
         for res in results:
             names = getattr(res, 'names', {}) or {}
             boxes = getattr(res, 'boxes', None)

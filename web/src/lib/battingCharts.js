@@ -5,6 +5,7 @@
 // is estimated rather than measured, the result says so (`src`), and the chart
 // labels it. Pure: no DOM, no React.
 import { beehivePoints, contactPoints } from "./hawkeye.js";
+import { batRunsOf } from "./match.js";
 import { shotByLabel } from "./shotCatalog.js";
 import { measuredShotType } from "./shotFusion.js";
 
@@ -133,17 +134,24 @@ const ASSUMED_PACE = 100;   // km/h, used only when the delivery's pace was not 
 /** Bat speed for one ball: tracked swing first, else from exit speed and pace. */
 export function batSpeed(d) {
   if (!isShot(d)) return null;
+  // The swing worked out in space, as in the ball report, before the picture-only figure.
+  if (fin(d.batSpeed?.kmh) != null) return { kmh: Math.round(d.batSpeed.kmh), src: "tracked" };
   const measured = fin(d.batterMove?.batKmh);
   const okKmh = (v) => v >= 20 && v <= 170;
   // The ball's exit speed is the first witness: tracking the bat in one video
   // image misses the part of the swing toward or away from the camera (most of
-  // it, filmed from behind the bowler), so a tracked figure reads low. Tracked
-  // speed is used only when there is no exit speed.
+  // it, filmed from behind the bowler), so a tracked figure reads low. The exit
+  // speed gives the least the bat can have been doing: a slower tracked figure is
+  // wrong, a faster one is a ball that was not middled.
   // A ball caught only coming back off a net has lost its speed there.
-  const exit = d.shotFrom === "net rebound" ? null : fin(d.speed);
-  const pace = fin(d.pace?.kmh) && d.pace.trusted !== false ? d.pace.kmh : ASSUMED_PACE;
+  // `speed` is the shot's only on a shot-only ball; with the delivery seen it is the bowler's.
+  if (d.wire) return null;                                   // typed in, nothing measured
+  const bowled = d.side === "both" || d.side === "bowling";
+  const exit = d.shotFrom === "net rebound" ? null : fin(d.exitSpeed) ?? (bowled ? null : fin(d.speed));
+  const seen = fin(d.pace?.kmh) ?? (bowled ? fin(d.speed) : null);
+  const pace = seen != null && d.pace?.trusted !== false ? seen : ASSUMED_PACE;
   const v = exit && exit >= 15 ? (exit - Q_BAT * pace) / (1 + Q_BAT) : null;
-  if (okKmh(v)) return { kmh: Math.round(v), src: fin(d.pace?.kmh) ? "exit + pace" : "exit speed" };
+  if (okKmh(v) && !(okKmh(measured) && measured >= v)) return { kmh: Math.round(v), src: seen != null ? "exit + pace" : "exit speed" };
   if (okKmh(measured)) return { kmh: Math.round(measured), src: "tracked" };
   return null;
 }
@@ -233,7 +241,9 @@ export function swingGeometry(d) {
     // How far the bat rose above horizontal at the top of the backlift.
     backliftDeg: Math.round(Math.max(0, Math.min(90, angle(ti) - 90))),
     impactDeg: Math.round(Math.min(90, angle(im))),
-    durationMs: impact.t > top.t ? Math.round((impact.t - top.t) * 1000) : null,
+    // A downswing takes about a fifth of a second. Far less means the top of the
+    // backlift was not seen, so there is no duration to report.
+    durationMs: impact.t - top.t >= 0.08 ? Math.round((impact.t - top.t) * 1000) : null,
     batKmh: fin(d.batterMove?.batKmh),
     swingDir: d.batterMove?.swingDir || null,
     footwork: d.batterMove?.footwork || null,
@@ -268,7 +278,7 @@ export const PITCH_BANDS = [
 /** Outcome bucket shared by the pitch map and the wagon wheel. */
 export function outcome(d) {
   if (d.runs === -1) return "wicket";
-  const r = Math.max(0, fin(d.runs) ?? 0);
+  const r = batRunsOf(d);
   return r >= 6 ? "six" : r === 4 ? "four" : r > 0 ? "runs" : "dot";
 }
 
@@ -286,10 +296,10 @@ export function pitchMap(deliveries = []) {
 /** Spokes for scoring shots: angle (hand-relative) and how far out to draw. */
 export function wagonSpokes(deliveries = [], ropeM = 65, { scoringOnly = true } = {}) {
   return deliveries.filter((d) => isShot(d) && (scoringOnly ? fin(d.runs) > 0 : fin(shotAngleOf(d)) != null)).map((d, i) => {
-    const boundary = d.runs >= 4;
+    const runs = batRunsOf(d), boundary = runs >= 4;
     const carry = carryOf(d) ?? 0;
     const reach = boundary ? 1 : Math.max(0.18, Math.min(0.92, carry / ropeM));
-    return { id: d.id ?? i, angleDeg: shotAngleOf(d), runs: d.runs, reach, carry: Math.round(carry), region: d.shot, d };
+    return { id: d.id ?? i, angleDeg: shotAngleOf(d), runs, reach, carry: Math.round(carry), region: d.shot, d };
   });
 }
 
@@ -310,6 +320,13 @@ export function shotFlights(deliveries = []) {
       peak: Math.max(0.2, Math.min(60, peak)), launch, runs: d.runs, kind: outcome(d), d,
     };
   });
+}
+
+/** Metres shown around the bat: the whole ground for long hits, closer in when every hit stayed short. */
+export function flightViewM(flights = [], ropeM = 65) {
+  const far = Math.max(0, ...flights.map((f) => f.carry));
+  const need = Math.max(25, Math.ceil((far * 1.3) / 5) * 5);
+  return need >= ropeM * 0.8 ? ropeM : need;
 }
 
 export function flightStats(flights = []) {

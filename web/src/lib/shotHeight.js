@@ -36,5 +36,5 @@ export function shotHeight(ball, { ropeM = 65 } = {}) {
     return made("aerial", weak || near || (carry < ropeM && share < AIR_SHARE + 0.08), carry, ground,
       carry >= ropeM ? `In the air all the way over the ${ropeM} m rope.` : `${m(carry)} in the air${ground >= 1 ? `, only about ${m(ground)} along the ground` : ""}.`);
   }
-  return made("mixed", weak || near || share > AIR_SHARE - 0.08, carry, ground, `${m(carry)} in the air, then about ${m(ground)} along the ground if nobody stops it.`);
+  return made("mixed", weak || near || share > AIR_SHARE - 0.08, carry, ground, `${m(carry)} in the air, then about ${m(ground)} along the ground ${carry + roll > ropeM ? `to the ${ropeM} m boundary` : "before it stops"} if nobody fields it.`);
 }

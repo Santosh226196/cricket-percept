@@ -16,13 +16,14 @@ from __future__ import annotations
 
 import math
 import os
+from collections import deque
 from pathlib import Path
 
 import cv2
 import numpy as np
 
 from config import role_config
-from turbo import give_way, open_video, use_cores
+from turbo import CREW, crew, give_way, open_video, own, use_cores
 from features.pose_detection.refinement import (
     MAX_POSE_REFINEMENTS_PER_FRAME,
     POSE_CROP_MAX_H,
@@ -83,7 +84,7 @@ def _pose_path():
 def _load_pose():
     global _model, _model_error
     if _model is not None or _model_error:
-        return _model
+        return own(_model)
     path = _pose_path()
     if not path:
         _model_error = "pose model not found (service/models/yolo11n-pose.pt)"
@@ -92,7 +93,7 @@ def _load_pose():
         from ultralytics import YOLO
 
         _model = YOLO(path)
-        return _model
+        return own(_model)
     except Exception as exc:  # noqa: BLE001 - optional backend
         _model_error = f"cannot load pose model: {exc}"
         return None
@@ -115,7 +116,7 @@ def _load_object():
     """COCO detector for person / sports ball / baseball bat boxes."""
     global _object_model, _object_error
     if _object_model is not None or _object_error:
-        return _object_model
+        return own(_object_model)
     path = _object_path()
     if not path:
         _object_error = "object model not found (service/models/yolo11n.pt)"
@@ -124,7 +125,7 @@ def _load_object():
         from ultralytics import YOLO
 
         _object_model = YOLO(path)
-        return _object_model
+        return own(_object_model)
     except Exception as exc:  # noqa: BLE001 - optional backend
         _object_error = f"cannot load object model: {exc}"
         return None
@@ -143,7 +144,7 @@ def _load_bat():
     """Fine-tuned small YOLO for cricket bats (single class: cricket_bat)."""
     global _bat_model, _bat_error
     if _bat_model is not None or _bat_error:
-        return _bat_model
+        return own(_bat_model)
     path = _bat_path()
     if not path:
         _bat_error = "bat model not found (service/models/cricket-bat-yolov8.pt)"
@@ -152,7 +153,7 @@ def _load_bat():
         from ultralytics import YOLO
 
         _bat_model = YOLO(path)
-        return _bat_model
+        return own(_bat_model)
     except Exception as exc:  # noqa: BLE001 - optional backend
         _bat_error = f"cannot load bat model: {exc}"
         return None
@@ -1951,8 +1952,22 @@ def analyze_video(video_path, start_seconds=0.0, end_seconds=None, max_frames=12
         frames = []
         colors = []
         times = []
-        people_seen = 0
+        people_seen, small_k = 0, None
         wanted = set(frame_idxs)
+        _load_pose()                                   # once, before several workers ask for it
+        waiting = deque()
+
+        def look(frame):
+            return detect_frame(frame, ball_detector=ball_detector, striker_end=striker_end), _wicket_small(frame)
+
+        def take():
+            nonlocal people_seen, small_k
+            t, job = waiting.popleft()
+            seen, (small, small_k) = job.result()
+            people_seen = max(people_seen, len(seen["people"]))
+            frames.append({"t": round(float(t), 3), **seen})
+            colors.append(small)
+            times.append(float(t))
         # Seek once, then decode in order. A seek per sample costs ~0.45 s on
         # 4K HEVC phone video (a keyframe decode each time) against ~13 ms for
         # the next frame, which is what kept the overlay down to a few frames.
@@ -1974,12 +1989,12 @@ def analyze_video(video_path, start_seconds=0.0, end_seconds=None, max_frames=12
             # it straight onto video.currentTime.
             t = idx / fps
             idx += 1
-            seen = detect_frame(frame, ball_detector=ball_detector, striker_end=striker_end)
-            people_seen = max(people_seen, len(seen["people"]))
-            frames.append({"t": round(float(t), 3), **seen})
-            small, small_k = _wicket_small(frame)
-            colors.append(small)
-            times.append(float(t))
+            # A few frames at a time, taken back in order. Never many: a 4K frame is 25 MB.
+            waiting.append((t, crew(look, frame)))
+            if len(waiting) > CREW + 1:
+                take()
+        while waiting:
+            take()
     finally:
         cap.release()
 

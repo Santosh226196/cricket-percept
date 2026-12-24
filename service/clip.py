@@ -9,21 +9,23 @@ the web app runs the identical maths on it and nothing is duplicated.
 import logging
 import math
 import os
+from concurrent.futures import ThreadPoolExecutor
 
 import cv2
 import numpy as np
 
-from ball_colour import SEEK_LONG_SIDE, ColourSeeker, ball_paths, bowled_until, read_delivery
+from ball_colour import SEEK_LONG_SIDE, ColourSeeker, ball_paths, bowled_until, read_delivery, seek_side
 from broadcast_video import camera_motion, detect_wicket, scene_cuts, scenes as split_scenes
 from config import vision_config
-from crease import analyse_creases
+from crease import plan_creases
 from detect import candidates, colour_candidates
 from features.batter_detection import analyse_players, detect_people
 from players import _pose_model
 from lens import read_lens
 from quality import attach as attach_quality
 from track import build_tracks, pick_ball_track
-from turbo import First, InOrder, open_video, still_wanted, use_cores
+from turbo import First, InOrder, crew, hand, open_video, still_wanted, use_cores
+from white_ball import white_reads
 
 _CFG = vision_config()
 MAX_SECONDS = 20.0  # legacy default; explicit end_seconds/windows must not be capped
@@ -388,8 +390,9 @@ class HiResFrames:
         # 4K portrait: working frames are 640x1138, the model sees 900x1600.
         return min(HIRES_LONG_SIDE, max(clip['width'], clip['height'])) >= 1.3 * max(work_h, work_w)
 
-    def _read(self, indices, fn, size=None):
-        """Decode the wanted frames once, in order, and apply fn to each."""
+    def _read(self, indices, fn, size=None, each=None):
+        """{index: fn(frame)}, the wanted frames decoded once, in order. With `each`,
+        each(index, fn(frame)) is called instead of keeping the answer."""
         want = set(int(i) for i in indices if 0 <= i < self.n)
         out = {}
         if not want:
@@ -397,7 +400,11 @@ class HiResFrames:
         size = size or self.size
 
         def one(j, frame):
-            out[j] = fn(cv2.resize(frame, size, interpolation=cv2.INTER_AREA) if frame.shape[1] != size[0] else frame)
+            got = fn(cv2.resize(frame, size, interpolation=cv2.INTER_AREA) if frame.shape[1] != size[0] else frame)
+            if each is None:
+                out[j] = got
+            else:
+                each(j, got)
 
         cap = open_video(self.path)
         if not cap.isOpened():
@@ -437,7 +444,7 @@ class HiResFrames:
         """Ball-coloured moving blobs for every frame, in working pixels."""
         if colour == 'yellow' and self.tap is not None and self.tap.n == self.n:
             return self.tap.seeker.finish()                       # seen while the clip was read
-        k = min(1.0, SEEK_LONG_SIDE / max(self.src_w, self.src_h))
+        k = min(1.0, seek_side(colour) / max(self.src_w, self.src_h))
         size = (int(round(self.src_w * k)), int(round(self.src_h * k)))
         seeker = ColourSeeker(self.work_long / max(size), colour)
         self._read(range(self.n), seeker.add, size=size)
@@ -454,14 +461,25 @@ class HiResFrames:
             return cands
         return self._read(indices, ball_fn)
 
-    def closeups(self, indices, region):
-        """{index: (picture, x, y, k)}: `region` (working pixels) at source size.
-        A working point p is at (p - (x, y)) * k in the picture."""
+    def closeups(self, indices, region, look, beside=None):
+        """look(index, (picture, x, y, k)) for each: `region` (working pixels) at source
+        size. A working point p is at (p - (x, y)) * k in the picture.
+        beside: (indices, cut, done) - cut(frame) of these too, from the same pass over the
+        video; done({index: cut(frame)}) is called when they are read."""
         sk = max(self.src_w, self.src_h) / self.work_long
         x0, y0 = [max(0, int(v * sk)) for v in region[:2]]
         x1, y1 = [int(v * sk) for v in region[2:]]
-        cut = lambda big: (big[y0:y1, x0:x1].copy(), x0 / sk, y0 / sk, sk)  # noqa: E731
-        return self._read(indices, cut, size=(self.src_w, self.src_h))
+        mine, (others, cut, done) = set(indices), beside or ((), None, None)
+        others, pics = set(others), {}
+
+        def take(j, big):
+            if j in mine:
+                look(j, (big[y0:y1, x0:x1].copy(), x0 / sk, y0 / sk, sk))
+            if j in others:
+                pics[j] = cut(big)
+        self._read(mine | others, lambda big: big, size=(self.src_w, self.src_h), each=take)
+        if done:
+            done(pics)
 
     def people(self, indices, region=None):
         """{index: (person boxes, kind, bat boxes)} in working pixels.
@@ -477,12 +495,13 @@ class HiResFrames:
             sk = src_long / self.work_long
             x0, y0, x1, y1 = [int(round(v * sk)) for v in region]
 
-            def region_fn(big):
+            def region_fn(part):
                 bats = []
-                boxes, kind = detect_people(big[y0:y1, x0:x1], bats)
+                boxes, kind = detect_people(part, bats)
                 back = lambda bs: [[(b[0] + x0) / sk, (b[1] + y0) / sk, (b[2] + x0) / sk, (b[3] + y0) / sk, b[4]] for b in bs]  # noqa: E731
                 return back(boxes), kind, back(bats)
-            return self._read(indices, region_fn, size=(self.src_w, self.src_h))
+            jobs = self._read(indices, lambda big: crew(region_fn, big[y0:y1, x0:x1].copy()), size=(self.src_w, self.src_h))
+            return {i: job.result() for i, job in jobs.items()}
         person_long = min(src_long, max(self.long_side, PERSON_LONG_SIDE))
         size = (int(round(self.src_w * person_long / src_long)),
                 int(round(self.src_h * person_long / src_long)))
@@ -493,7 +512,8 @@ class HiResFrames:
             boxes, kind = detect_people(big, bats)
             to_work = lambda bs: [[b[0] / pk, b[1] / pk, b[2] / pk, b[3] / pk, b[4]] for b in bs]  # noqa: E731
             return to_work(boxes), kind, to_work(bats)
-        return self._read(indices, person_fn, size=size)
+        jobs = self._read(indices, lambda big: crew(person_fn, big), size=size)
+        return {i: job.result() for i, job in jobs.items()}
 
 
 def _sampled_model_frames(colors, times, detector, target_fps=None, hires=None):
@@ -714,20 +734,32 @@ def _blob_pass(clip, grays, times, w, segs, assisted=None, camera_end=None, batt
     return motion, 'motion+model' if assisted else 'motion', swamped
 
 
-def _colour_delivery(hires, times, w):
+def _colour_delivery(hires, times, w, segs=None):
     """(read_delivery result, scored tracks) from the full-colour pass, or (None, []).
-    Further ball paths follow as alternatives: a long selection may hold several."""
-    for colour in ('yellow', 'red'):
-        reads = [read_delivery(p, w) for p in ball_paths(hires.seek_colour(colour), times, w)[:4]]
-        reads = [r for r in reads if r['bounceT'] is not None or r['contact']]
-        if colour != 'yellow':
-            # Red is also gloves, pads and shirts: it has to fly like a delivery.
-            reads = [r for r in reads if _is_delivery(r)]
-        if reads:
-            break
-    else:
-        return None, []
-    return reads[0], [(100.0 - k, r['pts'], 0) for k, r in enumerate(reads)]
+    Further ball paths follow as alternatives: a long selection may hold several.
+    Each shot of an edited video is read on its own: no ball flies across a cut."""
+    segs = segs or [{'i0': 0, 'i1': len(times)}]
+    shots = [(k, sg['i0'], sg['i1']) for k, sg in enumerate(segs) if sg['i1'] - sg['i0'] >= 8]
+    for colour in ('yellow', 'red', 'white'):
+        blobs, found = hires.seek_colour(colour), []
+        for k, a, b in shots:
+            if colour == 'white':
+                reads = white_reads(blobs[a:b], times[a:b], w)
+            else:
+                reads = [read_delivery(p, w) for p in ball_paths(blobs[a:b], times[a:b], w)[:4]]
+            reads = [r for r in reads if r['bounceT'] is not None or r['contact']]
+            if colour == 'red' or colour == 'yellow' and len(segs) > 1:
+                # Red is also gloves, pads and shirts, and an edited video shows more
+                # than balls being bowled: it has to fly like a delivery.
+                reads = [r for r in reads if _is_delivery(r)]
+            for r in reads:
+                r['pts'], r['colour'] = [{**p, 'i': p['i'] + a} for p in r['pts']], colour
+            found += [(r, k) for r in reads]
+        if found:
+            if len(shots) > 1:
+                found.sort(key=lambda x: (x[0]['contact'] is None, -len(x[0]['pts'])))
+            return found[0][0], [(100.0 - n, r['pts'], k) for n, (r, k) in enumerate(found)]
+    return None, []
 
 
 def _is_delivery(read):
@@ -741,8 +773,8 @@ def _is_delivery(read):
 
 
 def find_deliveries(path, start, end):
-    """Deliveries with a yellow-green ball, else with a red one."""
-    return _find_deliveries(path, start, end, 'yellow') or _find_deliveries(path, start, end, 'red')
+    """Deliveries with a yellow-green ball, else with a red one, else with a white one."""
+    return next((found for c in ('yellow', 'red', 'white') if (found := _find_deliveries(path, start, end, c))), [])
 
 
 def _find_deliveries(path, start, end, colour):
@@ -771,7 +803,7 @@ def _find_deliveries(path, start, end, colour):
                 break                              # past the end, or a file with no usable clock
             h, w = frame.shape[:2]
             if seeker is None:
-                r = min(1.0, SEEK_LONG_SIDE / max(w, h))
+                r = min(1.0, seek_side(colour) / max(w, h))
                 size, k = (int(round(w * r)), int(round(h * r))), w / float(WORK_WIDTH)
                 seeker = ColourSeeker(WORK_WIDTH / size[0], colour)
             work.add(look, frame, size, seeker)
@@ -782,16 +814,20 @@ def _find_deliveries(path, start, end, colour):
         cap.release()
     if seeker is None or len(times) < 12:
         return []
-    return [{key: v for key, v in d.items() if key != 'at'} for d in deliveries_in(seeker.finish(), times, k, start)]
+    return [{key: v for key, v in d.items() if key != 'at'} for d in deliveries_in(seeker.finish(), times, k, start, colour)]
 
 
-def deliveries_in(blobs, times, k, start=0.0):
+def deliveries_in(blobs, times, k, start=0.0, colour='yellow'):
     """The deliveries among these frames' blobs, in time order; 'at' is bat contact, or when it was due."""
-    found = []
-    for path_pts in ball_paths(blobs, times, WORK_WIDTH)[:12]:
-        read = read_delivery(path_pts, WORK_WIDTH)
-        seen = (read['bounceT'] is not None or read['contact']) and _is_delivery(read)
-        lost = None if seen else bowled_until(path_pts, WORK_WIDTH)
+    found, reads = [], []
+    if colour == 'white':
+        reads = [(r, bool(r['bounceT'] is not None or r['contact']), r['inUntil']) for r in white_reads(blobs, times, WORK_WIDTH)]
+    else:
+        for path_pts in ball_paths(blobs, times, WORK_WIDTH)[:12]:
+            read = read_delivery(path_pts, WORK_WIDTH)
+            seen = bool(read['bounceT'] is not None or read['contact']) and _is_delivery(read)
+            reads.append((read, seen, None if seen else bowled_until(path_pts, WORK_WIDTH)))
+    for read, seen, lost in reads:
         if not seen and lost is None:
             continue
         if not seen:
@@ -841,15 +877,17 @@ def _long_clip(path, detector, assist, start, end, camera_end):
                           'detail': 'Each one is analysed on its own.'}]}
 
 
+_beside = ThreadPoolExecutor(max_workers=2, thread_name_prefix='beside')
+
 PHONE_FOCAL = 0.78       # a phone's main camera, as a share of the long side in pixels
 
 
-def _creases(path, clip, hires, times, players, lens, camera_end, ball_read, track, motion):
-    """Creases, stumps and front foot. Extra evidence: it must never lose a result."""
+def _crease_plan(clip, times, players, lens, camera_end, ball_read, track, motion):
+    """Creases, stumps and front foot: crease.plan_creases() for this clip, or None.
+    Extra evidence: it must never lose a result."""
     if not isinstance(players, dict) or camera_end not in ('bowler', 'batter'):
         return None
     try:
-        frames = hires or HiResFrames(path, clip, None)
         size = (int(clip['width']), int(clip['height']))
         focal, assumed = (lens or {}).get('focalPx'), False
         if not focal:
@@ -858,10 +896,31 @@ def _creases(path, clip, hires, times, players, lens, camera_end, ball_read, tra
         pass_t = hit.get('t') or (players.get('contact') or {}).get('t') or players.get('swingT')
         release = track[0]['t'] if ball_read and track else None
         moving = abs(float((motion or {}).get('panPct') or 0)) > 0.4
-        return analyse_creases(frames, times, size, players, focal, camera_end, assumed, moving, release, pass_t, _ankles)
+        return plan_creases(times, size, players, focal, camera_end, assumed, moving, release, pass_t, _ankles)
     except Exception:  # noqa: BLE001
         logging.getLogger(__name__).exception('crease reading failed')
         return None
+
+
+def _crease_finish(finish, pics):
+    try:
+        return finish(pics)
+    except Exception:  # noqa: BLE001
+        logging.getLogger(__name__).exception('crease reading failed')
+        return None
+
+
+def _creases(frames, plan):
+    """The planned reading with a pass over the video of its own."""
+    if plan is None:
+        return None
+    wanted, cut, finish = plan
+    try:
+        pics = frames._read(wanted, cut, size=(frames.src_w, frames.src_h))
+    except Exception:  # noqa: BLE001
+        logging.getLogger(__name__).exception('crease reading failed')
+        return None
+    return _crease_finish(finish, pics)
 
 
 def _ankles(picture):
@@ -918,14 +977,15 @@ def _analyse_clip(path, detector=None, assist=None, start_seconds=0.0, end_secon
     ball_read = None
     if HiResFrames.worth_it(clip):
         hires = HiResFrames(path, clip, detector, tap=tap)
-        if camera_end == 'bowler' and len(segs) == 1:
-            try:
-                ball_read, scored = _colour_delivery(hires, times, w)
-            except Exception:  # noqa: BLE001 - the older passes still run
-                log.exception('colour path failed')
-                ball_read, scored = None, []
-            if ball_read:
-                used = 'colour-path'
+    if camera_end == 'bowler':
+        # Also on a small video: the ball path is read from its own frames, whatever their size.
+        try:
+            ball_read, scored = _colour_delivery(hires or HiResFrames(path, clip, None, tap=tap), times, w, segs)
+        except Exception:  # noqa: BLE001 - the older passes still run
+            log.exception('colour path failed')
+            ball_read, scored = None, []
+        if ball_read:
+            used = 'colour-path'
     if ball_read is None and camera_end in ('bowler', 'batter'):
         _players_hint = _early_batter_hint(clip, times, camera_end)
     if ball_read is None and detector is not None and getattr(detector, 'available', False):
@@ -1223,9 +1283,16 @@ def _analyse_clip(path, detector=None, assist=None, start_seconds=0.0, end_secon
     if filtered:
         tracks = filtered
     # Who is in the frame: find the batter, then confirm bat contact near them.
+    lens = read_lens(path, clip['width'], clip['height'])
+    crease_plan = lambda who: _crease_plan(clip, times, who, lens, camera_end, ball_read, tracks[0], motion)  # noqa: E731
+    early = {}
+
+    def on_batter(known):
+        plan = crease_plan(known)
+        return plan and (*plan[:2], lambda pics: early.update(known=known, job=hand(_beside, _crease_finish, plan[2], pics)))
     try:
         players = analyse_players(clip['colors'], times, tracks[0], scale=s, camera_end=camera_end, hires=hires,
-                                  ball_read=ball_read)
+                                  ball_read=ball_read, on_batter=on_batter)
     except Exception as exc:  # noqa: BLE001 - player detection must never lose the ball
         players = {'error': str(exc)}
     # Root-cause first when batter evidence is unreliable.
@@ -1275,12 +1342,13 @@ def _analyse_clip(path, detector=None, assist=None, start_seconds=0.0, end_secon
                 'warnings': [warning] + warnings + _player_warnings(players),
             }
 
-    lens = read_lens(path, clip['width'], clip['height'])
-    base['crease'] = _creases(path, clip, hires, times, players, lens, camera_end, ball_read, tracks[0], motion)
+    # Read beside the swing from the same batter; only for another one are they read again.
+    same = early and isinstance(players, dict) and all(players.get(k) == v for k, v in early['known'].items())
+    base['crease'] = early['job'].result() if same else _creases(hires or HiResFrames(path, clip, None), crease_plan(players))
     if ball_read:
         hit = ball_read['contact']
         base['lens'] = lens
-        base['ballPath'] = {'bounceT': ball_read['bounceT'], 'contactT': hit and hit['t'],
+        base['ballPath'] = {'colour': ball_read.get('colour'), 'bounceT': ball_read['bounceT'], 'contactT': hit and hit['t'],
                             'contactU': hit and round(hit['u'] * s, 1), 'contactV': hit and round(hit['v'] * s, 1), 'landT': ball_read['landT'],
                             'missed': bool(isinstance(players, dict) and players.get('missed'))}
     points = _to_points(tracks[0], s)

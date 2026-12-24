@@ -22,7 +22,7 @@ import numpy as np
 from bat_track import follow_bat
 
 from config import vision_config
-from turbo import fast_device, still_wanted
+from turbo import crew, fast_device, gpu, hand, own, pick_on_processor, still_wanted
 
 DEFAULT_MODEL = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'models', 'yolo11n.pt')
 # The bundled pose weights also emit person boxes (COCO class 0). Use them when
@@ -193,12 +193,12 @@ def _yolo_person():
         for candidate in candidates:
             try:
                 _yolo = YOLO(candidate)
-                return _yolo
+                return own(_yolo)
             except Exception as exc:  # noqa: BLE001 - try the bundled weights next
                 last_error = str(exc)
         _yolo_error = last_error
         return None
-    return _yolo
+    return own(_yolo)
 
 
 COCO_PERSON, COCO_BAT = 0, 34     # COCO "baseball bat" is the nearest class to a cricket bat
@@ -296,11 +296,13 @@ def bat_boxes(picture, conf=0.05):
             return []
     out = []
     ask = lambda dev: _bat_model.predict(picture, conf=conf, classes=BAT_CLASSES, imgsz=640, verbose=False, **({'device': dev} if dev else {}))  # noqa: E731
-    try:
-        found = ask(_bat_device)
-    except Exception:  # noqa: BLE001 - the GPU refused: carry on without it
-        _bat_device = 'cpu'
-        found = ask(_bat_device)
+    with gpu:
+        pick_on_processor(_bat_model)
+        try:
+            found = ask(_bat_device)
+        except Exception:  # noqa: BLE001 - the GPU refused: carry on without it
+            _bat_device = 'cpu'
+            found = ask(_bat_device)
     for res in found:
         for box in getattr(res, 'boxes', []) or []:
             out.append([*[float(v) for v in box.xyxy[0]], float(box.conf[0])])
@@ -310,35 +312,38 @@ def bat_boxes(picture, conf=0.05):
 _bats = ThreadPoolExecutor(max_workers=1)
 
 
-def closeup_swing(times, batter_box, hires, centre_t, before, after, contact=None):
+def closeup_swing(times, batter_box, hires, centre_t, before, after, contact=None, beside=None):
     """The swing read from source pixels: hands, joints and the bat itself.
 
     Same rows as swing_track(), or [] when the batter's hands were not found.
     'bat' says where the direction came from: 'seen', 'contact', 'between' (two
     sightings) or 'arms' (the forearms, when the bat was not found).
+    beside: somebody else's wish for frames of the same video, see HiResFrames.closeups().
     """
     at = [i for i, t in enumerate(times) if centre_t - before <= t <= centre_t + after]
     x1, y1, x2, y2 = batter_box[:4]
     h, cx = y2 - y1, (x1 + x2) / 2
-    shots = hires.closeups(at, (cx - h, y1 - h * 0.55, cx + h, y2 + h * 0.15))
-    rows, boxes = [], []
-    # The bat model and the pose model do not need each other: run them side by side.
-    bats = _bats.submit(lambda: {i: bat_boxes(shots[i][0]) for i in at if i in shots and shots[i][0].size})
+    rows, boxes, jobs = [], [], {}
+
+    def look(i, shot):
+        # Bat and hands are read side by side, while the next frame is still being decoded.
+        pic, ox, oy, k = shot
+        if pic.size:
+            jobs[i] = (crew(batter_hands, pic, [(x1 - ox) * k, (y1 - oy) * k, (x2 - ox) * k, (y2 - oy) * k]),
+                       hand(_bats, bat_boxes, pic), ox, oy, k)
+
+    hires.closeups(at, (cx - h, y1 - h * 0.55, cx + h, y2 + h * 0.15), look, beside)
     for i in at:
-        if i not in shots:
+        if i not in jobs:
             continue
-        pic, ox, oy, k = shots[i]
-        if pic.size == 0:
-            continue
-        back = lambda p, k=k, ox=ox, oy=oy: [p[0] / k + ox, p[1] / k + oy]  # noqa: E731
-        hands = batter_hands(pic, [(x1 - ox) * k, (y1 - oy) * k, (x2 - ox) * k, (y2 - oy) * k])
+        hands, bats, ox, oy, k = jobs[i]
+        hands, bats = hands.result(), bats.result()
         if hands is None:
             continue
+        back = lambda p, k=k, ox=ox, oy=oy: [p[0] / k + ox, p[1] / k + oy]  # noqa: E731
         u, v = back((hands['u'], hands['v']))
         rows.append({'t': times[i], 'hands': {**hands, 'u': u, 'v': v, 'joints': [j and back(j) for j in hands['joints']]}})
-        boxes.append((i, back))
-    bats = bats.result()
-    boxes = [[[*back(b[:2]), *back(b[2:4]), b[4]] for b in bats[i]] for i, back in boxes]
+        boxes.append([[*back(b[:2]), *back(b[2:4]), b[4]] for b in bats])
     if len(rows) < 6:
         return []
     path = follow_bat([r['t'] for r in rows], [(r['hands']['u'], r['hands']['v']) for r in rows], boxes, h, contact,
@@ -445,7 +450,7 @@ def _pose_model():
         except Exception as exc:  # noqa: BLE001
             _pose_error = str(exc)
             return None
-    return _pose
+    return own(_pose)
 
 
 def _crop_box(frame, batter_box):
@@ -1145,13 +1150,16 @@ def _passed_batter(ball_pts, batter):
     return float(np.median([p['d'] for p in ball_pts[-6:]])) < 0.8 * at_bat
 
 
-def analyse_players(colors, times, ball_pts, scale=1.0, max_frames=40, camera_end=None, hires=None, ball_read=None):
+def analyse_players(colors, times, ball_pts, scale=1.0, max_frames=40, camera_end=None, hires=None, ball_read=None,
+                    on_batter=None):
     """Detect people around the delivery, pick the batter, confirm contact.
 
     colors/times: working-size frames; ball_pts: track in working pixels.
     ball_read: what the full ball path already showed (ball_colour.read_delivery):
     its measured contact replaces the search for a kink near the batter.
     Returned boxes and points are in clip pixels (multiplied by `scale`).
+    on_batter: called with the part of the answer that says who and when, as soon as it
+    is known. What it returns is handed to closeups(): its frames share the swing's pass.
     """
     if not colors or not times:
         return None
@@ -1284,12 +1292,25 @@ def analyse_players(colors, times, ball_pts, scale=1.0, max_frames=40, camera_en
             m0, m1 = times[idx[0]], times[idx[-1]]
         centre_t = peak_motion_time(stab, times, batter, m0, m1)
         swing_centre = 'motion' if centre_t is not None else None
+    unreliable = (not bool(batter)) or (not pick.get('reliable', True)) or kind == 'motion'
+    known = {
+        'batter': sc(batter) if batter else None,
+        'batterUnreliable': unreliable,
+        'contact': None,
+        'batterTrack': [{'t': b['t'], 'box': sc(b['box'])} for b in track],
+        'swingT': centre_t,
+    }
+    if 't' in contact:
+        known['contact'] = {'t': contact['t'], 'u': round(contact['u'] * scale, 1), 'v': round(contact['v'] * scale, 1),
+                            'turnDeg': contact['turnDeg'], 'speedGain': contact['speedGain'],
+                            'kind': contact.get('kind', 'sharp')}
+    beside = on_batter(known) if on_batter is not None and batter and kind != 'motion' else None
     swing = []
     if hires is not None and kind == 'yolo' and batter and centre_t is not None and _pose_model() is not None:
         by_motion = swing_centre == 'motion'
         try:
             swing = closeup_swing(times, batter, hires, centre_t, 0.7 if by_motion else 0.45, 0.25 if by_motion else 0.45,
-                                  (contact['t'], contact['u'], contact['v']) if 't' in contact else None)
+                                  (contact['t'], contact['u'], contact['v']) if 't' in contact else None, beside)
         except Exception:  # noqa: BLE001 - fall back to the working frames
             swing = []
     if not swing and kind == 'yolo' and batter and centre_t is not None:
@@ -1340,14 +1361,14 @@ def analyse_players(colors, times, ball_pts, scale=1.0, max_frames=40, camera_en
         'detector': kind,
         'framesChecked': len(sample_idx),
         'peopleSeen': max((len(b) for _, b in people), default=0),
-        'batter': sc(batter) if batter else None,
+        'batter': known['batter'],
         'batterPick': pick_debug,
         'batterConfidence': pick.get('confidence'),
-        'batterUnreliable': (not bool(batter)) or (not pick.get('reliable', True)) or kind == 'motion',
-        'contact': None,
+        'batterUnreliable': unreliable,
+        'contact': known['contact'],
         'ballReachedBatter': ball_reached,
         'missed': missed,
-        'batterTrack': [{'t': b['t'], 'box': sc(b['box'])} for b in track],
+        'batterTrack': known['batterTrack'],
         'swingCentre': swing_centre,
         'swingT': centre_t,
         'hand': batting_hand(swing, batter, centre_t, camera_end) if batter else None,
@@ -1358,8 +1379,4 @@ def analyse_players(colors, times, ball_pts, scale=1.0, max_frames=40, camera_en
                       if p.get('joints') else {})}
                   for p in swing],
     }
-    if 't' in contact:
-        out['contact'] = {'t': contact['t'], 'u': round(contact['u'] * scale, 1), 'v': round(contact['v'] * scale, 1),
-                          'turnDeg': contact['turnDeg'], 'speedGain': contact['speedGain'],
-                          'kind': contact.get('kind', 'sharp')}
     return out

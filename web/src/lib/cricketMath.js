@@ -5,7 +5,7 @@ export const BALL_D = 0.0713;      // cricket ball diameter (m) ~ 71.3 mm
 export const BALL_R = BALL_D / 2;
 export const STUMP_W = 0.2286;     // 9 inches
 export const G = 9.81;
-const DRAG_K = 0.006;              // 0.5*rho*Cd*A/m for a cricket ball (1/m)
+export const DRAG_K = 0.006;              // 0.5*rho*Cd*A/m for a cricket ball (1/m)
 export const TENNIS_DRAG_K = 0.02; // same for a 58 g tennis ball: it slows three times faster
 
 /* ───────────── BOWLER: speed ─────────────
@@ -148,15 +148,54 @@ export function simulateFlight(s, { dt = 0.002, drag = DRAG_K } = {}) {
   return { landing: { x, z }, vLand: { vx, vy, vz }, flightTime: t, maxHeight: maxH, path };
 }
 
-/* Ball on the outfield: speed kept at the first bounce falls with how steeply it
-   comes down (a skimmed drive keeps nearly all of it, a skied ball about half),
-   then grass friction and air drag slow it. Typical dry outfield, not measured. */
+/* Ball on the ground after its first landing. It does not simply roll: it
+   bounces on. The first bounce scrapes speed off until the ball spins with the
+   ground, and after that a bounce costs almost none; only when the bounces have
+   died does the grass slow it.
+   Tennis ball: read from our own clips, where the ball is seen after it lands
+   (IMG_3341, IMG_3379): 56-60 % of its forward speed kept at the first bounce,
+   then no loss that could be seen, and 0.65-0.75 of the falling speed returned.
+   Leather ball: a solid sphere keeps 5/7, and grass returns less; typical
+   figures, not measured here. So is the grass friction, for both balls. */
 export const ROLL_FRICTION = 2.5;    // m/s²
 export const ROLL_DRAG = DRAG_K;
-export const rollSpeedKept = (descentDeg) => 0.9 - 0.4 * clampNum((num(descentDeg) ?? 20) / 50, 0, 1);
-export function rollDistance(vh, descentDeg, drag = ROLL_DRAG) {
-  const v = Math.max(0, vh) * rollSpeedKept(descentDeg);
-  return Math.log(1 + (drag / ROLL_FRICTION) * v * v) / (2 * drag);
+const SCRAPE = 0.55;                 // sliding friction while the ball is not yet rolling
+const BOUNCES = { tennis: { back: 0.7, keep: 0.6 }, leather: { back: 0.4, keep: 5 / 7 } };
+export const ballOf = (drag = ROLL_DRAG) => (drag > 0.012 ? "tennis" : "leather");
+
+/**
+ * The ball from its first landing until it stops: [{ t, s, y }], s in metres
+ * from where it landed. `rolling`: `vh` was already read after the first bounce.
+ */
+export function groundRun(vh, descentDeg = 20, { drag = ROLL_DRAG, rolling = false, dt = 0.05, maxS = 20 } = {}) {
+  const { back, keep } = BOUNCES[ballOf(drag)];
+  let v = Math.max(0, num(vh) ?? 0), down = v * Math.tan((clampNum(num(descentDeg) ?? 20, 0, 85) * Math.PI) / 180);
+  let slip = rolling ? 0 : v * (1 - keep), up = 0, y = 0, s = 0, t = 0;
+  const land = () => {
+    const lost = Math.min(slip, SCRAPE * (1 + back) * down);
+    slip -= lost; v -= lost;
+    up = back * down; if (up < 0.5) up = 0;                  // under 2 cm: it rolls
+  };
+  land();
+  const out = [{ t, s, y }];
+  const h = 0.005, every = Math.round(dt / h);
+  for (let i = 1; t < maxS && v > 0.15; i++) {
+    const air = y > 0 || up > 0;
+    v = Math.max(0, v - (drag * v * v + (air ? 0 : ROLL_FRICTION)) * h);
+    s += v * h; t += h;
+    if (air) {
+      y += up * h; up -= G * h;
+      if (y <= 0 && up < 0) { down = -up; y = 0; land(); }
+    }
+    if (i % every === 0) out.push({ t, s, y });
+  }
+  out.push({ t, s, y: 0 });
+  return out;
+}
+
+/** Metres the ball runs on after landing if nobody stops it. */
+export function rollDistance(vh, descentDeg, drag = ROLL_DRAG, { rolling = false } = {}) {
+  return groundRun(vh, descentDeg, { drag, rolling, dt: 1 }).at(-1).s;
 }
 
 /* Distance from the batter's stumps + run classification. */
@@ -167,7 +206,8 @@ export function shotResult(points, { ropeM = 65, drag = DRAG_K, runOn = null } =
   const landDist = Math.hypot(fl.landing.x, fl.landing.z);
   const vh = Math.hypot(fl.vLand.vx, fl.vLand.vz);
   const landingDeg = (Math.atan2(-fl.vLand.vy, vh) * 180) / Math.PI;
-  const rollM = rollDistance(vh, landingDeg, drag);          // estimate, if nobody fields it
+  // Estimate, if nobody fields it. With `runOn` the speed was read after it hit the ground.
+  const rollM = rollDistance(vh, landingDeg, drag, { rolling: runOn?.length > points.length });
   const exitMs = Math.hypot(launch.vx, launch.vy, launch.vz);
   let runs, label;
   if (landDist >= ropeM)             { runs = 6; label = "SIX"; }

@@ -1,5 +1,6 @@
 import { useMemo, useState } from "react";
 import { BALL_R, PITCH_M, STUMP_W } from "../lib/cricketMath";
+import { groundCentre } from "../lib/wagon3d";
 import { STUMP_H } from "../lib/angles";
 import { beehivePoints, contactPoints, hawkEyeDecision, hawkPath, runColor } from "../lib/hawkeye";
 import { view3D } from "../lib/track3d";
@@ -160,7 +161,7 @@ function Legend() {
 function ShotTracker({ ball, hand, ropeM }) {
   const W = 320, H = 320, R = 140, cx = W / 2, cy = H / 2;
   const k = R / ropeM;
-  const mid = PITCH_M / 2;
+  const mid = groundCentre(ropeM);
   // Striker at the top, bowler below, off side on the left for a right-hander.
   const X = (x) => cx - x * k;
   const Y = (z) => cy - (mid - z) * k;
@@ -193,7 +194,7 @@ function ShotTracker({ ball, hand, ropeM }) {
       <svg className="bt-svg" viewBox={`0 0 ${W} ${H}`} role="img" aria-label="Shot tracker from above">
         <rect width={W} height={H} className="fo-bg" />
         <circle cx={cx} cy={cy} r={R} className="st-field" />
-        <circle cx={cx} cy={cy} r={27.4 * k} className="st-ring" />
+        {ropeM >= 55 && <circle cx={cx} cy={cy} r={27.4 * k} className="st-ring" />}
         <rect x={cx - 1.525 * k} y={Y(0)} width={3.05 * k} height={PITCH_M * k} className="st-pitch" />
         <text x={cx - R * 0.62 * sgn(hand)} y={cy - R * 0.62} className="fo-side" textAnchor="middle">OFF</text>
         <text x={cx + R * 0.62 * sgn(hand)} y={cy - R * 0.62} className="fo-side" textAnchor="middle">LEG</text>

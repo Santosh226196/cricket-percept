@@ -43,13 +43,19 @@ export function groundPoint(deg, r, hand = "right") {
  * against one rope distance, so each line is scaled along its own ray: a
  * carry equal to the rope distance lands on the drawn rope in every direction.
  */
+/** How far down the pitch the middle of the ground is. In a box-cricket net the
+    batter plays from one end, so there it is close to the batter instead. */
+export function groundCentre(ropeM = 65) {
+  return (PITCH_M / 2) * Math.max(0, Math.min(1, (ropeM - 25) / 30));
+}
+
 export function boundaryRadius(ropeM = 65) {
-  return Math.hypot(ropeM, PITCH_M / 2);
+  return Math.hypot(ropeM, groundCentre(ropeM));
 }
 
 export function boundaryDistance(deg, ropeM = 65) {
   const a = (deg * Math.PI) / 180;
-  const dz = Math.cos(a), cz = PITCH_M / 2, R = boundaryRadius(ropeM);
+  const dz = Math.cos(a), cz = groundCentre(ropeM), R = boundaryRadius(ropeM);
   // |t·(sin a, cos a) − (0, cz)| = R  →  t² − 2t·cz·cos a + cz² − R² = 0
   return dz * cz + Math.sqrt((dz * cz) ** 2 - (cz * cz - R * R));
 }
@@ -109,7 +115,8 @@ export function wagonShots(deliveries = [], { hand = "right", ropeM = 65, labelO
       : runs === 6 ? carry * 0.16 : null;
     const top = heightKnown ? apex : guess != null ? Math.max(CONTACT_H, guess) : null;
     const aerial = top != null && top > 1.6;
-    const reach = carryKnown ? carry : STUB_M;
+    // A score entered by hand can say 2 for a carry past this rope: only a six is drawn over it.
+    const reach = !carryKnown ? STUB_M : runs != null && runs !== 6 ? Math.min(carry, ropeM - 1) : carry;
     const scale = boundaryDistance(angle, ropeM) / ropeM;      // metres → drawn metres on this ray
 
     const points = [];
@@ -134,6 +141,10 @@ export function wagonShots(deliveries = [], { hand = "right", ropeM = 65, labelO
     if (carryKnown && runs === 4 && carry < ropeM) {
       const p = groundPoint(angle, boundaryDistance(angle, ropeM) - 0.4, hand);
       rollTo = { x: p.x, y: 0.06, z: p.z };
+    } else if (carryKnown && runs !== 6 && carry < ropeM) {
+      // On to where it was fielded, or to where it would stop.
+      const total = fin(d.runDetail?.stop?.s) ? d.runDetail.stop.s : fin(d.runDetail?.rollM) ? carry + d.runDetail.rollM : carry;
+      if (total > carry + 1) { const p = groundPoint(angle, Math.min(total, ropeM - 1) * scale, hand); rollTo = { x: p.x, y: 0.06, z: p.z }; }
     }
     const a = norm(angle);
     out.push({

@@ -56,7 +56,7 @@ class InOrder:
     def add(self, fn, *args):
         while len(self.waiting) >= self.ahead:
             self.waiting.popleft().result()
-        self.waiting.append(self.worker.submit(fn, *args))
+        self.waiting.append(hand(self.worker, fn, *args))
 
     def finish(self):
         try:
@@ -122,6 +122,80 @@ def still_wanted():
     stop = getattr(_job, 'stop', None)
     if stop is not None and stop.is_set():
         raise Stopped()
+
+
+def hand(pool, fn, *args):
+    """pool.submit(fn, *args) that still ends when the browser of this job has gone."""
+    stop = getattr(_job, 'stop', None)
+
+    def work():
+        _job.stop = stop
+        try:
+            still_wanted()
+            return fn(*args)
+        finally:
+            _job.stop = None
+    return pool.submit(work)
+
+
+# ---------------------------------------------------------------- several pictures at once
+#
+# One picture does not keep the processor busy: four at a time, each on one core with
+# its own copy of the (6 MB) model, read a third more pictures a second. A copy per
+# worker because a model keeps the settings of the call it is working on.
+
+CREW = max(1, min(4, (os.cpu_count() or 2) // 2))
+_mine = threading.local()
+_crew = ThreadPoolExecutor(max_workers=CREW, thread_name_prefix='crew',
+                           initializer=lambda: setattr(_mine, 'models', {}))
+# The graphics chip takes one model at a time: two threads on it can end the process.
+gpu = threading.RLock()
+
+
+def crew(fn, *args):
+    """A future of fn(*args) on one of the workers. fn must not wait for another crew job."""
+    return hand(_crew, fn, *args)
+
+
+def crew_map(fn, items):
+    """[fn(x) for x in items] on the workers, in order."""
+    return [job.result() for job in [crew(fn, x) for x in items]]
+
+
+def own(model):
+    """This worker's own copy of an Ultralytics model; the model itself anywhere else."""
+    models, path = getattr(_mine, 'models', None), getattr(model, 'ckpt_path', None)
+    if models is None or not isinstance(path, str) or not type(model).__module__.startswith('ultralytics'):
+        return model
+    # One per model, not per file: a model remembers the settings of its last call (which
+    # classes to look for), and the hands, the people and the marks use the same file.
+    if id(model) not in models:
+        import numpy as np
+        import torch
+        copy = type(model)(path)
+        copy.predict(np.zeros((64, 64, 3), np.uint8), imgsz=64, verbose=False)     # sets the thread count itself, so first
+        every = torch.get_num_threads()
+        torch.set_num_threads(1)
+        # That is also the count later threads start with: put the old one back for them.
+        back = threading.Thread(target=torch.set_num_threads, args=(every,))
+        back.start()
+        back.join()
+        models[id(model)] = copy
+    return models[id(model)]
+
+
+def pick_on_processor(model):
+    """Let the processor pick the boxes from the chip's raw answer. The same boxes, a
+    sixth sooner: picking is many small steps, and the chip needs a round trip for each."""
+    tool = getattr(model, 'predictor', None)
+    if tool is None or 'postprocess' in vars(tool):              # not used yet, or done already
+        return
+    pick = tool.postprocess
+
+    def move(x):
+        return x.cpu() if hasattr(x, 'cpu') else type(x)(move(v) for v in x) if isinstance(x, (list, tuple)) else x
+    # Only the first part of (boxes, training extras) is ever read.
+    tool.postprocess = lambda raw, *args, **kw: pick((move(raw[0]),) if isinstance(raw, (list, tuple)) else move(raw), *args, **kw)
 
 
 def fast_device():

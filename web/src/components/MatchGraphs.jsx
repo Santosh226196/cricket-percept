@@ -218,9 +218,9 @@ function Split({ balls }) {
   const { rows, total } = useMemo(() => scoringSplit(balls), [balls]);
   const shown = rows.filter((r) => r.balls);
   const max = Math.max(1, ...shown.map((r) => r.balls));
-  const boundary = rows.filter((r) => r.key === "four" || r.key === "six").reduce((a, r) => a + r.runs, 0), all = rows.reduce((a, r) => a + r.runs, 0);
+  const all = rows.reduce((a, r) => a + r.runs, 0), share = inningsSummary(balls)?.boundaryPct ?? 0;
   return (
-    <Card title="How the balls were scored" sub={all ? `${Math.round((boundary / all) * 100)}% of the runs came in boundaries` : `${total} balls`}
+    <Card title="How the balls were scored" sub={all ? `${share}% of the runs came in boundaries` : `${total} balls`}
       table={{ head: ["Result", "Balls", "Share", "Runs"], rows: rows.map((r) => [r.label, r.balls, `${r.share}%`, r.runs]) }}>
       <Bars max={max} rows={shown.map((r) => ({ label: r.label, note: r.runs ? `${r.runs} run${r.runs === 1 ? "" : "s"}` : "", value: r.balls, color: SPLIT_COLOR[r.key], detail: `${r.balls} balls, ${r.share}% of all, ${r.runs} runs` }))} />
     </Card>

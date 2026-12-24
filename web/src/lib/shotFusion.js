@@ -47,7 +47,10 @@ const wrap = (a) => {
 /** What was measured for this ball (only finite / known values). */
 export function measuredEvidence(ball = {}) {
   const bat = ball.angles?.bat || {};
-  const err = ball.shotResult?.errors || ball.runInput?.errors || {};
+  // A saved ball keeps the short form of its shot (match.js runInput). Read either, so
+  // the ball has the same name in the list, the report and the graphs.
+  const flight = ball.shotResult || ball.runInput || {};
+  const err = flight.errors || {};
   // A held ball contradicted itself: its numbers cannot name a shot.
   const angle = ball.contact === false || ball.untrusted ? null : (fin(ball.angleDeg) ? ball.angleDeg : null);
   // `ok:false` with `approx:true` means the lateral direction was clear but the
@@ -65,7 +68,7 @@ export function measuredEvidence(ball = {}) {
   // `speed` is the exit speed on a batting ball but the pace on the others.
   const exit = fin(ball.exitSpeed) ? ball.exitSpeed
     : ball.side !== "bowling" && ball.side !== "both" && fin(ball.speed) ? ball.speed
-      : fin(ball.shotResult?.exitKmh) ? ball.shotResult.exitKmh : null;
+      : fin(flight.exitKmh) ? flight.exitKmh : null;
   return {
     angle: dirOk ? wrap(angle) : null,
     angleApprox,
@@ -74,8 +77,8 @@ export function measuredEvidence(ball = {}) {
     launchSd: fin(err.launchDeg) ? err.launchDeg : angleApprox ? 10 : null,
     launch: rebound ? null : fin(bat.launchDeg) ? bat.launchDeg : fin(ball.launchDeg) ? ball.launchDeg : null,
     // Read after the ball hit the ground: its pace off the bat was higher, how much is unknown.
-    carry: !rebound && !ball.shotResult?.grounded && fin(ball.carry) && ball.carry > 0 ? ball.carry : null,
-    exit: !rebound && !ball.shotResult?.grounded && exit > 0 ? exit : null,
+    carry: !rebound && !flight.grounded && fin(ball.carry) && ball.carry > 0 ? ball.carry : null,
+    exit: !rebound && !flight.grounded && exit > 0 ? exit : null,
     batSlope: !rebound && fin(ball.batSlopeDeg) ? ball.batSlopeDeg : null,
     contactH: !rebound && fin(bat.contactHeightM) ? bat.contactHeightM : null,
     foot: /back/i.test(footText) ? "back" : /front|down the track/i.test(footText) ? "front" : null,

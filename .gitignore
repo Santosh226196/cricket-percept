@@ -1,7 +1,6 @@
 # Python
 service/.venv/
 service/__pycache__/
-service/machines/
 service/models/*.pt
 # Your own training clips (features) and the head trained on them stay local.
 service/training_data/

@@ -1,7 +1,7 @@
 import { useMemo, useState } from "react";
 import {
   PITCH_BANDS, batSpeedSeries, beehive, classifyShot, flightStats, pitchMap,
-  shotFlights, shotMix, swingGeometry, wagonSpokes,
+  shotFlights, flightViewM, shotMix, swingGeometry, wagonSpokes,
 } from "../lib/battingCharts";
 
 /* Outcome colours: the same key on the pitch map, wagon wheel and shot distance. */
@@ -49,7 +49,7 @@ function WagonWheel({ deliveries, hand, ropeM, labelOf }) {
     <Card title="Batting wagon wheel"
       stats={[["Shots", spokes.length], ["Runs", runs], ["Boundaries", spokes.filter((p) => p.runs >= 4).length]]}>
       {spokes.length ? (
-        <svg viewBox="0 6 380 372" className="bc-svg" role="img" aria-label={`Wagon wheel of ${spokes.length} shots`}>
+        <svg viewBox="-14 6 408 372" className="bc-svg" role="img" aria-label={`Wagon wheel of ${spokes.length} shots`}>
           <circle cx={C} cy={C} r={R + 8} className="bc-ground-edge" />
           <circle cx={C} cy={C} r={R} className="bc-ground" />
           <circle cx={C} cy={C} r={R * 0.46} className="bc-ring" />
@@ -84,12 +84,16 @@ function ShotDistance({ deliveries, hand, ropeM, labelOf }) {
     const recent = all.slice(-8);
     return st && !recent.includes(st.longest) ? [st.longest, ...recent.slice(1)] : recent;
   }, [all, st]);
-  const k = 160 / Math.max(ropeM, 40);
+  const viewM = flightViewM(shown, ropeM);
+  const k = 160 / Math.max(viewM, 25, (st?.longest?.carry || 0) * 1.04);
   const ox = 190, oy = 170;
   const lat = hand === "left" ? 1 : -1;
   // Oblique view: straight down the ground runs up and to the right.
   const P = (x, z, h = 0) => { const l = lat * x; return [ox + (z * 0.78 + l * 0.62) * k, oy - (z * 0.34 - l * 0.44) * k - h * k * 0.95]; };
-  const rope = Array.from({ length: 73 }, (_, i) => { const a = (i / 72) * 2 * Math.PI; return P(Math.sin(a) * ropeM, Math.cos(a) * ropeM).join(","); }).join(" ");
+  const rope = Array.from({ length: 73 }, (_, i) => { const a = (i / 72) * 2 * Math.PI; return P(Math.sin(a) * viewM, Math.cos(a) * viewM).join(","); }).join(" ");
+  const placed = [];   // distances already written, so two never land on each other
+  const free = ([x, y]) => { const ok = placed.every((q) => Math.abs(q[0] - x) > 34 || Math.abs(q[1] - y) > 13); if (ok) placed.push([x, y]); return ok; };
+  const labelled = new Set(shown.length <= 4 ? [st?.longest, ...shown].filter((f) => f && free(P(f.x, f.z))) : [st?.longest]);
   const pitch = [[-1.5, -1], [1.5, -1], [1.5, 21], [-1.5, 21]].map(([x, z]) => P(x, z).join(",")).join(" ");
   return (
     <Card title="3D ball trajectory and shot distance"
@@ -100,7 +104,7 @@ function ShotDistance({ deliveries, hand, ropeM, labelOf }) {
           <polygon points={rope} className="bc-ground" />
           {[0.25, 0.5, 0.75].map((f) => (
             <polygon key={f} className="bc-ring" fill="none"
-              points={Array.from({ length: 49 }, (_, i) => { const a = (i / 48) * 2 * Math.PI; return P(Math.sin(a) * ropeM * f, Math.cos(a) * ropeM * f).join(","); }).join(" ")} />
+              points={Array.from({ length: 49 }, (_, i) => { const a = (i / 48) * 2 * Math.PI; return P(Math.sin(a) * viewM * f, Math.cos(a) * viewM * f).join(","); }).join(" ")} />
           ))}
           <polygon points={pitch} className="bc-pitch" />
           {shown.map((f, i) => {
@@ -116,7 +120,7 @@ function ShotDistance({ deliveries, hand, ropeM, labelOf }) {
                   strokeDasharray={longest ? "6 4" : undefined} strokeLinecap="round" />
                 <line x1={top[0]} y1={top[1]} x2={P(f.x / 2, f.z / 2)[0]} y2={P(f.x / 2, f.z / 2)[1]} className="bc-drop" />
                 <circle cx={end[0]} cy={end[1]} r="4.5" fill={color} stroke="#fff" strokeWidth="1.5" />
-                {(longest || shown.length <= 4) && <text x={end[0] + 7} y={end[1] + 4} className={`bc-dist${longest ? " top" : ""}`}>{Math.round(f.carry)} m</text>}
+                {labelled.has(f) && <text x={end[0] > 330 ? end[0] - 9 : end[0] + 7} y={end[0] > 330 ? end[1] - 9 : end[1] + 4} textAnchor={end[0] > 330 ? "end" : "start"} className={`bc-dist${longest ? " top" : ""}`}>{Math.round(f.carry)} m</text>}
                 <polyline points={pts} fill="none" stroke="transparent" strokeWidth="12">
                   <title>{`${ballName(labelOf, f.d, i)} · ${Math.round(f.carry)} m · peak ${f.peak.toFixed(1)} m${Number.isFinite(f.launch) ? ` · launch ${Math.round(f.launch)}°` : ""}`}</title>
                 </polyline>
@@ -126,6 +130,7 @@ function ShotDistance({ deliveries, hand, ropeM, labelOf }) {
           <circle cx={P(0, 0)[0]} cy={P(0, 0)[1]} r="3.5" fill="#fff" />
         </svg>
       ) : <Empty>No hit with a measured carry yet.</Empty>}
+      {shown.length > 0 && <p className="bc-note">{viewM < ropeM ? `Closer view: the edge is ${viewM} m from the bat and the rope, at ${ropeM} m, is outside it.` : `The edge is the rope, ${ropeM} m from the bat.`}</p>}
       <Legend items={[["Longest (dashed)", "#ffb020"], ...["dot", "runs", "four", "six"].map((k2) => [KIND[k2].label, KIND[k2].color])]} />
     </Card>
   );
@@ -218,7 +223,7 @@ function BatSpeed({ deliveries, labelOf }) {
   return (
     <Card title="Bat speed analysis"
       stats={[["Maximum bat speed", s.max ? `${s.max} km/h` : null], ["Average bat speed", s.avg ? `${s.avg} km/h` : null]]}
-      note={pts.length ? `Estimated from the ball's exit speed and the delivery's pace (ball–bat collision model)${s.tracked ? `; ${s.tracked} ball${s.tracked === 1 ? "" : "s"} with no exit speed use the tracked bat` : ""}.` : null}>
+      note={pts.length ? `${s.tracked ? `Filled points: the bat was followed in the video (${s.tracked} of ${pts.length}). ` : ""}${s.tracked < pts.length ? "Open points: the least speed that sends the ball off that fast. " : ""}Estimates from one camera.` : null}>
       {pts.length ? (
         <div className="bc-plotwrap" onMouseLeave={() => setHover(null)}>
           <svg viewBox="0 0 360 222" className="bc-svg" role="img" aria-label={`Bat speed for ${pts.length} shots, maximum ${s.max} km/h`}
@@ -285,7 +290,7 @@ function SwingPath({ deliveries, selected, labelOf }) {
   })() : [];
   return (
     <Card title="Bat swing path"
-      stats={g ? [["Backlift angle", `${g.backliftDeg}°`], ["Swing duration", g.durationMs ? `${g.durationMs} ms` : null], ["Bat angle at impact", `${g.impactDeg}°`]] : null}
+      stats={g ? [["Backlift angle", `${g.backliftDeg}°`], ["Downswing time", g.durationMs ? `${g.durationMs} ms` : "Not seen"], ["Bat angle at impact", `${g.impactDeg}°`]] : null}
       note={g ? `${ballName(labelOf, pick, deliveries.indexOf(pick))} · side-on, bowler to the right · ${g.src === "wrists + bat" ? "bat followed from the batter's wrists (pose model)" : g.src === "bat model" ? "bat detected by the model" : "bat found from motion"} · ${g.confidence} confidence${g.heights === "batter" ? " · heights scaled to the batter" : g.heights === "relative" ? " · heights relative (camera tilt not set)" : ""}${g.footwork ? ` · ${g.footwork}` : ""}`
         : null}>
       {g ? (

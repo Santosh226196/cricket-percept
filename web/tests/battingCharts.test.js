@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
-  batSpeed, batSpeedSeries, beehive, classifyShot, flightStats, pitchMap,
+  batSpeed, batSpeedSeries, beehive, classifyShot, flightStats, flightViewM, pitchMap,
   carryOf, shotAngleOf, shotFlights, shotMix, swingGeometry, wagonSpokes,
 } from "../src/lib/battingCharts.js";
 
@@ -101,4 +101,15 @@ test("pitch map, wagon spokes and flights", () => {
   const f = shotFlights([shot(0, { carry: 60, peak: 18 }), shot(90, { carry: 20, launch: 45 })]);
   assert.ok(Math.abs(f[1].x - 20) < 1e-9 && Math.abs(f[1].peak - 5) < 1e-9);
   assert.equal(flightStats(f).longest.carry, 60);
+});
+
+test("bat speed comes from the ball off the bat, never from the bowler's speed", () => {
+  const both = { side: "both", contact: true, angleDeg: 40, speed: 80 };
+  assert.equal(batSpeed(both), null, "no exit speed, no bat speed");
+  assert.deepEqual(batSpeed({ ...both, exitSpeed: 100 }), { kmh: 70, src: "exit + pace" });
+});
+
+test("short hits are shown closer in, long ones against the rope", () => {
+  assert.equal(flightViewM([{ carry: 18 }, { carry: 12 }], 65), 25);
+  assert.equal(flightViewM([{ carry: 60 }], 65), 65);
 });

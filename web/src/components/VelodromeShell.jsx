@@ -7,9 +7,9 @@ export function useDashboardTab() {
 
 const TABS = [
   { id: "overview", label: "Match", hash: "" },
-  { id: "analysis", label: "Video analysis", hash: "#video" },
+  { id: "analysis", label: "Video analysis", short: "Video", hash: "#video" },
   { id: "vision", label: "AI vision", hash: "#vision" },
-  { id: "train", label: "Train model", hash: "#train" },
+  { id: "train", label: "Train model", short: "Train", hash: "#train" },
 ];
 const tabOfAddress = () => TABS.find((t) => t.hash && t.hash === window.location.hash)?.id || "overview";
 
@@ -70,7 +70,7 @@ export default function VelodromeShell({ children, compact = false }) {
               <nav className="ph-tabs" aria-label="Sections">
                 {TABS.map((tab) => (
                   <button key={tab.id} type="button" className={activeTab === tab.id ? "active" : ""} aria-current={activeTab === tab.id ? "page" : undefined}
-                    onClick={() => go(tab.id)}>{tab.label}</button>
+                    aria-label={tab.label} onClick={() => go(tab.id)}>{tab.short ? <><span className="ph-long">{tab.label}</span><span className="ph-short">{tab.short}</span></> : tab.label}</button>
                 ))}
               </nav>
             )}

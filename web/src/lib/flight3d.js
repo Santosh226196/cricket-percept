@@ -9,6 +9,8 @@ import { compactTrack } from "./track3d.js";
 import { boundaryDistance, groundPoint } from "./wagon3d.js";
 import { placedField } from "./field.js";
 import { carryOf, shotAngleOf } from "./battingCharts.js";
+import { groundRun, PITCH_M, TENNIS_DRAG_K } from "./cricketMath.js";
+import { RUN_ASSUMPTIONS as RUN } from "./runModel.js";
 
 const fin = Number.isFinite;
 const good = (p) => p && fin(p.t) && fin(p.x) && fin(p.y) && fin(p.z);
@@ -63,12 +65,17 @@ export function ballFlight(ball, { hand = "right", ropeM = 65, play = null } = {
       const end = pts[pts.length - 1];
       if (!fielded) landT = end.t;
       const carry = Math.hypot(end.x, end.z), roll = play?.rollM ?? ball.runDetail?.rollM;
-      const to = Math.min(boundaryDistance(angle, ropeM) - 0.4, runs === 4 ? ropeM * 2 : stop ? drawnDistance(angle, stop.s, ropeM) : carry + (fin(roll) ? Math.min(roll, 60) : 0));
+      const rope = boundaryDistance(angle, ropeM) - 0.4;
+      const to = Math.min(rope, runs === 4 ? rope : stop ? drawnDistance(angle, stop.s, ropeM) : drawnDistance(angle, carryOf(ball) + (fin(roll) ? roll : 0), ropeM));
       if (!fielded && to > carry + 1 && runs !== 6) {
-        const g = groundPoint(angle, to, hand), dur = stop ? Math.max(0.4, Math.min(6, stop.t - (landT - t0))) : Math.min(3, 0.4 + (to - carry) / 14);
-        for (let k = 1; k <= 12; k++) {
-          const u = k / 12, e = 1 - (1 - u) ** 2;            // slows as it rolls
-          pts.push({ t: landT + dur * u, x: end.x + (g.x - end.x) * e, y: 0.06, z: end.z + (g.z - end.z) * e, phase: "roll" });
+        // It bounces on and slows as measured (cricketMath groundRun), up to where it was stopped.
+        const shot = ball.shotResult || ball.runInput || {}, exit = (shot.exitKmh ?? 60) / 3.6, g = groundPoint(angle, to, hand);
+        const run = groundRun(shot.landingMs ?? exit * 0.8, shot.landingDeg ?? 20, { drag: shot.drag ?? TENNIS_DRAG_K, rolling: Boolean(shot.grounded) });
+        const cut = run.findIndex((p) => p.s >= to - carry), part = cut > 0 ? run.slice(0, cut + 1) : run, last = part[part.length - 1];
+        const dur = stop ? Math.max(0.3, Math.min(9, stop.t - (landT - t0))) : last.t, k = dur / Math.max(0.05, last.t);
+        for (const p of part.slice(1)) {
+          const u = Math.min(1, p.s / Math.max(0.1, last.s));
+          pts.push({ t: landT + p.t * k, x: end.x + (g.x - end.x) * u, y: 0.06 + p.y, z: end.z + (g.z - end.z) * u, phase: "roll" });
         }
         rollEnd = pts[pts.length - 1];
       }
@@ -87,9 +94,52 @@ export function ballFlight(ball, { hand = "right", ropeM = 65, play = null } = {
     landT != null ? { key: "land", label: "Lands", t: shift(landT) } : null,
     fielded ? { key: "field", label: play.stop.caught ? "Catch chance" : "Fielded", t: shift(fielded.t) } : null,
   ].filter(Boolean);
-  return { t0, points, marks, duration: points[points.length - 1].t, hasDelivery: bowl.length > 0, hasShot: path.length >= 2,
+  const duration = points[points.length - 1].t, batT = path.length ? (contactT != null ? shift(contactT) : 0) : null;
+  const after = play && batT != null ? afterwards({ batT, end: points[points.length - 1], runs: play.runs, stop: play.stop, fielded }) : null;
+  return { t0, points, marks, after, total: Math.max(duration, after?.until ?? 0), duration, hasDelivery: bowl.length > 0, hasShot: path.length >= 2,
     peakM: path.length ? Math.max(...points.filter((p) => p.phase === "shot").map((p) => p.y)) : null, rolled: Boolean(rollEnd),
     fielded: fieldedT != null ? { name: play.stop.name, caught: play.stop.caught, t: shift(fieldedT) } : null };
+}
+
+/** The runs to replay: a score set by hand wins over the estimate. */
+export function playToShow(ball, play) {
+  if (!play || !ball?.runsCorrected || !Number.isFinite(ball.runs) || ball.runs === play.runs) return play;
+  const runs = Math.max(0, ball.runs), out = ball.runs === -1;
+  return { ...play, runs, out, stop: runs >= 4 || !play.stop ? null : { ...play.stop, caught: false } };
+}
+
+/**
+ * What follows the hit, for the replay: the throw back to the stumps and the
+ * batters' runs. Taken from the run estimate; nobody is seen running in the video.
+ */
+function afterwards({ batT, end, runs, stop, fielded }) {
+  const go = batT + RUN.callS, caught = Boolean(stop?.caught);
+  // On a boundary they set off, then see it reach the rope. A catch or a dot: they stay.
+  const lengths = caught ? 0 : runs >= 1 && runs <= 3 ? runs : runs === 4 ? 1 : 0;
+  let back = null;
+  if (fielded && !caught) {
+    const zTo = Math.hypot(end.x, end.z) <= Math.hypot(end.x, end.z - PITCH_M) ? 0.3 : PITCH_M - 0.3;
+    const far = Math.hypot(end.x, end.z - zTo), from = end.t + RUN.pickupS, dur = Math.max(0.35, far / RUN.throwMs);
+    if (far > 3) back = Array.from({ length: 21 }, (_, i) => {
+      const u = i / 20;
+      return { t: from + dur * u, x: end.x * (1 - u), y: 1.7 * (1 - u) + 0.6 * u + (far * 0.18) * u * (1 - u), z: end.z + (zTo - end.z) * u, phase: "throw" };
+    });
+  }
+  const home = lengths ? go + lengths * RUN.perRunS : 0;
+  return { runs, lengths, go, perRunS: RUN.perRunS, back, until: Math.max(home, back ? back[back.length - 1].t : 0) + (lengths || back ? 0.3 : 0) };
+}
+
+/**
+ * Where a batter is `t` seconds into the replay: `z` between the creases, `way`
+ * +1 running to the bowler's end, `done` lengths finished. They turn at each end.
+ */
+export function runnerAt(after, t, { from = 1.2, to = PITCH_M - 1.2 } = {}) {
+  const u = after?.lengths ? Math.max(0, Math.min(after.lengths, (t - after.go) / after.perRunS)) : 0;
+  const n = Math.min(Math.floor(u), Math.max(0, (after?.lengths || 1) - 1)), part = u - n;
+  // Quick away, slowing into the turn.
+  const e = part < 0.12 ? (part * part) / 0.24 / 0.94 : Math.min(1, (part - 0.06) / 0.94), out = n % 2 === 0;
+  const share = out ? e : 1 - e;
+  return { z: from + (to - from) * share, share, way: out ? 1 : -1, done: Math.floor(u + 1e-6), running: u > 0 && u < (after?.lengths || 0), metres: (n + e) * Math.abs(to - from) };
 }
 
 /** Position at time t (straight line between tracked points). */

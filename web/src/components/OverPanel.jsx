@@ -46,7 +46,7 @@ function BallClip({ ball }) {
 function BallRow({ ball, n, open, onPick, onRetry, onScore }) {
   const r = ball.result, scored = ball.status === "scored" || ball.status === "known";
   const facts = scored ? [
-    r.contact ? r.shot : r.runs === -1 || r.runsCorrected ? null : "No contact",
+    r.contact ? `${r.shot}${r.directionQuality?.ok === false && !r.runsCorrected && fin(r.angleDeg) ? " (approximate)" : ""}` : r.runs === -1 || r.runsCorrected ? null : "No contact",
     fin(r.speed) && r.side !== "batting" ? `${r.speed} km/h` : null,
     fin(r.lengthM) ? r.lengthZone : null,
     r.contact && fin(r.carry) ? `${r.carry} m carry` : null,
