@@ -119,14 +119,14 @@ export default function ShotReport({ ball, balls = [], hand = "right", ropeM, fi
             <ul className="sr-alts">{d.alternatives.map((a) => <li key={a.id}><span>{a.label}</span><b>{Math.round(a.p)}%</b></li>)}</ul>
           )}
           <div className="sr-figs">
-            <Figure label="Ball speed" value={num(ball?.pace?.kmh ?? (ball?.side !== "batting" ? ball?.speed : null))} unit=" km/h" />
+            <Figure label="Ball speed" value={(ball?.pace?.brief ? "~" : "") + num(ball?.pace?.kmh ?? (ball?.side !== "batting" ? ball?.speed : null))} unit=" km/h" />
             <Figure label="Length" value={num(ball?.lengthM, 1)} unit=" m" />
             <Figure label="Bat speed" value={num(ball?.batSpeed?.kmh ?? ball?.batterMove?.batKmh)} unit=" km/h" />
             <Figure label="Direction" value={m ? (Math.abs(m.angle) < 5 ? "Straight" : `${Math.abs(m.angle)}° ${m.angle > 0 ? "off" : "leg"}`) : "–"} />
             <Figure label="Launch" value={num(m?.launch)} unit="°" />
             <Figure label="Exit speed" value={num(speed)} unit=" km/h" />
             <Figure label="Carry" value={num(carry)} unit=" m" />
-            <Figure label="Total distance" value={num(play && carry != null ? carry + play.rollM : null)} unit=" m" />
+            <Figure label="Distance if not stopped" value={num(play && carry != null ? carry + play.rollM : null)} unit=" m" />
             <Figure label="Ground or air" value={height ? height.label : "–"} />
             <Figure label="Contact height" value={num(m?.contactH, 2)} unit=" m" />
           </div>
@@ -149,7 +149,7 @@ export default function ShotReport({ ball, balls = [], hand = "right", ropeM, fi
                 <div><dt>Caught chance</dt><dd>{Math.round(play.catchChance * 100)}%</dd></div>
               </dl>
               <ul>{play.probs.map((p) => <li key={p.runs}><span>{p.runs === 0 ? "No run" : p.runs}</span><i><u style={{ width: `${p.p * 100}%` }} /></i><b>{Math.round(p.p * 100)}%</b></li>)}</ul>
-              <p>{play.reason}. Left alone, the ball would run on to about {Math.round(carry + play.rollM)} m.</p>
+              <p>{play.reason}. Left alone, the ball would run on to about {Math.round(carry + play.rollM)} m from the bat.</p>
               {worth && [["The same shot on other grounds", worth.grounds], ["The same shot against other fields", worth.fields]].map(([title, rows]) => (
                 <div className="sr-worth" key={title}><span>{title}</span>
                   <ul>{rows.map((r) => <li key={r.key} className={r.on ? "is-on" : ""}><em>{r.label}</em><b>{r.runs ?? "–"}</b></li>)}</ul></div>

@@ -6,6 +6,8 @@ import { ballFigures, figureCount } from "../lib/ballFigures";
 import { predictRuns } from "../lib/match";
 import { PITCH_M, STUMP_W } from "../lib/cricketMath";
 import { HALF_PITCH_W } from "../lib/pitch";
+import { batFlow } from "../lib/batFlow";
+import BatFlow from "./BatFlow";
 import { useWidth } from "./MatchGraphs";
 
 const fin = Number.isFinite;
@@ -105,53 +107,6 @@ function Crease({ ball, hand }) {
 }
 
 /* ── Bat and body ── */
-const BONES = [[5, 7], [7, 9], [6, 8], [8, 10], [5, 6], [11, 12], [5, 11], [6, 12], [11, 13], [13, 15], [12, 14], [14, 16]];
-function SwingView({ bio }) {
-  const path = bio.path.filter((p) => p.hands && p.tip && Math.abs(p.ms) <= 330);
-  const [at, setAt] = useState(null), raf = useRef(0);
-  const calm = typeof window !== "undefined" && window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
-  const play = () => {
-    cancelAnimationFrame(raf.current);
-    const t0 = performance.now(), from = path[0].ms, span = path[path.length - 1].ms - from;
-    const step = (now) => {
-      const ms = from + (now - t0) / 5;                                       // five times slower than real
-      if (ms > from + span) { setAt(null); return; }
-      setAt(path.reduce((b, p, i) => (Math.abs(p.ms - ms) < Math.abs(path[b].ms - ms) ? i : b), 0));
-      raf.current = requestAnimationFrame(step);
-    };
-    raf.current = requestAnimationFrame(step);
-  };
-  useEffect(() => () => cancelAnimationFrame(raf.current), []);
-  if (path.length < 6) return null;
-  const pts = [...path.flatMap((p) => [p.hands, p.tip]), ...bio.figure.filter(Boolean)];
-  const x0 = Math.min(...pts.map((p) => p[0])) - 0.12, x1 = Math.max(...pts.map((p) => p[0])) + 0.12;
-  const y1 = Math.max(1.75, ...pts.map((p) => p[1])) + 0.08, k = 170;
-  const w = Math.max(1.5, x1 - x0) * k, h = (y1 + 0.06) * k, cx = (x0 + x1) / 2;
-  const px = (p) => [w / 2 + (p[0] - cx) * k, (y1 - p[1]) * k];
-  const seg = (a, b, cls, key, style) => { const [ax, ay] = px(a), [bx, by] = px(b); return <line key={key} x1={ax} y1={ay} x2={bx} y2={by} className={cls} style={style} />; };
-  const hitI = path.reduce((b, p, i) => (Math.abs(p.ms) < Math.abs(path[b].ms) ? i : b), 0);
-  const upTo = at ?? path.length - 1, now = path[at ?? hitI];
-  const trail = (from, to) => path.slice(from, to + 1).map((p) => px(p.tip).join(",")).join(" ");
-  const f = bio.figure, headAt = now.head && px(now.head);
-  return (
-    <div className="br-swing">
-      <svg viewBox={`0 0 ${w} ${h}`} role="img" aria-label="Path of the bat through the shot, seen from the bowler’s end">
-        <line x1="0" x2={w} y1={px([0, 0])[1]} y2={px([0, 0])[1]} className="br-ground" />
-        {at == null && BONES.map(([a, b]) => f[a] && f[b] && seg(f[a], f[b], "br-bone", `${a}-${b}`))}
-        {path.map((p, i) => (i % 2 === 0 && i <= upTo ? seg(p.hands, p.tip, `br-fan ${p.ms < 0 ? "is-before" : "is-after"}`, `f${i}`) : null))}
-        <polyline points={trail(0, Math.min(hitI, upTo))} className="br-tip is-before" />
-        {upTo > hitI && <polyline points={trail(hitI, upTo)} className="br-tip is-after" />}
-        {seg(now.hands, now.tip, "br-bat", "bat")}
-        {headAt && <circle cx={headAt[0]} cy={headAt[1]} r="0.105" transform={`translate(${headAt[0]} ${headAt[1]}) scale(${k}) translate(${-headAt[0]} ${-headAt[1]})`} className="br-head" />}
-      </svg>
-      <div className="br-swing-foot">
-        <p className="br-key"><span><i className="is-before" />Before the ball</span><span><i className="is-after" />After</span></p>
-        {!calm && <button type="button" onClick={play}>Play swing</button>}
-      </div>
-    </div>
-  );
-}
-
 /** Height of the bat through the swing: one line, one moment marked. */
 function LiftChart({ bio }) {
   const [at, setAt] = useState(null);
@@ -161,6 +116,8 @@ function LiftChart({ bio }) {
   const h = 176, l = 44, r = 10, t = 12, b = 26, lo = rows[0].ms, hi = rows[rows.length - 1].ms;
   const x = (ms) => l + ((ms - lo) / (hi - lo)) * (w - l - r), y = (v) => t + ((90 - v) / 180) * (h - t - b);
   const cur = at != null ? rows[at] : null;
+  // The line stops where the video did not show the bat.
+  const runs = rows.reduce((all, p, i) => { if (i && p.ms - rows[i - 1].ms <= 45) all[all.length - 1].push(p); else all.push([p]); return all; }, []);
   const near = (e) => { const q = e.currentTarget.getBoundingClientRect(), ms = lo + ((((e.clientX - q.left) / q.width) * w - l) / (w - l - r)) * (hi - lo); setAt(rows.reduce((k, p, i) => (Math.abs(p.ms - ms) < Math.abs(rows[k].ms - ms) ? i : k), 0)); };
   return (
     <figure className="br-lift" ref={ref}>
@@ -170,25 +127,25 @@ function LiftChart({ bio }) {
         {[[90, "Up"], [0, "Level"], [-90, "Down"]].map(([v, name]) => <g key={v}><line x1={l} x2={w - r} y1={y(v)} y2={y(v)} className={v ? "mg-grid" : "mg-base"} /><text x={l - 6} y={y(v) + 4} textAnchor="end">{name}</text></g>)}
         <line x1={x(0)} x2={x(0)} y1={t} y2={h - b} className="mg-ref" />
         <text x={x(0)} y={h - 8} textAnchor="middle" className="is-strong">{bio.missed ? "Ball passes" : "Contact"}</text>
-        <text x={l} y={h - 8}>{lo} ms</text><text x={w - r} y={h - 8} textAnchor="end">+{hi} ms</text>
-        <polyline points={rows.map((p) => `${x(p.ms)},${y(p.up)}`).join(" ")} className="br-line" />
+        {x(0) - l > 100 && <text x={l} y={h - 8}>{lo} ms</text>}{w - r - x(0) > 90 && <text x={w - r} y={h - 8} textAnchor="end">+{hi} ms</text>}
+        {runs.map((run) => run.length > 1 ? <polyline key={run[0].ms} points={run.map((p) => `${x(p.ms)},${y(p.up)}`).join(" ")} className="br-line" /> : <circle key={run[0].ms} cx={x(run[0].ms)} cy={y(run[0].up)} r="2" className="br-dot" />)}
         {cur && <circle cx={x(cur.ms)} cy={y(cur.up)} r="4.5" className="br-dot" />}
       </svg>
     </figure>
   );
 }
 
-function Movement({ bio }) {
+function Movement({ bio, flow }) {
   return (
     <section id="rp-move" className="br-card br-move" aria-labelledby="br-mv-h">
       <header><div><h3 id="br-mv-h">Bat and body movement</h3><p>{bio ? `Seen from the bowler’s end · ${pct(bio.confidence)} sure` : "The batter was not followed closely enough in this clip"}</p></div></header>
       {bio && (
         <div className="br-mv-body">
-          <SwingView bio={bio} />
+          {flow ? <BatFlow flow={flow} /> : <p className="bf-none">The bat was not seen clearly enough in this video to draw its path.</p>}
           <div>
             <div className="br-speed"><span>{bio.missed ? "Bat speed as the ball passed" : "Bat speed at the ball"}</span>
               <strong>{bio.bat.kmh ?? "–"}{bio.bat.kmh != null && <small> km/h</small>}</strong>
-              <em>{bio.bat.kmh != null ? `${bio.bat.highKmh > 2 * bio.bat.lowKmh ? "Rough estimate" : "Estimate"}, between ${bio.bat.lowKmh} and ${bio.bat.highKmh}` : "The bat was hidden or blurred around the ball"}</em></div>
+              <em>{bio.bat.kmh != null ? `${bio.bat.highKmh > 2 * bio.bat.lowKmh ? "Rough estimate" : "Estimate"}, between ${bio.bat.lowKmh} and ${bio.bat.highKmh}` : bio.bat.agrees === false ? `Not measured: the bat was seen too little around the ball. The ball left so fast that it needs at least ${bio.bat.needKmh} km/h` : "The bat was hidden or blurred around the ball"}</em></div>
             <LiftChart bio={bio} />
             {bio.notes.length > 0 && <ul className="br-notes">{bio.notes.map((q) => <li key={q.text} className={`is-${q.tone}`}>{q.text}</li>)}</ul>}
           </div>
@@ -232,6 +189,7 @@ export default function BallReport({ ball, hand = "right", ropeM, fieldKey, onAp
   const own = ball?.hand || hand;
   const calls = useMemo(() => umpireCalls(ball), [ball]);
   const bio = useMemo(() => (ball ? biomechanics(ball, { hand: own }) : null), [ball, own]);
+  const flow = useMemo(() => batFlow(ball), [ball]);
   const play = useMemo(() => (ball?.contact ? predictRuns(ball, { ropeM, fieldKey }) : null), [ball, ropeM, fieldKey]);
   const groups = useMemo(() => ballFigures(ball, bio, { runs: play }), [ball, bio, play]);
   if (!ball || ball.id === "none" || ball.manual || !calls) return null;
@@ -240,7 +198,7 @@ export default function BallReport({ ball, hand = "right", ropeM, fieldKey, onAp
     <section className="br" aria-label="Ball report">
       <Umpire calls={calls} onApply={onApply} applied={applied} />
       <Crease ball={ball} hand={own} />
-      <Movement bio={bio} />
+      <Movement bio={bio} flow={flow} />
       <Figures groups={groups} />
     </section>
   );

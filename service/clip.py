@@ -20,7 +20,7 @@ from config import vision_config
 from crease import plan_creases
 from detect import candidates, colour_candidates
 from features.batter_detection import analyse_players, detect_people
-from players import _pose_model
+from players import _pose_model, pitched_behind
 from lens import read_lens
 from quality import attach as attach_quality
 from track import build_tracks, pick_ball_track
@@ -740,13 +740,20 @@ def _colour_delivery(hires, times, w, segs=None):
     Each shot of an edited video is read on its own: no ball flies across a cut."""
     segs = segs or [{'i0': 0, 'i1': len(times)}]
     shots = [(k, sg['i0'], sg['i1']) for k, sg in enumerate(segs) if sg['i1'] - sg['i0'] >= 8]
+    through = None
     for colour in ('yellow', 'red', 'white'):
         blobs, found = hires.seek_colour(colour), []
         for k, a, b in shots:
             if colour == 'white':
                 reads = white_reads(blobs[a:b], times[a:b], w)
             else:
-                reads = [read_delivery(p, w) for p in ball_paths(blobs[a:b], times[a:b], w)[:4]]
+                paths = ball_paths(blobs[a:b], times[a:b], w)[:4]
+                reads = [read_delivery(p, w) for p in paths]
+                if through is None:
+                    # A full toss that nobody touched: no event on the way, only the flight.
+                    i = next((i for i, p in enumerate(paths) if bowled_until(p, w, falls=False) is not None), None)
+                    if i is not None and reads[i]['bounceT'] is None and not reads[i]['contact']:
+                        through = ({**reads[i], 'pts': [{**p, 'i': p['i'] + a} for p in reads[i]['pts']], 'colour': colour}, k)
             reads = [r for r in reads if r['bounceT'] is not None or r['contact']]
             if colour == 'red' or colour == 'yellow' and len(segs) > 1:
                 # Red is also gloves, pads and shirts, and an edited video shows more
@@ -759,7 +766,7 @@ def _colour_delivery(hires, times, w, segs=None):
             if len(shots) > 1:
                 found.sort(key=lambda x: (x[0]['contact'] is None, -len(x[0]['pts'])))
             return found[0][0], [(100.0 - n, r['pts'], k) for n, (r, k) in enumerate(found)]
-    return None, []
+    return (through[0], [(100.0, through[0]['pts'], through[1])]) if through else (None, [])
 
 
 def _is_delivery(read):
@@ -834,7 +841,8 @@ def deliveries_in(blobs, times, k, start=0.0, colour='yellow'):
             read = {**read, 'bounceT': None, 'contact': None}
         event = lost + 0.15 if not seen else read['contact']['t'] if read['contact'] else read['bounceT'] + 0.35
         found.append({'start': round(max(start, min(read['pts'][0]['t'] - 0.35, event - 0.8)), 2),
-                      'end': round(min(times[-1], event + 1.3), 2), 'at': event,
+                      # A hit ball still in view is followed on: where it lands and runs is measured then, not worked out.
+                      'end': round(min(times[-1], max(event + 1.3, min(read['pts'][-1]['t'] + 0.1, event + 3.0))), 2), 'at': event,
                       'bounceT': read['bounceT'], 'contactT': read['contact'] and round(read['contact']['t'], 4),
                       'points': _to_points(read['pts'], k)})
     out = []
@@ -1346,6 +1354,10 @@ def _analyse_clip(path, detector=None, assist=None, start_seconds=0.0, end_secon
     same = early and isinstance(players, dict) and all(players.get(k) == v for k, v in early['known'].items())
     base['crease'] = early['job'].result() if same else _creases(hires or HiResFrames(path, clip, None), crease_plan(players))
     if ball_read:
+        if isinstance(players, dict) and pitched_behind(ball_read, tracks[0], players.get('batter'), s):
+            # It came down only after it had gone past him: a full toss, missed.
+            ball_read = {**ball_read, 'bounceT': None}
+            players['missed'] = players['ballReachedBatter'] = True
         hit = ball_read['contact']
         base['lens'] = lens
         base['ballPath'] = {'colour': ball_read.get('colour'), 'bounceT': ball_read['bounceT'], 'contactT': hit and hit['t'],

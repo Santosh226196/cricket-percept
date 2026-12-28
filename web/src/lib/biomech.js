@@ -3,6 +3,8 @@
 //
 // One camera behind the bowler sees across and up, not towards itself. Speeds
 // are therefore "at least", and angles are as seen from the bowler's end.
+import { batSeen } from "./batFlow.js";
+
 const fin = Number.isFinite;
 const DEG = 180 / Math.PI;
 const PERSON_H = 1.6, BAT_LEN = 0.85, SHOULDER_M = 0.39, STUMP_H = 0.711;
@@ -84,7 +86,9 @@ export function batSpeed3d(raw, contactT, ball) {
   speeds = (close.length >= 3 ? close : speeds).map((p) => p.v).sort((a, b) => a - b);
   if (speeds.length < 3) return { kmh: null, low: null, high: null, n: speeds.length, need, agrees: null };
   const q = (k) => Math.round(speeds[Math.min(speeds.length - 1, Math.round(k * (speeds.length - 1)))]);
-  return { kmh: q(0.5), low: q(0.15), high: q(0.85), n: speeds.length, need, agrees: need == null ? null : q(0.85) >= need * 0.9 };
+  // A bat too slow for the ball it hit was not followed well enough: that is no speed to show.
+  const agrees = need == null ? null : q(0.85) >= need * 0.9;
+  return { kmh: agrees === false ? null : q(0.5), low: q(0.15), high: q(0.85), n: speeds.length, need, agrees };
 }
 
 /**
@@ -115,6 +119,7 @@ export function biomechanics(ball, { hand = ball?.hand || "right" } = {}) {
   // Bat direction, kept continuous, then smoothed.
   let last = null;
   const dirs = raw.map((p) => {
+    if (!batSeen(p)) return null;                                            // not seen: no direction, not the forearms' one
     const a = Math.atan2(-(p.v - p.hands[1]), p.u - p.hands[0]);
     last = last == null ? a : last + turn(a - last);
     return last;
@@ -138,7 +143,9 @@ export function biomechanics(ball, { hand = ball?.hand || "right" } = {}) {
   const pre = ts.map((t, i) => i).filter((i) => ts[i] <= contactT);
   const post = ts.map((t, i) => i).filter((i) => ts[i] >= contactT);
   const topI = pre.reduce((b, i) => (fin(upDeg[i]) && (b == null || upDeg[i] > upDeg[b]) ? i : b), null);
-  const swept = (from, to) => (from != null && to != null && fin(dir[from]?.v) && fin(dir[to]?.v) ? Math.abs(dir[to].v - dir[from].v) * DEG : null);
+  // A turn is only known when the bat was followed all the way: half a turn looks the same either way round.
+  const followed = (from, to) => { for (let i = from + 1, on = from; i <= to; i++) { if (!fin(dirs[i])) continue; if (ts[i] - ts[on] > 0.06 && Math.abs(dirs[i] - dirs[on]) > 1) return false; on = i; } return true; };
+  const swept = (from, to) => (from != null && to != null && fin(dir[from]?.v) && fin(dir[to]?.v) ? Math.abs(followed(from, to) ? dir[to].v - dir[from].v : turn(dir[to].v - dir[from].v)) * DEG : null);
 
   // Front (lead) side: the left for a right-hander.
   const F = hand === "left" ? { sh: "shR", el: "elR", wr: "wrR", hip: "hipR", kn: "knR", an: "anR" } : { sh: "shL", el: "elL", wr: "wrL", hip: "hipL", kn: "knL", an: "anL" };
@@ -174,7 +181,7 @@ export function biomechanics(ball, { hand = ball?.hand || "right" } = {}) {
     kmh: speed.kmh, lowKmh: speed.low, highKmh: speed.high, sightings: speed.n, needKmh: speed.need, agrees: speed.agrees,
     handsKmh: r(peak(ts, handKmh, start - 0.05, contactT + 0.08)?.v),
     backliftDeg: lifted ? r(upDeg[topI]) : null, downswingMs: lifted ? r((contactT - ts[topI]) * 1000) : null,
-    sweepDeg: lifted ? r(swept(topI, idx)) : null, throughDeg: r(post.length > 6 ? Math.max(...post.map((i) => swept(idx, i) || 0)) : null),
+    sweepDeg: lifted && followed(topI, idx) ? r(swept(topI, idx)) : null, throughDeg: r(post.length > 6 && post.some((i) => i > idx + 3 && fin(dir[i].v)) && followed(idx, ts.length - 1) ? Math.max(...post.map((i) => swept(idx, i) || 0)) : null),
     contactDeg: r(around((i) => upDeg[i])), seenShare: r(seenShare, 2),
   };
   const body = {
@@ -193,7 +200,6 @@ export function biomechanics(ball, { hand = ball?.hand || "right" } = {}) {
   if (fin(body.headAcrossCm)) notes.push(body.headAcrossCm <= 12 ? { tone: "good", text: `Head steady: ${body.headAcrossCm} cm sideways in the last quarter second.` } : { tone: "warn", text: `Head moved ${body.headAcrossCm} cm sideways in the last quarter second.` });
   if (fin(body.headOffCm) && Math.abs(body.headOffCm) >= 20) notes.push({ tone: "note", text: `At contact the head was ${Math.abs(body.headOffCm)} cm to the ${body.headOffCm > 0 ? "off" : "leg"} side of the feet.` });
   if (fin(body.frontKneeDeg)) notes.push(body.frontKneeDeg < 160 ? { tone: "note", text: `Front knee bent to ${body.frontKneeDeg}° at contact.` } : { tone: "note", text: `Front leg nearly straight at contact (${body.frontKneeDeg}°).` });
-  if (bat.agrees === false) notes.push({ tone: "warn", text: `The ball left faster than this bat speed allows, so one of the two is off. The ball needs at least ${bat.needKmh} km/h.` });
 
   // The body at contact, in metres from between the feet, for the drawing.
   const foot = [baseX ?? hip0(joints, idx)?.[0] ?? 0, Math.min(...[joints.anL[idx]?.[1], joints.anR[idx]?.[1]].filter(fin), Infinity)];

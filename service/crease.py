@@ -109,16 +109,33 @@ def _centre(shade, x, bar):
     return float((part * np.arange(a, b)).sum() / part.sum()) if part.sum() > 0 else None
 
 
-def find_wicket(images, region, heights, need=2, cropped=False):
-    """Three evenly spaced upright bars with the proportions of a wicket.
+def _one_wood(labs, xs, strong, bar, top, tall):
+    """True when the bars could be stumps of one wicket: same colour, and all clearly set off from what is beside them.
 
-    images: one picture, or frames of a still camera. A stump the batter hides in
-    some frames counts by the frames that show it.
-    region: (x0, y0, x1, y1) to search. heights: candidate stump heights in px.
-    cropped: the feet of the stumps may lie below the picture (near wicket).
-    Returns the wicket in image pixels, or None. One hidden stump is allowed when
-    need=2: its place follows from the other two.
+    Each bar is looked at in the third of the frames where it stands out most. Real
+    stumps differed by 9 to 73 on net clips (73 half hidden), trousers beside a gap or a dark shoe by 120 to 157.
     """
+    a, b = int(top + 0.25 * tall), int(min(labs[0].shape[0], top + tall))
+    if b - a < 3:
+        return True
+    rows = [q[a:b] for q in labs]
+    ridges, shades, clear = [_ridge(q, bar) for q in rows], [], []
+    for x in [int(x) for x, ok in zip(xs, strong) if ok]:
+        # The search steps by whole pixels: move onto the middle of the bar itself.
+        near = range(max(0, x - bar // 2 - 1), min(rows[0].shape[1], x + bar // 2 + 2))
+        stands = [max(float(r[:, c].mean()) for r in ridges) for c in near]
+        top_cols = [c for c, v in zip(near, stands) if v >= 0.95 * max(stands)]
+        x = min(top_cols, key=lambda c: abs(c - (top_cols[0] + top_cols[-1]) / 2))
+        order = np.argsort([-float(r[:, x].mean()) for r in ridges])[:max(1, (len(rows) + 2) // 3)]
+        shades.append(np.median([np.median(rows[i][:, x], axis=0) for i in order], axis=0))
+        clear.append(float(np.mean([ridges[i][:, x].mean() for i in order])))
+    spread = max(float(np.linalg.norm(p - q)) for p in shades for q in shades)
+    # Two bars are weak evidence: one stump and the edge of a trouser leg pass for a pair.
+    return spread <= 85 if len(shades) == 3 else spread <= 28 and min(clear) >= 0.75 * max(clear)
+
+
+def _wicket_match(images, region, heights, need, cropped, showing, skip):
+    """The best match, skipping those starting near a place in `skip`. A place instead of a wicket: that match had the wrong shape or was not one wood."""
     frames = images if isinstance(images, (list, tuple)) else [images]
     if not frames or not len(heights):
         return None
@@ -151,7 +168,7 @@ def find_wicket(images, region, heights, need=2, cropped=False):
             ridges[key] = (r, np.vstack([np.zeros((1, w), np.float32), np.cumsum(r, axis=0)]),
                            np.vstack([np.zeros((1, w), np.float32), np.cumsum((r >= 4.0).astype(np.float32), axis=0)]))
         r, c, on = ridges[key]
-        seen = int(round(tall * (0.45 if cropped else 1.0)))
+        seen = int(round(tall * (showing if cropped else 1.0)))
         pad = max(2, int(round(tall * 0.12)))
         tops = np.arange(pad, h - seen + 1, max(1, int(tall / 60)))
         if seen >= h - 4 or not len(tops):
@@ -168,6 +185,9 @@ def find_wicket(images, region, heights, need=2, cropped=False):
         left, mid, right = bars[:, :w - 2 * s], bars[:, s:w - s], bars[:, 2 * s:]
         trio = np.sort(np.stack([left, mid, right]), axis=0)
         score = trio[2] * 0.4 + trio[1] * 0.4 + np.maximum(trio[0], 0) * 0.2 if need == 2 else trio[0]
+        for x in skip:
+            m = int((x - x0) * k)
+            score[:, max(0, m - s // 2):max(0, m + s // 2 + 1)] = -1.0
         a, b = np.unravel_index(int(np.argmax(score)), score.shape)
         val = float(score[a, b])
         if best is None or val > best['score']:
@@ -182,8 +202,9 @@ def find_wicket(images, region, heights, need=2, cropped=False):
     tall, foot = best['tall'], best['top'] + best['tall']
     ends = [_extent(r[:, x], best['top'], min(h, foot)) for x, ok in zip(best['x'], strong) if ok]
     ends = [e for e in ends if e]
+    place = float(best['x'][0]) / k + x0           # not a wicket after all: look elsewhere
     if len(ends) < need:
-        return None
+        return place
     # Something in front cuts a bar short, never longer: the furthest ends are the real ones.
     tol = 0.12 * tall
     top = float(min([e[0] for e in ends if e[0] >= best['top'] - tol], default=best['top']))
@@ -192,20 +213,16 @@ def find_wicket(images, region, heights, need=2, cropped=False):
     else:
         # The stumps are the same height and stand level: two bars that end apart are something else.
         if len(ends) == 2 and (max(e[0] for e in ends) - min(e[0] for e in ends) > 0.3 * tall or max(e[1] for e in ends) - min(e[1] for e in ends) > 0.3 * tall):
-            return None
+            return place
         foot = float(max([e[1] for e in ends if e[1] <= foot + tol], default=foot))
         measured = foot - top
         if not 0.78 < measured / tall < 1.28:
-            return None
-    if sum(strong) == 2:
-        # Two bars can be a trouser leg: both must be the same wood.
-        med = np.median(labs, axis=0) if len(labs) > 1 else labs[0]
-        a, b = int(top + 0.15 * tall), int(min(h, top + (0.45 if cropped else 0.6) * tall))
-        shade = [np.median(med[a:b, x], axis=0) for x, ok in zip(best['x'], strong) if ok]
-        if np.linalg.norm(shade[0] - shade[1]) > 28:
-            return None
+            return place
+    # Bars can be trouser legs, a shoe, a fence: a wicket is one wood, looked at where each stump shows best.
+    if not _one_wood(labs, best['x'], strong, best['key'], top, tall * (showing if cropped else 0.6)):
+        return place
     # The gap between the outer stumps, to a fraction of a pixel.
-    a, b = int(top), int(min(h, top + (0.45 if cropped else 0.9) * tall))
+    a, b = int(top), int(min(h, top + (showing if cropped else 0.9) * tall))
     shades = [q[a:b].mean(axis=0) for q in labs]
     at, bar = [], tall * STUMP_D / STUMP_H
     for x in best['x']:
@@ -221,7 +238,7 @@ def find_wicket(images, region, heights, need=2, cropped=False):
         best['x'] = at
     size = tall if cropped else (0.65 * tall + 0.35 * measured) if all(strong) else 0.5 * (tall + measured)
     if not 0.97 * min(heights) * k <= size <= 1.03 * max(heights) * k:
-        return None
+        return place
     seen_n = int(sum(strong))
     # Top and foot are good to a pixel or two each: a lot on a stump only 65 px tall.
     return {'top': top / k + y0, 'foot': (top + size if cropped else foot) / k + y0, 'tall': size / k,
@@ -231,6 +248,61 @@ def find_wicket(images, region, heights, need=2, cropped=False):
 
 
 # ---------------------------------------------------------------- the camera
+
+
+def find_wicket(images, region, heights, need=2, cropped=False, showing=0.45):
+    """Three evenly spaced upright bars with the proportions of a wicket.
+
+    images: one picture, or frames of a still camera. A stump the batter hides in
+    some frames counts by the frames that show it.
+    region: (x0, y0, x1, y1) to search. heights: candidate stump heights in px.
+    cropped: the feet of the stumps may lie below the picture (near wicket).
+    showing: with `cropped`, the share of a stump that is in the picture at least.
+    Returns the wicket in image pixels, or None. One hidden stump is allowed when
+    need=2: its place follows from the other two.
+    """
+    skip = []
+    for _ in range(4):
+        # A second choice has to show all three stumps.
+        got = _wicket_match(images, region, heights, 3 if skip else need, cropped, showing, skip)
+        if not isinstance(got, float):
+            return got
+        skip.append(got)
+    return None
+
+
+def agreed_wicket(frames, region, heights):
+    """The far wicket that separate sets of frames agree on.
+
+    Trouser legs pass for stumps in one set of frames but move in the next; the
+    stumps stay. Two sets must find the same wicket, or all frames together
+    with all three stumps clear and no set that found a different place.
+    """
+    if len(frames) < 9:
+        return find_wicket(frames, region, heights)
+    same = lambda p, q: (abs(p['x'][1] - q['x'][1]) < 0.35 * p['step'] and abs(p['tall'] / q['tall'] - 1) < 0.1  # noqa: E731
+                         and abs(p['top'] - q['top']) < 0.1 * p['tall'])   # not the foot: a shoe in front stretches it
+    n, votes, best = len(frames), [], []
+    # Before the swing the batter often leaves all three stumps free: early, middle and late are asked too.
+    for sets in ([frames[k::3] for k in range(3)], [frames[k * n // 3:(k + 1) * n // 3] for k in range(3)]):
+        votes += [v for v in (find_wicket(q, region, heights) for q in sets) if v]
+        groups = [[q for q in votes if same(p, q)] for p in votes]
+        best = max(groups, key=lambda g: (max(q['seen'] for q in g), len(g), sum(q['seen'] for q in g)), default=[])
+        if len(best) >= 2 and max(q['seen'] for q in best) == 3:
+            break
+    # Two stumps alone do not tell which of the three is hidden: somewhere all of them have to show.
+    if len(best) < 2 or max(q['seen'] for q in best) < 3:
+        whole = find_wicket(frames, region, heights)
+        if not whole or whole['seen'] < 3:
+            return None
+        backed = [v for v in votes if v['seen'] == 3 and same(whole, v)]
+        return max(backed, key=lambda q: q['confidence']) if backed else None if votes else whole
+    best = [q for q in best if q['seen'] == 3]
+    mid = lambda key: float(np.median([q[key] for q in best]))  # noqa: E731
+    clear = max(best, key=lambda q: (q['seen'], q['confidence']))
+    return {**clear, 'top': mid('top'), 'foot': mid('foot'), 'tall': mid('tall'), 'step': mid('step'),
+            'x': [float(np.median([q['x'][i] for q in best])) for i in range(3)]}
+
 
 def _row(cam, dist, y=0.0):
     """Picture row of a point `dist` metres in front of the camera, `y` above the ground."""
@@ -555,7 +627,7 @@ def read_creases(far_frames, far_offset, near_frames, near_offset, near_k, size,
     if far_frames and batter is not None and camera_end != 'batter':
         b = [batter[0] - fo[0], batter[1] - fo[1], batter[2] - fo[0], batter[3] - fo[1]]
         tall, cx = b[3] - b[1], (b[0] + b[2]) / 2
-        far = shift(find_wicket(far_frames, (cx - 1.1 * tall, b[3] - 0.8 * tall, cx + 1.1 * tall, b[3] + 0.15 * tall),
+        far = shift(agreed_wicket(far_frames, (cx - 1.1 * tall, b[3] - 0.8 * tall, cx + 1.1 * tall, b[3] + 0.15 * tall),
                                 np.arange(0.78, 1.16, 0.03) * tall * STUMP_H / PERSON_H), fo)
     elif far_frames:
         h, w = far_frames[0].shape[:2]
@@ -566,16 +638,22 @@ def read_creases(far_frames, far_offset, near_frames, near_offset, near_k, size,
         talls = talls[(talls > 40) & (talls < 1.8 * h)]
         if far:
             talls = talls[talls > 1.5 * far['tall'] * near_k]
-        near = _best_near(near_frames, talls, w, h)
-        near = shift(near, no, near_k)
+        near = shift(_best_near(near_frames, talls, w, h), no, near_k)
     cam = solve_camera(focal, W, H, far, near)
     reach = far and focal * STUMP_H / far['tall']
     if not reach and batter is not None and camera_end != 'batter':
         reach = focal * PERSON_H / (batter[3] - batter[1])
-    if near and (cam is None or cam['miss'] > 1.5 or cam['height'] < 0.8 or (cam['height'] > 2.5 and (near['cut'] or not far))
-                 or min(near['bars']) < 8 or (reach and cam['near'] > 0.55 * reach)):
+
+    def wrong(near, cam):
         # Trouser folds can pass for stumps, but not at a size and place that fit the camera.
-        near, cam = None, solve_camera(focal, W, H, far, None)
+        return (cam is None or cam['miss'] > 1.5 or cam['height'] < 0.8 or (cam['height'] > 2.5 and (near['cut'] or not far))
+                or min(near['bars']) < near.get('faint', 8) or (reach and cam['near'] > 0.55 * reach))
+
+    if near_frames and (not near or wrong(near, cam)):
+        near = shift(_near_tops(near_frames, talls, w, h), no, near_k)
+        cam = solve_camera(focal, W, H, far, near)
+        if near and wrong(near, cam):
+            near, cam = None, solve_camera(focal, W, H, far, None)
     source = 'both wickets' if far and near else 'far wicket' if far else 'near wicket' if near else None
     if cam and not far and batter is not None and camera_end != 'batter':
         cam['far'] = None
@@ -628,6 +706,14 @@ def _best_near(frames, talls, w, h):
     if cut and cut['foot'] < h * 0.97:
         cut = None                                                           # it ends inside the picture: not cut off
     return max([q for q in (whole, cut) if q], key=lambda q: sum(q['bars']), default=None)
+
+
+def _near_tops(frames, talls, w, h):
+    """The near wicket when only the tops of its stumps show, in the last strip of the picture."""
+    strip, tall = 0.25 * h, [t for t in talls if t > 0.25 * h / 0.45]
+    cut = find_wicket(frames, (0, h - strip, w, h), tall, need=3, cropped=True, showing=0.28) if tall else None
+    # Worn wood on grass stands out little; all three alike, one wood and in the right place make up for it.
+    return {**cut, 'faint': 6} if cut and min(cut['bars']) >= 0.6 * max(cut['bars']) else None
 
 
 def analyse_creases(hires, *args, **kw):
@@ -692,7 +778,9 @@ def _creases_from(pics, times, size, players, focal, camera_end, assumed_lens, m
         calm = [pics[i] for i in group if i in pics]
         if not calm:
             continue
-        got = read_creases([p[0] for p in calm], (x0, y0), [p[1] for p in calm], (0, y2), k, (W, H), focal, batter,
+        # A still camera: every frame there is shows the same stumps, some past the batter's legs.
+        far = [p[0] for _, p in sorted(pics.items())] if group is still and not moving else [p[0] for p in calm]
+        got = read_creases(far, (x0, y0), [p[1] for p in calm], (0, y2), k, (W, H), focal, batter,
                            camera_end, assumed_lens)
         if out is None or got[0][end]['confidence'] > out[end]['confidence'] + 0.05:
             out, cam = got

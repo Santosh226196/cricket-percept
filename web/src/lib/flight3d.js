@@ -70,7 +70,7 @@ export function ballFlight(ball, { hand = "right", ropeM = 65, play = null } = {
       if (!fielded && to > carry + 1 && runs !== 6) {
         // It bounces on and slows as measured (cricketMath groundRun), up to where it was stopped.
         const shot = ball.shotResult || ball.runInput || {}, exit = (shot.exitKmh ?? 60) / 3.6, g = groundPoint(angle, to, hand);
-        const run = groundRun(shot.landingMs ?? exit * 0.8, shot.landingDeg ?? 20, { drag: shot.drag ?? TENNIS_DRAG_K, rolling: Boolean(shot.grounded) });
+        const run = groundRun(shot.landingMs ?? exit * 0.8, shot.landingDeg ?? 20, { drag: shot.drag ?? TENNIS_DRAG_K, rolling: Boolean(shot.grounded), after: shot.after || null });
         const cut = run.findIndex((p) => p.s >= to - carry), part = cut > 0 ? run.slice(0, cut + 1) : run, last = part[part.length - 1];
         const dur = stop ? Math.max(0.3, Math.min(9, stop.t - (landT - t0))) : last.t, k = dur / Math.max(0.05, last.t);
         for (const p of part.slice(1)) {

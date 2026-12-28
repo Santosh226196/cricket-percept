@@ -1,4 +1,6 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { batAt } from "../lib/batFlow";
+import { oneBatter } from "../lib/oneBatter";
 import { interpolateVision, motionTrail } from "../lib/visionOverlay";
 
 const ROLE_COLOURS = { batsman: "#5BE3A0", bowler: "#FF8A4C" };
@@ -17,7 +19,9 @@ const CREASE_COLOUR = "#FFFFFF";
  * interpolated at video time and painted every animation frame so posture and
  * detections move smoothly frame-by-frame.
  */
-export default function VisionOverlay({ videoRef, vision, ballPath = [], visionStatus = "idle", crease = null, children }) {
+export default function VisionOverlay({ videoRef, vision: seen, ballPath = [], players = null, visionStatus = "idle", crease = null, children }) {
+  const swing = players?.swing || null;
+  const vision = useMemo(() => oneBatter(seen, players), [seen, players]);
   const canvasRef = useRef(null);
   const wrapRef = useRef(null);
   const [layers, setLayers] = useState({
@@ -228,7 +232,26 @@ export default function VisionOverlay({ videoRef, vision, ballPath = [], visionS
           }
         });
       };
-      if (layers.bat) drawTrail(motionTrail(vision, t, "bat", { windowS: 0.5 }), BAT_COLOUR, Math.max(2.5, line * 1.3));
+      // The bat traced through the swing. Where it was not seen, nothing is drawn.
+      const traced = layers.bat ? batAt(swing, t) : null;
+      const swinging = Boolean(traced?.traced);
+      if (!traced && layers.bat) drawTrail(motionTrail(vision, t, "bat", { windowS: 0.5 }), BAT_COLOUR, Math.max(2.5, line * 1.3));
+      // Drawn last, over the player's box and bones. No label: at this size it would cover the bat.
+      const drawBat = () => {
+        if (!traced) return;
+        const size = traced.line ? Math.hypot(...[0, 1].map((k) => (traced.line[1][k] - traced.line[0][k]) * scale)) : 0;
+        drawTrail(traced.trail, BAT_COLOUR, Math.max(1.5, line * 0.6));
+        if (!traced.line) return;
+        const [a, b] = traced.line.map((q) => [px(q[0]), py(q[1])]);
+        const wide = Math.max(1.8, Math.min(line * 1.6, size * 0.07));
+        g.save();
+        g.lineCap = "round";
+        [["rgba(8, 12, 20, 0.6)", wide + 2], [BAT_COLOUR, wide]].forEach(([colour, w]) => {
+          g.strokeStyle = colour; g.lineWidth = w;
+          g.beginPath(); g.moveTo(...a); g.lineTo(...b); g.stroke();
+        });
+        g.restore();
+      };
       if (layers.ball) drawTrail(motionTrail(vision, t, "ball", { windowS: 0.8 }), BALL_COLOUR, Math.max(2, line));
 
       // The analysed ball path, drawn only up to the frame on screen.
@@ -263,12 +286,12 @@ export default function VisionOverlay({ videoRef, vision, ballPath = [], visionS
           g.arc(px(b.u), py(b.v), r, 0, Math.PI * 2);
           g.stroke();
           g.restore();
-          tag(conf > 0 ? `Ball ${Math.round(conf * 100)}%` : "Ball",
+          if (!swinging) tag(conf > 0 ? `Ball ${Math.round(conf * 100)}%` : "Ball",
             px(b.u) + r, py(b.v) - r, BALL_COLOUR);
         });
       }
 
-      if (layers.bat && Array.isArray(frame?.bats)) {
+      if (layers.bat && !traced?.traced && Array.isArray(frame?.bats)) {
         frame.bats.forEach((bat) => {
           const box = bat.box || [];
           if (box.length !== 4) return;
@@ -284,13 +307,6 @@ export default function VisionOverlay({ videoRef, vision, ballPath = [], visionS
           g.lineWidth = Math.max(2, line * 1.1);
           roundRect(x, y, w, h, Math.max(3, line));
           g.fill();
-          g.stroke();
-          // A simple bat-like axis line to show orientation hint.
-          g.beginPath();
-          g.moveTo(x + w * 0.2, y + h * 0.8);
-          g.lineTo(x + w * 0.8, y + h * 0.2);
-          g.strokeStyle = "rgba(255, 220, 200, 0.9)";
-          g.lineWidth = Math.max(1.5, line * 0.7);
           g.stroke();
           g.restore();
           tag(conf > 0 ? `Bat ${Math.round(conf * 100)}%` : "Bat", x, y, BAT_COLOUR);
@@ -329,7 +345,8 @@ export default function VisionOverlay({ videoRef, vision, ballPath = [], visionS
           g.moveTo(x + w - cLen, y + h); g.lineTo(x + w, y + h); g.lineTo(x + w, y + h - cLen);
           g.stroke();
           g.restore();
-          tag(conf > 0 ? `${ROLE_LABELS[role]} ${Math.round(conf * 100)}%` : ROLE_LABELS[role], x, y, colour);
+          // During the swing the batter's label goes below the crease, clear of the bat.
+          tag(conf > 0 ? `${ROLE_LABELS[role]} ${Math.round(conf * 100)}%` : ROLE_LABELS[role], x, swinging && role === "batsman" ? y + h + line * 13 : y, colour);
         }
         const points = person.keypoints || [];
         if (!layers.bones || points.length < 17) return;
@@ -371,6 +388,8 @@ export default function VisionOverlay({ videoRef, vision, ballPath = [], visionS
         });
         g.restore();
       });
+
+      drawBat();
 
       // Debug overlay: every candidate person with per-cue scores and the
       // final role, so it is visible why a role was chosen. Enable with
@@ -448,7 +467,7 @@ export default function VisionOverlay({ videoRef, vision, ballPath = [], visionS
       document.removeEventListener("webkitfullscreenchange", wake);
       observer?.disconnect();
     };
-  }, [videoRef, vision, ballPath, crease, layers, isFullscreen]);
+  }, [videoRef, vision, swing, ballPath, crease, layers, isFullscreen]);
 
   const frames = Array.isArray(vision?.frames) ? vision.frames : [];
   const ballCount = frames.some((f) => (f.balls || []).length) ? 1 : 0;

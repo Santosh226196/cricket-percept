@@ -118,16 +118,18 @@ export function bowlingAngles(bowl, world, { hand = "right", contactT = null } =
     const hOut = Math.atan2(relativeX(vout.vx, hand), -vout.vz) * DEG;
     deviationDeg = hOut - hIn;
   }
-  const near = post.slice(0, 8);
+  // A full toss has no way up from the pitch: its last stretch in the air, once it got as far as the batter, does.
+  const observed = b.method !== "projected", last = pre[pre.length - 1];
+  const near = !observed && last?.z < 3.5 ? pre.filter((p) => p.z > CREASE_Z && (contactT == null || p.t < contactT)).slice(-8) : post.slice(0, 8);
   const stumps = predictStumps(near, hand);
-  const crease = predictAt(near, CREASE_Z, hand);
+  // Pitched past the crease: it crossed it on the way down.
+  const crease = predictAt(observed && b.z < CREASE_Z ? pre.slice(-8) : near, CREASE_Z, hand);
   // Impact: the real point where the bat (or pad) met the ball, else the crease crossing.
   const hit = contactT != null ? pts.find((p) => p.t >= contactT) : null;
   const impact = hit
     ? { xr: r2(relativeX(hit.x, hand)), y: r2(hit.y), z: r2(hit.z), source: "contact" }
     : crease ? { ...crease, z: CREASE_Z, source: "crease" } : null;
 
-  const observed = b.method !== "projected";
   const score = (pre.length >= 8 ? 2 : pre.length >= 5 ? 1 : 0) + (post.length >= 4 ? 1 : 0) + (observed ? 1 : 0);
   const confidence = score >= 4 ? "High" : score >= 2 ? "Medium" : "Low";
 
@@ -182,8 +184,10 @@ export function battingAngles(shot, post, hand = "right") {
   // one in a playable range when only one is.
   const hs = [first?.y, shot.launch?.y].filter((y) => Number.isFinite(y) && y > -0.2 && y < 3);
   const contactH = hs.length ? Math.max(0.04, hs.reduce((a, b) => a + b, 0) / hs.length) : null;
+  // A ball met well in front of the stumps needs a step to it. One met near them says nothing
+  // about the feet, and with one camera the batter is assumed to stand there.
   const foot = !Number.isFinite(contactZ) ? null
-    : contactZ > 2.8 ? "Down the track" : contactZ >= 1.7 ? "Front foot" : "Back foot";
+    : contactZ > 2.8 ? "Down the track" : contactZ >= 1.7 ? "Front foot" : null;
   const rms = shot.rms ?? shot.launch?.rms;
   const n = Array.isArray(post) ? post.length : 0;
   const confidence = n >= 10 && (rms ?? 1) < 0.25 ? "High" : n >= 5 && (rms ?? 1) < 0.6 ? "Medium" : "Low";

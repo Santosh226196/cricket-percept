@@ -433,8 +433,27 @@ export function tracedBatter(replay, { hand = "right", z = 1, poseAt }) {
     const knee = (s) => { const k = j[J[s].knee], h = j[J[s].hip], a = j[J[s].foot]; return V(off * 0.35 + (k && h && a ? (k[0] - (h[0] + a[0]) / 2) * 6 : 0), 0, s === lead ? 0.25 : 0.05); };
     const elbow = (s) => { const e = j[J[s].el], h = j[J[s].sh]; return e && h ? V((e[0] - (h[0] + p.hands[0]) / 2) * 5, (e[1] - (h[1] + p.hands[1]) / 2) * 5, s === lead ? 0.35 : -0.35) : V(off * 0.2, -0.5, s === lead ? 0.5 : -0.5); };
     const head = V(high[0], high[1] + 0.25, body), look = ball ? V(ball.x, ball.y, Math.max(ball.z, z + 0.4)).sub(head).normalize() : V(off * 0.3, -0.1, 1);
-    return { hips, shoulders, hipLeft: line(1), shoulderLeft: line(0), look, lead, feet: { [lead]: foot(lead, 2, 1), [rear]: foot(rear, 3, -1) }, knees: { L: knee(L), R: knee(R) }, elbows: { L: elbow(L), R: elbow(R) }, bat: { at: V(p.hands[0], p.hands[1], z), dir: V(Math.cos(p.bat), Math.sin(p.bat), 0) } };
+    return { hips, shoulders, hipLeft: line(1), shoulderLeft: line(0), look, lead, feet: { [lead]: foot(lead, 2, 1), [rear]: foot(rear, 3, -1) }, knees: { L: knee(L), R: knee(R) }, elbows: { L: elbow(L), R: elbow(R) }, bat: { at: V(p.hands[0], p.hands[1], z + (p.out || 0)), dir: V(...(p.dir || [Math.cos(p.bat), Math.sin(p.bat), 0])).normalize() } };
   };
+}
+
+const SWING = "#ff7a1a";          // the bat's path: apart from the blue delivery and the yellow shot
+
+/**
+ * The path of the bat's end as a band, two corners for each moment of batPath(): bright where
+ * the video shows the bat, faint where it was hidden. z is where the hands are drawn.
+ */
+export function swingBand(path, z = 1) {
+  if (!(path?.length > 2)) return null;
+  const geo = new THREE.BufferGeometry(), idx = [], rgb = new THREE.Color(SWING).toArray();
+  const glow = path.map((_, i) => { const near = path.slice(Math.max(0, i - 3), i + 4); return near.filter((q) => q.seen).length / near.length; });
+  geo.setAttribute("position", new THREE.Float32BufferAttribute(path.flatMap((q) => [q.inner, q.toe].flatMap(([x, y, d]) => [x, Math.max(0.05, y), z + d])), 3));
+  geo.setAttribute("color", new THREE.Float32BufferAttribute(glow.flatMap((g) => [...rgb, 0.08 + 0.24 * g, ...rgb, 0.42 + 0.53 * g]), 4));
+  for (let i = 0; i + 1 < path.length; i++) idx.push(i * 2, i * 2 + 1, i * 2 + 2, i * 2 + 1, i * 2 + 3, i * 2 + 2);
+  geo.setIndex(idx);
+  const band = new THREE.Mesh(geo, new THREE.MeshBasicMaterial({ vertexColors: true, transparent: true, side: THREE.DoubleSide, depthWrite: false }));
+  band.frustumCulled = false;
+  return band;
 }
 
 /** A bat 0.85 m long and 10.8 cm wide. The origin is between the hands; it points along +y. */

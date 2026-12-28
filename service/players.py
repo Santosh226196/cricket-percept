@@ -12,6 +12,7 @@ builds without it (OpenCV 5), moving shapes after camera-motion removal. If
 PERSON_MODEL points at Ultralytics YOLO weights (e.g. yolo11n.pt with the COCO
 "person" class) and ultralytics is installed, that is used instead.
 """
+import base64
 import math
 import os
 from concurrent.futures import ThreadPoolExecutor
@@ -19,7 +20,9 @@ from concurrent.futures import ThreadPoolExecutor
 import cv2
 import numpy as np
 
-from bat_track import follow_bat
+from ball_colour import CAMERA_M
+
+from bat_track import Moving, follow_bat, shrink
 
 from config import vision_config
 from turbo import crew, fast_device, gpu, hand, own, pick_on_processor, still_wanted
@@ -309,34 +312,58 @@ def bat_boxes(picture, conf=0.05):
     return out
 
 
+def bat_near_hands(picture, hands, metre, conf=0.03):
+    """bat_boxes() of the close-up, and again of the part a bat in these hands can reach.
+
+    The part looks larger to the model, so a blurred or end-on bat is found that it
+    misses in the whole; a blade above the shoulder is found better in the whole.
+    hands: a future of batter_hands(); metre: pixels.
+    """
+    found = hands.result()
+    if found is None:
+        return []
+    whole = bat_boxes(picture, conf)
+    h, w = picture.shape[:2]
+    r = 1.15 * metre
+    x0, y0 = int(max(0, found['u'] - r)), int(max(0, found['v'] - r))
+    x1, y1 = int(min(w, found['u'] + r)), int(min(h, found['v'] + r))
+    if x1 - x0 < 32 or y1 - y0 < 32:
+        return whole
+    return whole + [[b[0] + x0, b[1] + y0, b[2] + x0, b[3] + y0, b[4]] for b in bat_boxes(np.ascontiguousarray(picture[y0:y1, x0:x1]), conf)]
+
+
 _bats = ThreadPoolExecutor(max_workers=1)
 
 
-def closeup_swing(times, batter_box, hires, centre_t, before, after, contact=None, beside=None):
+def closeup_swing(times, batter_box, hires, centre_t, before, after, contact=None, beside=None, ball=None, stills=None):
     """The swing read from source pixels: hands, joints and the bat itself.
 
     Same rows as swing_track(), or [] when the batter's hands were not found.
-    'bat' says where the direction came from: 'seen', 'contact', 'between' (two
-    sightings) or 'arms' (the forearms, when the bat was not found).
+    'bat' says where the direction came from: 'seen', 'contact', 'between' (one or
+    two frames missed between two sightings) or 'arms': the bat was not seen, and the
+    direction is only that of the forearms. 'reach' is how far from the hands the bat
+    is seen to end, in metres. ball: tracked points, so the ball is not taken for a bat.
+    stills: a dict that receives swing_stills().
     beside: somebody else's wish for frames of the same video, see HiResFrames.closeups().
     """
     at = [i for i, t in enumerate(times) if centre_t - before <= t <= centre_t + after]
     x1, y1, x2, y2 = batter_box[:4]
     h, cx = y2 - y1, (x1 + x2) / 2
-    rows, boxes, jobs = [], [], {}
+    rows, boxes, jobs, small, shots = [], [], {}, [], []
 
     def look(i, shot):
         # Bat and hands are read side by side, while the next frame is still being decoded.
         pic, ox, oy, k = shot
         if pic.size:
-            jobs[i] = (crew(batter_hands, pic, [(x1 - ox) * k, (y1 - oy) * k, (x2 - ox) * k, (y2 - oy) * k]),
-                       hand(_bats, bat_boxes, pic), ox, oy, k)
+            hands = crew(batter_hands, pic, [(x1 - ox) * k, (y1 - oy) * k, (x2 - ox) * k, (y2 - oy) * k])
+            jobs[i] = (hands, hand(_bats, bat_near_hands, pic, hands, h / PERSON_M * k), ox, oy, k, shrink(pic, h / PERSON_M * k),
+                       shrink(pic, h / PERSON_M * k, STILL_METRE) if stills is not None else None)
 
     hires.closeups(at, (cx - h, y1 - h * 0.55, cx + h, y2 + h * 0.15), look, beside)
     for i in at:
         if i not in jobs:
             continue
-        hands, bats, ox, oy, k = jobs[i]
+        hands, bats, ox, oy, k, tiny, shown = jobs[i]
         hands, bats = hands.result(), bats.result()
         if hands is None:
             continue
@@ -344,11 +371,13 @@ def closeup_swing(times, batter_box, hires, centre_t, before, after, contact=Non
         u, v = back((hands['u'], hands['v']))
         rows.append({'t': times[i], 'hands': {**hands, 'u': u, 'v': v, 'joints': [j and back(j) for j in hands['joints']]}})
         boxes.append([[*back(b[:2]), *back(b[2:4]), b[4]] for b in bats])
+        small.append((tiny[0], ox, oy, k * tiny[1]))
+        shots.append(shown and (shown[0], ox, oy, k * shown[1]))
     if len(rows) < 6:
         return []
     path = follow_bat([r['t'] for r in rows], [(r['hands']['u'], r['hands']['v']) for r in rows], boxes, h, contact,
-                      [r['hands']['joints'] for r in rows])
-    half, out = BAT_LEN_M / 2 * h / PERSON_M, []
+                      [r['hands']['joints'] for r in rows], [ball_at(ball, r['t']) for r in rows], Moving(small))
+    half, out, pictures = BAT_LEN_M / 2 * h / PERSON_M, [], []
     for n, r in enumerate(rows):
         hd, seen = r['hands'], path[n] if path else None
         if seen:
@@ -358,34 +387,60 @@ def closeup_swing(times, batter_box, hires, centre_t, before, after, contact=Non
         if mid is not None:
             row = {'t': round(r['t'], 4), 'u': mid[0], 'v': mid[1], 'src': 'pose', 'hands': [hd['u'], hd['v']],
                    'joints': hd['joints'], 'bat': seen[1] if seen else 'arms'}
-            if seen and seen[1] == 'seen':
-                reach = bat_reach((hd['u'], hd['v']), seen[0], boxes[n])
-                if reach:
-                    row['reach'] = round(min(0.9, reach / (h / PERSON_M)), 3)
+            if seen and seen[2]:
+                row['reach'] = round(min(0.9, seen[2] / (h / PERSON_M)), 3)
             out.append(row)
+            pictures.append(shots[n])
+    if stills is not None and path:
+        stills.update(swing_stills(out, pictures, centre_t, h / PERSON_M) or {})
     return out
 
 
-def bat_reach(hands, angle, boxes):
-    """How far the bat is seen to reach from the hands along its direction, in pixels.
+STILL_MS = (-300, -200, -120, -60, -30, 0, 30, 100, 200)      # moments of the swing shown as pictures
+STILL_PX = 320
+STILL_METRE = 190
 
-    A bat pointing at the camera looks short. Taken from the detected box the
-    direction runs through; None when it runs through none.
+
+def swing_stills(rows, shots, middle, metre):
+    """Pictures of the swing, cut from the video, for the frames where the bat was seen.
+
+    {'box': [x1, y1, x2, y2] in working pixels, 'frames': [{'t', 'img'}]} or None. All show the
+    same part of the frame, so a point is at the same place in each. shots: per row
+    (picture, x, y, scale), a working point p being at (p - (x, y)) * scale.
     """
-    dx, dy = math.cos(angle), math.sin(angle)
-    best = None
-    for x1, y1, x2, y2, score in boxes:
-        lo, hi = -math.inf, math.inf
-        for p, d, a, b in ((hands[0], dx, x1, x2), (hands[1], dy, y1, y2)):
-            if abs(d) < 1e-6:
-                if not a <= p <= b:
-                    lo, hi = 1, 0
-                continue
-            q = sorted(((a - p) / d, (b - p) / d))
-            lo, hi = max(lo, q[0]), min(hi, q[1])
-        if hi > max(0, lo) and (best is None or score > best[0]):
-            best = (score, hi)
-    return best[1] if best else None
+    seen = [n for n, r in enumerate(rows) if r['bat'] in ('seen', 'contact')]
+    picks = []
+    for ms in STILL_MS:
+        n = min(seen, key=lambda k: abs(rows[k]['t'] - middle - ms / 1000), default=None)
+        if n is not None and abs(rows[n]['t'] - middle - ms / 1000) <= 0.05 and n not in picks:
+            picks.append(n)
+    if len(picks) < 3 or len({shots[n][0].shape for n in picks}) != 1:
+        return None
+    around = []
+    for n in picks:
+        r = rows[n]
+        long = (r.get('reach') or BAT_LEN_M) / (BAT_LEN_M / 2)
+        around += [j for j in r['joints'] if j] + [r['hands'], [r['hands'][0] + (r['u'] - r['hands'][0]) * long, r['hands'][1] + (r['v'] - r['hands'][1]) * long]]
+    pic, x, y, k = shots[picks[0]]
+    pad, h, w = 0.18 * metre, pic.shape[0], pic.shape[1]
+    x1, y1 = [max(0, int((min(p[a] for p in around) - pad - o) * k)) for a, o in ((0, x), (1, y))]
+    x2, y2 = [min(lim, int((max(p[a] for p in around) + pad - o) * k)) for a, o, lim in ((0, x, w), (1, y, h))]
+    if x2 - x1 < 40 or y2 - y1 < 40:
+        return None
+    small = min(1.0, STILL_PX / max(x2 - x1, y2 - y1))
+    frames = []
+    for n in sorted(picks):
+        part = cv2.resize(shots[n][0][y1:y2, x1:x2], None, fx=small, fy=small, interpolation=cv2.INTER_AREA)
+        ok, data = cv2.imencode('.jpg', part, [cv2.IMWRITE_JPEG_QUALITY, 60])
+        if ok:
+            frames.append({'t': rows[n]['t'], 'img': 'data:image/jpeg;base64,' + base64.b64encode(data.tobytes()).decode('ascii')})
+    return {'box': [x1 / k + x, y1 / k + y, x2 / k + x, y2 / k + y], 'frames': frames}
+
+
+def ball_at(points, t):
+    """(u, v) of the tracked ball at time t, or None when it was not seen then."""
+    p = min(points or [], key=lambda q: abs(q['t'] - t), default=None)
+    return (p['u'], p['v']) if p and abs(p['t'] - t) < 0.012 else None
 
 
 def batting_hand(rows, batter_box, centre_t, camera_end='bowler'):
@@ -1150,6 +1205,24 @@ def _passed_batter(ball_pts, batter):
     return float(np.median([p['d'] for p in ball_pts[-6:]])) < 0.8 * at_bat
 
 
+def pitched_behind(ball_read, ball_pts, batter, scale=1.0):
+    """The ball first touched the ground well behind the batter: a full toss that was missed.
+
+    Ground further away lies higher in the picture, and the ball is smaller there.
+    Both must say so: a ball at his feet is a yorker.
+    """
+    t = ball_read.get('bounceT')
+    if not batter or t is None or ball_read.get('contact'):
+        return False
+    tall = (batter[3] - batter[1]) / scale
+    near = sorted(ball_pts, key=lambda p: abs(p['t'] - t))[:5]
+    if tall <= 0 or len(near) < 5:
+        return False
+    eye = tall * CAMERA_M / PERSON_M               # his feet lie this far below the horizon
+    drop = near[0]['v'] - (batter[3] / scale - eye)
+    return 0 < drop < eye / 1.25 and float(np.median([p['d'] for p in near])) < 0.9 * tall * BALL_PER_PERSON
+
+
 def analyse_players(colors, times, ball_pts, scale=1.0, max_frames=40, camera_end=None, hires=None, ball_read=None,
                     on_batter=None):
     """Detect people around the delivery, pick the batter, confirm contact.
@@ -1305,12 +1378,12 @@ def analyse_players(colors, times, ball_pts, scale=1.0, max_frames=40, camera_en
                             'turnDeg': contact['turnDeg'], 'speedGain': contact['speedGain'],
                             'kind': contact.get('kind', 'sharp')}
     beside = on_batter(known) if on_batter is not None and batter and kind != 'motion' else None
-    swing = []
+    swing, stills = [], {}
     if hires is not None and kind == 'yolo' and batter and centre_t is not None and _pose_model() is not None:
         by_motion = swing_centre == 'motion'
         try:
             swing = closeup_swing(times, batter, hires, centre_t, 0.7 if by_motion else 0.45, 0.25 if by_motion else 0.45,
-                                  (contact['t'], contact['u'], contact['v']) if 't' in contact else None, beside)
+                                  (contact['t'], contact['u'], contact['v']) if 't' in contact else None, beside, ball_pts, stills)
         except Exception:  # noqa: BLE001 - fall back to the working frames
             swing = []
     if not swing and kind == 'yolo' and batter and centre_t is not None:
@@ -1378,5 +1451,6 @@ def analyse_players(colors, times, ball_pts, scale=1.0, max_frames=40, camera_en
                    **({'bat': p['bat'], 'joints': [j and [round(j[0] * scale), round(j[1] * scale)] for j in p['joints']]}
                       if p.get('joints') else {})}
                   for p in swing],
+        'stills': {'box': sc(stills['box']), 'frames': [{**f, 't': round(f['t'], 4)} for f in stills['frames']]} if swing and stills else None,
     }
     return out

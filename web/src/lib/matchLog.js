@@ -1,8 +1,9 @@
 // matchLog.js — what of the match is kept in the browser. Pure.
 
-const KEEP_BODY = 30;
-/** Browser storage is small: traced joints are rounded, and kept for recent balls only. */
+const KEEP_BODY = 30, KEEP_STILLS = 6;
+/** Browser storage is small: traced joints are rounded, and kept for recent balls only; the pictures of the swing for the last few. */
 export const slimLog = (log) => log.map((d, i) => {
+  if (d.players?.stills && i < log.length - KEEP_STILLS) d = { ...d, players: { ...d.players, stills: null } };
   const swing = d.players?.swing;
   if (!swing?.length) return d;
   if (i < log.length - KEEP_BODY) return { ...d, players: { ...d.players, swing: [] } };

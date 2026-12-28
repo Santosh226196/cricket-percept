@@ -180,18 +180,23 @@ export function findBounce(points, { ballR = BALL_R, bounceT = null } = {}) {
 }
 
 export function swingDirection(points, bounce, hand = "right") {
-  const moveM = relativeX(bounce.x, hand) - relativeX(points[0].x, hand);
+  // Swing is how far the ball left the straight line it set out on. A ball bowled
+  // across the pitch arrives wide of where it started without swinging at all.
+  const pre = points.filter((p) => p.t < bounce.t && Number.isFinite(p.x) && Number.isFinite(p.z));
+  const from = pre[0]?.z, run = from - bounce.z;
+  const bend = pre.length >= 8 && run > 3 ? fitPoly(pre.map((p) => (from - p.z) / run), pre.map((p) => relativeX(p.x, hand)), 2) : null;
+  const moveM = bend ? bend[2] : 0;
   const cm = Math.round(Math.abs(moveM) * 100);
-  const kind = Math.abs(moveM) < 0.08 ? "straight" : moveM < 0 ? "in" : "out";
+  const kind = Math.abs(moveM) < 0.1 ? "straight" : moveM < 0 ? "in" : "out";
   const label = {
-    straight: "Straight through",
+    straight: bend ? "Straight through" : "–",
     in: "Inswinger (into the batter)",
     out: "Outswinger (away from the batter)",
   }[kind];
   const lateral = kind === "straight"
     ? "little lateral movement"
     : `${cm} cm toward the ${moveM > 0 ? "off" : "leg"} side`;
-  return { kind, label, lateral, moveM, cm };
+  return { kind: bend ? kind : null, label, lateral, moveM, cm: bend ? cm : null };
 }
 
 function flightPath(points, bounce) {
@@ -435,11 +440,11 @@ export function shotDirection(launch, hand = "right", points = []) {
   };
 }
 
-export function shotReport(points, { hand = "right", ropeM = 65, drag, runOn = null } = {}) {
+export function shotReport(points, { hand = "right", ropeM = 65, drag, runOn = null, after = null } = {}) {
   if (!points || points.length < 3) return null;
-  const result = shotResult(points, { ropeM, drag, runOn });
+  const result = shotResult(points, { ropeM, drag, runOn, after });
   if (!result) return null;
-  const launch = fitLaunch(points, { runOn });
+  const launch = fitLaunch(points, { runOn, drag: result.drag, after });
   const seen = runOn?.length > points.length ? runOn : points;
   // The long path is already one fitted line: its first frames add only noise.
   const direction = shotDirection(launch, hand, seen === points ? points : []);

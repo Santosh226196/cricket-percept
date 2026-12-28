@@ -40,7 +40,12 @@ test("an untracked ball cannot be judged LBW", () => {
 test("bat and pad are told apart, and closeness is admitted", () => {
   assert.equal(contactSurface(onPad({ contact: true })).surface, "pad");
   assert.equal(contactSurface(onPad({ contact: true, players: players([380, 200], [375, 190]) })).surface, "bat");
-  assert.equal(contactSurface(onPad({ contact: true, players: players([478, 400], [476, 415], [470, 260]) })).surface, "unsure");
+  const close = players([478, 400], [476, 415], [470, 260]);
+  // Seen over the ball from the bowler's end, the bat is in front of the pad. Not seen there, nobody knows.
+  const front = contactSurface(onPad({ contact: true, players: close }));
+  assert.equal(front.surface, "bat"); assert.ok(front.confidence < 0.7);
+  assert.equal(contactSurface(onPad({ contact: true, players: { ...close, swing: close.swing.map((s) => ({ ...s, bat: "arms" })) } })).surface, "unsure");
+  assert.equal(contactSurface(onPad({ contact: true, camera: { end: "batter" }, players: close })).surface, "unsure");
   assert.equal(contactSurface({ missed: true }).surface, "none");
 });
 test("off the pad is a leg bye, off nothing a bye, off the bat neither", () => {
@@ -54,6 +59,10 @@ test("wide on either side, close near the line, never once touched", () => {
   assert.equal(past(0.95).verdict, "Close"); assert.equal(past(0.4).verdict, "Not wide");
   assert.match(past(0, 2.3).verdict, /head height/);
   assert.equal(wideCall({ missed: true }).verdict, "Can't tell");
+  // Down leg but between the batter's legs and the stumps: near the line it is not a wide.
+  const inside = (u) => wideCall({ missed: true, distanceFrom: "stumps", angles: { bowl: { crease: { xr: -0.23, y: 0.3 } } }, path: [{ t: 1, u, v: 400 }],
+    crease: { wickets: { striker: { x: [480, 500, 520] } } }, players: { batterTrack: [{ t: 1, box: [500, 140, 640, 460] }] } }).verdict;
+  assert.equal(inside(540), "Not wide"); assert.equal(inside(620), "Close");
   assert.equal(wideCall(onPad({ contact: true, angles: { bowl: { crease: { xr: 1.4, y: 0.6 } } } })).verdict, "Not wide");
 });
 test("full toss needs a followed ball with no bounce", () => {

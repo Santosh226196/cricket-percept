@@ -54,6 +54,14 @@ export function contactSurface(ball) {
       const body = Math.max(0, Math.min(limb(5, 11, BODY_HALF), limb(6, 12, BODY_HALF)));
       // The forearms show the bat only roughly; a detected bat counts for more.
       seen = { bat, pad, body, slack: at.bat && at.bat !== "arms" ? 0.1 : 0.22 };
+      // Filmed from the bowler's end, what is seen is what is in front. A bat seen just before or
+      // after, lying over the ball, is nearer the bowler than the pad behind it.
+      seen.front = ball.camera?.end !== "batter" && list.some((q) => {
+        if (q.bat !== "seen" || Math.abs(q.t - hit.t) > 0.04) return false;
+        const d = [q.u - q.hands[0], q.v - q.hands[1]], k = Math.hypot(...d) || 1;
+        const end = [q.hands[0] + (d[0] / k) * BAT_LEN * pxm, q.hands[1] + (d[1] / k) * BAT_LEN * pxm];
+        return m(segDist(p, q.hands, end)) - BAT_HALF <= 0.02;
+      });
     }
   }
   const distances = seen && { bat: r2(seen.bat), pad: fin(seen.pad) ? r2(seen.pad) : null, body: fin(seen.body) ? r2(seen.body) : null };
@@ -66,6 +74,7 @@ export function contactSurface(ball) {
     return { surface: name, confidence: cap(0.55 + (seen.bat - other - seen.slack) * 0.6, 0.4, 0.8), why: `The ball turned at the ${name}, ${cm(seen.bat)} from the bat.`, distances };
   }
   if (seen.bat + 0.05 <= other) return { surface: "bat", confidence: cap(0.65 + (other - seen.bat) * 0.4, 0.5, 0.85), why: "The bat was nearest when the ball turned.", distances };
+  if (seen.front) return { surface: "bat", confidence: 0.65, why: "The bat was in front of the pad where the ball turned.", distances };
   return { surface: "unsure", confidence: 0.35, why: "Bat and pad were too close together to separate from one camera.", distances };
 }
 
@@ -87,8 +96,9 @@ export function fullTossCall(ball) {
   }
   if (!d || !d.reached) return unknown("fulltoss", "Full toss", "The ball was not followed all the way to the batter.");
   if (d.seenS < 0.2) return unknown("fulltoss", "Full toss", "Too little of the delivery was seen to rule out a bounce.");
-  const h = ball.angles?.bat?.contactHeightM;
-  return call("fulltoss", "Full toss", "Full toss", "note", 0.5 + Math.min(0.35, d.seenS * 0.6), `Followed for ${d.seenS.toFixed(2)} s to the batter without a bounce${fin(h) ? `, met at ${h.toFixed(2)} m` : ""}.`, { heightM: fin(h) ? h : null });
+  // Met by the bat at this height, or gone past the batter at it.
+  const met = ball.angles?.bat?.contactHeightM, h = fin(met) ? met : passing(ball)?.y;
+  return call("fulltoss", "Full toss", "Full toss", "note", 0.5 + Math.min(0.35, d.seenS * 0.6), `Followed for ${d.seenS.toFixed(2)} s to the batter without a bounce${fin(h) ? `, ${fin(met) ? "met" : "past"} at ${h.toFixed(2)} m` : ""}.`, { heightM: fin(h) ? h : null });
 }
 
 /** No-ball: the front foot (Law 21.5) or a full toss above the waist (Law 41.7). */
@@ -108,6 +118,18 @@ export function noBallCall(ball, toss = fullTossCall(ball)) {
     : call("noball", "No-ball", "Legal", "ok", trust * 0.95, `The heel landed about ${cm(f.marginM)} behind the ${how}.`);
 }
 
+/** The ball went between the batter's body and the stumps: never a wide, however far down leg. */
+function insideBatter(ball) {
+  const track = ball?.players?.batterTrack || [], path = (ball?.path || []).filter((p) => fin(p.u) && fin(p.t));
+  const stumps = ball?.crease?.wickets?.striker?.x?.[1];
+  if (!track.length || !path.length || !fin(stumps)) return false;
+  const p = path[path.length - 1];      // the last sighting of a ball that was missed: as it went by
+  const b = track.reduce((a, q) => (Math.abs(q.t - p.t) < Math.abs(a.t - p.t) ? q : a));
+  if (Math.abs(b.t - p.t) > 0.06) return false;
+  const body = (b.box[0] + b.box[2]) / 2;
+  return (p.u - stumps) * (p.u - body) <= 0;
+}
+
 /** Wide, by the limited-overs guide lines. Never when the batter touched it. */
 export function wideCall(ball, touch = contactSurface(ball)) {
   if (touch.surface !== "none" && (ball?.contact || touch.surface !== "unsure")) return call("wide", "Wide", "Not wide", "ok", Math.max(0.6, touch.confidence), `The ball met the ${touch.surface === "unsure" ? "batter" : touch.surface}.`);
@@ -119,6 +141,7 @@ export function wideCall(ball, touch = contactSurface(ball)) {
   const side = at.xr >= 0 ? "off" : "leg", over = side === "off" ? off : leg;
   const where = `Passed ${cm(at.xr)} ${side === "off" ? "outside off" : "down leg"} at ${at.y.toFixed(2)} m`;
   if (at.y > HEAD_M + 0.2) return call("wide", "Wide", "Wide: over head height", "bad", 0.65 * measured, `${where}, above the batter's head.`, { apply: "Wide" });
+  if (side === "leg" && over > -slack && insideBatter(ball)) return call("wide", "Wide", "Not wide", "ok", 0.7 * measured, `${where}, between the batter and the stumps.`);
   if (over > slack) return call("wide", "Wide", "Wide", "bad", (0.6 + Math.min(0.3, over)) * measured, `${where}, beyond the ${side === "off" ? "off-side guide line (89 cm)" : "leg stump"}.`, { apply: "Wide" });
   if (over > -slack) return call("wide", "Wide", "Close", "warn", 0.45 * measured, `${where}, near the ${side === "off" ? "guide line (89 cm)" : "leg stump"}.`, { apply: "Wide" });
   return call("wide", "Wide", "Not wide", "ok", 0.85 * measured, `${where}, within reach.`);

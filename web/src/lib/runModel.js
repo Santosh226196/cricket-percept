@@ -38,7 +38,7 @@ const A = RUN_ASSUMPTIONS;
 const DT = 0.05;
 
 /** Distance from the bat and height at each step until the ball stops or passes the rope. */
-function ballTrack({ carry, air, vh, apex, y0, descent, grounded, drag = ROLL_DRAG }, ropeM) {
+function ballTrack({ carry, air, vh, apex, y0, descent, grounded, after, drag = ROLL_DRAG }, ropeM) {
   const out = [];
   let t = 0;
   for (; t < air; t += DT) {
@@ -46,7 +46,7 @@ function ballTrack({ carry, air, vh, apex, y0, descent, grounded, drag = ROLL_DR
     out.push({ s: carry * u, y: y0 * (1 - u) + 4 * apex * u * (1 - u) });
     if (carry * u >= ropeM) return out;
   }
-  for (const p of groundRun(vh, descent, { drag, rolling: grounded, dt: DT, maxS: 14 })) {
+  for (const p of groundRun(vh, descent, { drag, rolling: grounded, after, dt: DT, maxS: 14 })) {
     out.push({ s: carry + p.s, y: p.y });
     if (carry + p.s >= ropeM) break;
   }
@@ -153,7 +153,7 @@ function flightOf(shot) {
   const air = fin(shot.flightTime) ?? Math.max((2 * exit * Math.sin(up)) / G, carry / Math.max(1, exit * Math.cos(up)));
   const vh = fin(shot.landingMs) ?? exit * Math.cos(up) * 0.85;      // air drag takes some speed
   const apex = Math.max(0, (fin(shot.maxHeight) ?? (exit * Math.sin(up)) ** 2 / (2 * G)));
-  return { carry, launch, air: Math.max(DT, air), vh, apex, grounded: Boolean(shot.grounded), drag: fin(shot.drag) ?? ROLL_DRAG, y0: 0.5, descent: fin(shot.landingDeg) ?? Math.max(4, launch * 1.1) };
+  return { carry, launch, air: Math.max(DT, air), vh, apex, grounded: Boolean(shot.grounded), after: shot.after || null, drag: fin(shot.drag) ?? ROLL_DRAG, y0: 0.5, descent: fin(shot.landingDeg) ?? Math.max(4, launch * 1.1) };
 }
 
 const NODES = [-2, -1.5, -1, -0.5, 0, 0.5, 1, 1.5, 2];
@@ -187,7 +187,7 @@ export function simulateRuns(shot, { ropeM = 65, fieldKey } = {}) {
   const plays = [];
   for (const za of NODES) for (const zs of SPEEDS) {
     const k = 1 + zs * speedSd, w = weight(za) * weight(zs);
-    const ends = play({ ...flight, carry: flight.carry * (flight.launch >= 10 ? k * k : k), air: flight.air * (flight.launch >= 10 ? k : 1), vh: flight.vh * k, apex: flight.apex * k * k },
+    const ends = play({ ...flight, carry: flight.carry * (flight.launch >= 10 ? k * k : k), air: flight.air * (flight.launch >= 10 ? k : 1), vh: flight.vh * k, after: flight.after && { ...flight.after, ms: flight.after.ms * k }, apex: flight.apex * k * k },
       angle + za * sigma, men, ropeM);
     total += w;
     for (const r of ends) {
@@ -211,5 +211,5 @@ export function simulateRuns(shot, { ropeM = 65, fieldKey } = {}) {
   const shown = plays.filter((r) => r.runs === runs && (r.who?.name ?? null) === fielder).sort((a, b) => b.w - a.w)[0];
   const stop = shown?.who ? { name: shown.who.name, s: shown.s, t: shown.t, caught: Boolean(shown.caught) } : null;
   return { runs, stop, airS: flight.air, p: tally.get(runs) / total, probs, expected: Math.round(expected * 100) / 100, boundaryChance: Math.round(boundaryChance * 100) / 100, catchChance: Math.round((caught / total) * 100) / 100, fielder, field: field.short, open: Boolean(field.open),
-    rollM: groundRun(flight.vh, flight.descent, { drag: flight.drag, rolling: flight.grounded }).at(-1).s };
+    rollM: groundRun(flight.vh, flight.descent, { drag: flight.drag, rolling: flight.grounded, after: flight.after }).at(-1).s };
 }

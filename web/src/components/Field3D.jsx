@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import * as THREE from "three";
 import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
 import { PITCH_M } from "../lib/cricketMath";
@@ -7,7 +7,9 @@ import { placedField } from "../lib/field";
 import { HALF_PITCH_W } from "../lib/pitch";
 import { fielderForAngle } from "../lib/match";
 import { flightPointAt } from "../lib/track3d";
-import { battingStance, createPlayer, footShade, sizeFromAfar, stanceFor, standBeside, wicketMesh } from "../lib/cricketer";
+import { battingStance, createPlayer, footShade, sizeFromAfar, stanceFor, standBeside, swingBand, tracedBatter, wicketMesh } from "../lib/cricketer";
+import { batPath, batterReplay, poseAt } from "../lib/batterPose";
+import { ballFlight } from "../lib/flight3d";
 import { drawLoop } from "../lib/drawLoop.js";
 
 /* Every view sits on the bowler's side of the pitch, so the striker's end is
@@ -114,7 +116,7 @@ function sector(rInner, rOuter, lo, hi, color, sign = 1) {
 }
 
 /** 3D cricket ground in the style of a textured, game-ready street pitch. */
-export default function Field3D({ mode, report, points = [], ropeM = 65, fieldKey = "medium", hand = "right", power = null, score = null, runs = 0, deliveries = [], batterMove = null, hitHeight = null, hitBand = null, pathSource = "3D path estimate" }) {
+export default function Field3D({ mode, report, points = [], ropeM = 65, fieldKey = "medium", hand = "right", power = null, score = null, runs = 0, deliveries = [], batterMove = null, ball = null, hitHeight = null, hitBand = null, pathSource = "3D path estimate" }) {
   const hit = Number.isFinite(hitHeight) ? { height: hitHeight, band: hitBand } : null;
   // Carry is only known when the analysis measured it; otherwise the 3D view
   // must show the launch direction only, never a landing at a 20 m default.
@@ -166,6 +168,8 @@ export default function Field3D({ mode, report, points = [], ropeM = 65, fieldKe
   /** Batter close-up: low, in front and to the off side, on the contact spot. */
   const contactAt = report?.path?.[0];
   const stand = mode === "batter" ? standBeside(contactAt && contactAt.z < PITCH_M / 2 ? contactAt : null, batterMove, hand) : null;
+  // The same traced batter as in the shot report, held at the moment of the hit.
+  const traced = useMemo(() => (mode === "batter" && ball ? batterReplay(ball, ballFlight(ball, { hand, ropeM }), { hand }) : null), [mode, ball, hand, ropeM]);
   const batterCam = () => {
     const c = stand;
     const z = Number.isFinite(c?.z) ? c.z : 1.2, x = Number.isFinite(c?.x) ? -c.x : 0;
@@ -341,10 +345,18 @@ export default function Field3D({ mode, report, points = [], ropeM = 65, fieldKe
 
     /* players */
     const people = [];
-    const batter = createPlayer({ role: "batter", shadow: true, stance: battingStance(hand) }).group;
+    const player = createPlayer({ role: "batter", shadow: true, stance: battingStance(hand) }), batter = player.group;
     // Batting view: beside the point where the bat met the ball.
     if (stand) batter.position.set(pathX(stand.x), 0, stand.z);
     else batter.position.set(hand === "right" ? .45 : -.45, 0, 1);
+    const hitAt = traced?.contact && Number.isFinite(contactAt?.x) && Number.isFinite(contactAt?.z) ? traced.contact : null, path = hitAt ? batPath(traced) : [];
+    if (hitAt) {
+      // Moved as one piece, so the bat meets the ball where this view draws the hit.
+      batter.position.set(pathX(contactAt.x) - hitAt.x, 0, contactAt.z - hitAt.z);
+      player.set(tracedBatter(traced, { hand, z: hitAt.z, poseAt })(hitAt.t, hitAt));
+      const band = swingBand(path, hitAt.z);
+      if (band) { band.position.copy(batter.position); scene.add(band); }
+    }
     scene.add(batter); people.push(batter);
 
     if (mode === "batter" && batterMove) {
@@ -367,12 +379,17 @@ export default function Field3D({ mode, report, points = [], ropeM = 65, fieldKe
       }
       /* bat swing: backlift → contact */
       const sw = (batterMove.swing || []).filter((p) => Number.isFinite(p.x) && Number.isFinite(p.y) && Number.isFinite(p.z)).map((p) => (stand ? { ...p, x: p.x + stand.swing.x, y: p.y + stand.swing.y, z: p.z + stand.swing.z } : p));
-      if (sw.length > 1) {
+      if (path.length > 2) {
+        if (batterMove.batKmh) { const t = labelSprite(`Bat ~${batterMove.batKmh} km/h`, "#ff7a1a", 34, 1.5); t.position.set(batter.position.x + hitAt.x, 2.5, contactAt.z); scene.add(t); }
+      } else if (sw.length > 1) {
         const pts = sw.map((p) => new THREE.Vector3(pathX(p.x), Math.max(.05, p.y), p.z));
         // Drawn over the batter model so the swing is never hidden by the body.
         const onTop = (m) => { m.renderOrder = 10; scene.add(m); return m; };
-        onTop(new THREE.Mesh(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(pts), Math.max(12, pts.length * 3), .018, 6, false),
-          new THREE.MeshBasicMaterial({ color: "#ffd166", depthTest: false, transparent: true, opacity: .95 })));
+        // Joined only where the video shows the bat from one frame to the next.
+        const runs = [[pts[0]]];
+        pts.slice(1).forEach((p, i) => { if (sw[i + 1].t - sw[i].t > .06) runs.push([p]); else runs[runs.length - 1].push(p); });
+        runs.filter((r) => r.length > 1).forEach((r) => onTop(new THREE.Mesh(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(r), Math.max(12, r.length * 3), .018, 6, false),
+          new THREE.MeshBasicMaterial({ color: "#ffd166", depthTest: false, transparent: true, opacity: .95 }))));
         pts.forEach((p, i) => {
           const d = onTop(new THREE.Mesh(new THREE.SphereGeometry(i === pts.length - 1 ? .036 : .022, 10, 8),
             new THREE.MeshBasicMaterial({ color: "#ffd166", depthTest: false, transparent: true })));
@@ -673,7 +690,7 @@ export default function Field3D({ mode, report, points = [], ropeM = 65, fieldKe
       if (renderer.domElement.parentNode === mount) mount.removeChild(renderer.domElement);
       controlsRef.current = null;
     };
-  }, [report, points, ropeM, fieldKey, mode, hand, showZones, score, runs, showFielders, placing, custom, deliveries, fielderName, batterMove, hitHeight, hitBand]);
+  }, [report, points, ropeM, fieldKey, mode, hand, showZones, score, runs, showFielders, placing, custom, deliveries, fielderName, batterMove, traced, hitHeight, hitBand]);
 
   // The shot camera only makes sense for batting; fall back to the broadcast view.
   useEffect(() => {
@@ -767,7 +784,7 @@ export default function Field3D({ mode, report, points = [], ropeM = 65, fieldKe
           <span><i style={{ background: "#e5383b" }} /> {batting ? "shot direction" : "before bounce"}</span>
           {batting && <span><i style={{ background: "#f7fbff" }} /> ball at hit</span>}
           {batting && batterMove?.track?.length > 1 && <span><i style={{ background: "#5da9e9" }} /> footwork</span>}
-          {batting && batterMove?.swing?.length > 1 && <span><i style={{ background: "#ffd166" }} /> bat swing</span>}
+          {batting && (traced?.contact || batterMove?.swing?.length > 1) && <span><i style={{ background: traced?.contact ? "#ff7a1a" : "#ffd166" }} /> bat flow</span>}
           {batting ? (carryKnown ? <span><i style={{ background: "#ffd166" }} /> landing</span> : null)
             : <span><i style={{ background: "#ffd166" }} /> after bounce</span>}
           {!batting && <span><i style={{ background: "#5da9e9" }} /> swing path / dashed = straight</span>}

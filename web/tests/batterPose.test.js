@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { batterReplay, poseAt } from "../src/lib/batterPose.js";
+import { batPath, batterReplay, poseAt } from "../src/lib/batterPose.js";
 
 const flight = { t0: 1, marks: [{ key: "bat", label: "Bat", t: 0.5 }], points: [{ t: 0, x: 0, y: 2, z: 9 }, { t: 0.5, x: -0.4, y: 0.6, z: 1 }, { t: 1, x: -8, y: 2, z: 9 }] };
 const box = [1000, 2000, 1130, 2340];              // 340 px tall = 1.7 m → 200 px per metre
@@ -38,4 +38,14 @@ test("a miss replays the swing with no contact; an untraced batter gives no repl
   assert.equal(miss.missed, true);
   assert.equal(batterReplay({ players: { batter: box, swing: [] } }, flight), null);
   assert.equal(batterReplay(ball, null), null);
+});
+
+test("the 3D path of the bat's end follows the seen bat and says where it was hidden", () => {
+  const rows = swing.map((p, i) => ({ ...p, bat: i > 4 && i < 12 ? "arms" : "seen", reach: 0.86 }));
+  const r = batterReplay({ ...ball, players: { ...ball.players, swing: rows } }, flight), path = batPath(r);
+  assert.ok(path.length > 50); assert.ok(path.some((p) => p.seen)); assert.ok(path.some((p) => !p.seen));
+  const hit = poseAt(r, 0.5);
+  assert.ok(Math.abs(hit.dir[2]) < 0.05, "bat and ball are in one plane at the hit");
+  for (const p of path) assert.ok(p.toe.every(Number.isFinite) && p.inner.every(Number.isFinite));
+  assert.deepEqual(batPath(batterReplay(ball, flight)), [], "a bat that was never seen has no path");
 });

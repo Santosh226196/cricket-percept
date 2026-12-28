@@ -165,7 +165,7 @@ function shotBall(world, shot, { side = "batting", contact = null, bowlAngles = 
 export function analyseDelivery(world, {
   side = "bowling", hand = "right", pitchLen = PITCH_M, ropeM = 65, fieldKey,
   id, n, ms, trackIsDelivery = false, contactT: contactHint = null, noContact = false,
-  bounceT: bounceHint = null, landT = null, pathMeasured = false, drag,
+  bounceT: bounceHint = null, landT = null, pathMeasured = false, drag, after = null,
 } = {}) {
   if (!Array.isArray(world) || world.length < 4) {
     return { ok: false, reason: "Not enough tracked ball frames — record from release to the batter." };
@@ -175,7 +175,8 @@ export function analyseDelivery(world, {
   // A shot hit back past the bowler must not cancel the ball's way in.
   const wayIn = pathMeasured && Number.isFinite(contactHint) ? world.filter((p) => p.t <= contactHint) : world;
   const bowlCheck = bowl
-    ? validateBowl(bowl, wayIn, { pitchLen })
+    // The engine saw this ball pitch: a video that starts just before that is still a delivery.
+    ? validateBowl(bowl, wayIn, { pitchLen, ...(pathMeasured && Number.isFinite(bounceHint) ? { minTravel: 1 } : {}) })
     : { ok: false, reason: "No bounce found — record the ball from release to the batter." };
 
   const bounceT = bowl?.bounce?.t;
@@ -219,7 +220,7 @@ export function analyseDelivery(world, {
     ? afterHit.filter((p) => p.t <= afterHit[0].t + 0.6) : null;
   // A direction needs a few frames of flight: 2–4 points after "contact" are a
   // bounce tail or noise and would out-vote the real shot on another track.
-  const candidate = post.length >= MIN_SHOT_POINTS ? shotReport(post, { hand, ropeM, drag, runOn }) : null;
+  const candidate = post.length >= MIN_SHOT_POINTS ? shotReport(post, { hand, ropeM, drag, runOn, after }) : null;
   const candidateCheck = validateShot(candidate, runOn ? { minCarry: 0, minLaunch: -80 } : {});
   const shot = batContact && candidateCheck.ok ? candidate : null;
   const contactUsed = batContact ? contact : null;

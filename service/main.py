@@ -236,7 +236,7 @@ def _ffmpeg_copy(src, dst, coder):
 # Same bytes in → same track out. The track is a few KB, so caching it is cheap
 # and makes re-uploading a clip instant *and* byte-for-byte identical. The key
 # includes the detector setup; bump CACHE_VERSION when the engine maths changes.
-CACHE_VERSION = 'clip-v18-over'
+CACHE_VERSION = 'clip-v21-run'
 CLIP_CACHE = OrderedDict()
 CLIP_CACHE_MAX = 64
 CLIPS = ClipStore()

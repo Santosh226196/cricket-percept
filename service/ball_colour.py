@@ -474,27 +474,30 @@ def _hit_back(path, bounce):
     return best and best[1:]
 
 
-def bowled_until(path, w):
+def bowled_until(path, w, falls=True):
     """When a ball that flew the length of the pitch was last seen, or None.
 
     For a ball lost at the bounce or in front of the batter: no event tells it,
     but nothing else drops down the picture for half a second while its size
     shrinks steadily to under half.
     It says that a ball was bowled here, not what happened to it.
+    falls=False: for a full toss, which may rise first and gets there sooner; then
+    only the steady shrinking counts.
     """
     turns = [e['t'] for e in path_events(path) if e['kind'] == 'hit' and e['d'] > 0.012 * w]
     run = [p for p in path if p['t'] >= (turns[-1] if turns else path[0]['t'])]
-    run = run[:1 + max(range(len(run)), key=lambda i: run[i]['v'])]          # to where it was lowest
-    if len(run) < 25 or run[-1]['t'] - run[0]['t'] < 0.5:
+    if falls:
+        run = run[:1 + max(range(len(run)), key=lambda i: run[i]['v'])]          # to where it was lowest
+    if len(run) < (25 if falls else 18) or run[-1]['t'] - run[0]['t'] < (0.5 if falls else 0.35):
         return None
     first, last = _size(run[:5]), _size(run[-5:])
-    if last > 0.45 * first or last > 0.011 * w or run[-1]['v'] - run[0]['v'] < 0.1 * w:
+    if last > 0.45 * first or last > 0.011 * w or falls and run[-1]['v'] - run[0]['v'] < 0.1 * w:
         return None
     t, size = np.array([p['t'] for p in run]), np.array([p['d'] for p in run])
     size = np.array([np.median(size[max(0, i - 2):i + 3]) for i in range(len(size))])
     # Order, not values: a ball 2-4 px wide is measured to a pixel at best.
     smaller = np.corrcoef(np.arange(len(t)), np.argsort(np.argsort(-size, kind='stable')))[0, 1]
-    if smaller < 0.93 or np.corrcoef(t, [p['v'] for p in run])[0, 1] < 0.93:
+    if smaller < 0.93 or falls and np.corrcoef(t, [p['v'] for p in run])[0, 1] < 0.93:
         return None
     return run[-1]['t']
 

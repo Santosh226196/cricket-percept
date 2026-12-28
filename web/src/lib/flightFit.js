@@ -61,11 +61,12 @@ function fly([x, y, z, vx, vy, vz], times, gy, gz, drag, ground = null) {
  * @param pts   ball positions after contact, in the air: [{ t, u, v, d }]
  * @param cam   { f, cx, cy, tiltDeg }
  * @param opts  { t0: contact time, z0: distance of the batter (m), ballD: ball diameter (m), drag }
+ *              z0Sd: how well z0 is known (m); to: { t, z, sd } a second distance that is known
  *              brief: { u, v } where the bat met it, for a shot seen for two to five frames only
  * @returns {{ depth:(t)=>number, vz:number, vzSd:number, speed:number, rmsPx:number }|null}
  *          depth is metres from the camera; vz > 0 flies away from it.
  */
-export function fitFlight(pts, cam, { t0, z0, ballD, drag, brief = null }) {
+export function fitFlight(pts, cam, { t0, z0, ballD, drag, brief = null, z0Sd = CONTACT_SD, to = null }) {
   const list = (pts || []).filter((p) => p.t > t0 && p.d > 0);
   if (list.length < (brief ? BRIEF.least : 6) || !(z0 > 1) || !(cam?.f > 0)) return null;
   const { f, cx, cy } = cam, th = ((cam.tiltDeg || 0) * Math.PI) / 180;
@@ -85,7 +86,8 @@ export function fitFlight(pts, cam, { t0, z0, ballD, drag, brief = null }) {
     }
     // Where the bat met it is known to a few pixels, from the lines in and out.
     if (brief) out.push((cx + (f * q[0]) / q[2] - brief.u) / (3 * pxSd), (cy + (f * q[1]) / q[2] - brief.v) / (3 * pxSd));
-    out.push((q[2] - z0) / CONTACT_SD, q[3] / speedSd, q[4] / speedSd, q[5] / speedSd, q[6] / SCALE_SD);
+    if (to) out.push((fly(q, [to.t - t0], gy, gz, drag, ground)[0][2] - to.z) / to.sd);
+    out.push((q[2] - z0) / z0Sd, q[3] / speedSd, q[4] / speedSd, q[5] / speedSd, q[6] / SCALE_SD);
     return out;
   };
   const cost = (r) => r.reduce((a, v) => a + v * v, 0);

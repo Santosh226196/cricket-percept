@@ -105,8 +105,8 @@ Phones and tablets get a single-column layout built around one action:
      and a wagon wheel in 3D (delivery, bounce, contact, shot and estimated roll, with
      playback) or 2D. A miss, a held result or an unmeasured direction still gets a
      wheel, which says why no shot is drawn. **Both** (bowling + batting) is the default mode.
-     In 3D the batter's body and bat move as traced from the video, contact (or a miss)
-     is marked, and the fielders of the chosen setup are shown. The ball bounces on after it
+     In 3D the batter's body and bat move as traced from the video, with the path of the bat's
+     end as an orange band (faint where the video hid the bat). Contact (or a miss) is marked, and the fielders of the chosen setup are shown. The ball bounces on after it
      lands, both batters run the 1, 2 or 3 it was worth, and the throw comes back; the
      **Runners** camera follows them.
    - **Ground or air:** *Grounded* (stays down), *Aerial* (at least 70 % of its travel
@@ -121,9 +121,13 @@ Phones and tablets get a single-column layout built around one action:
      fielders) or *No fielders* (net practice: a ball that reaches the boundary is 4, over it 6);
      four named fields are in the list beside it. A field always has the whole side of 11,
      closer together on a small ground. **All players** in the 3D view shows them together.
+   - **Delivery figures:** speed at release, into the pitch, off the pitch and at the batter, time from
+     bounce to bat, length, line, swing, angle across the pitch, turn, release height and point, angles
+     in and out, and where it reached the batter (*Figures*). One that was not seen stays empty.
    - **Distance of the ball:** the 3D view counts the metres from the bat and the ball's speed as the
      shot plays, with a line on the grass every 5 or 10 m. *Ball travelled* under it splits the
-     distance into air and ground and says who or what stopped it (`web/src/lib/ballTravel.js`).
+     distance into air and ground, says how much of it was followed in the video, and who or what
+     stopped it (`web/src/lib/ballTravel.js`). It is counted from the bat, not the stumps.
      A shot whose carry was not measured gets no distance.
    - **Stadium:** both 3D wagon wheels stand in a full, moving crowd that cheers a boundary
      (`web/src/lib/stadium.js`). It is scenery. *Crowd sound* turns the roar off.
@@ -278,7 +282,8 @@ the nearest class to a cricket bat); the batter's own height then scales the
 swing, so heights do not depend on the camera settings. Bat speed is an estimate:
 a bat pointing at the camera looks short, and how short gives its tilt, so the turn
 toward the camera is included. It is shown with a range and compared with the least
-bat speed that explains how fast the ball left (`web/src/lib/biomech.js`).
+bat speed that explains how fast the ball left (`web/src/lib/biomech.js`); a speed too
+slow for that reads "Not measured".
 
 **Creases.** The popping crease is looked for, never required (`service/crease.py`).
 Every answer has a status and a confidence:
@@ -292,6 +297,8 @@ Every answer has a status and a confidence:
 
 A white line only counts where a crease can be, so seams and other markings are not
 taken for one. The stumps also set the camera distance and the line of the ball.
+
+**Ball speed** is the speed at release, not the average down the pitch (`web/src/lib/releasePace.js`).
 
 **Umpire's view.** Under each analysed ball: stumps hit, LBW, caught, no-ball, wide,
 full toss, bye and leg bye (`web/src/lib/umpire.js`), each with a reason, a confidence
@@ -311,14 +318,20 @@ when present in `service/models/`):
   `BALL_ASSIST=off` turns it off; `BALL_ASSIST_IMGSZ=960` is faster, 1280 sees
   a smaller ball. Costs about 0.3 s a frame on a Mac CPU.
 - `yolo11n-pose.pt` (wrists and bones): the bat is followed from the batter's
-  hands, half a bat length along the detected bat (or the forearms), and the
+  hands to where its end is seen, and the
   same weights power the 17-point skeleton overlay. `POSE_MODEL=off` turns off
   this Python model; it does not disable the browser MediaPipe fallback.
-- `yolov8s-worldv2.pt` (the bat): finds the bat in full-size close-ups of the
-  batter, and `service/bat_track.py` keeps the boxes that make one swing. Without
-  this file the bat follows the forearms, which is wrong in the backlift. See
+- `yolov8s-worldv2.pt` (the bat): looks at every frame twice, at the whole close-up
+  of the batter and at the part a bat in these hands can reach. `service/bat_track.py`
+  keeps the boxes that make one swing and drops stumps, net cords, trouser legs, the
+  ball and anything that did not move. A frame where the bat is hidden or blurred away
+  has no bat: nothing is guessed. Without this file no bat is drawn. See
   `service/dataset/README.md` for the download. `BAT_MODEL=off` turns it off.
-  It adds about 10 s to a clip on a Mac CPU.
+  It adds a few seconds to a clip on a Mac GPU, more on the CPU.
+- **Bat flow** (ball report and batting graphs, `web/src/lib/batFlow.js`): the traced bat
+  drawn on up to nine frames cut from the video itself, with the path of its end. The
+  video player shows the same trace. Both are in the picture's own pixels, never from the
+  3D view. The pictures are kept with the last six balls; older balls show the traced body.
 
 When a clip has a detected batter but no YOLO pose points, the Match Centre can
 use MediaPipe Pose Landmarker Lite as a browser fallback. It processes video

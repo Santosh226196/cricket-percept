@@ -4,8 +4,8 @@ import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
 import { PITCH_M } from "../lib/cricketMath";
 import { HALF_PITCH_W } from "../lib/pitch";
 import { ballFlight, fieldersOnGround, flightAt, playToShow, runnerAt } from "../lib/flight3d";
-import { batterReplay, poseAt } from "../lib/batterPose";
-import { STANCES, battingStance, createPlayer, footShade, restingBatter, runningPose, sizeFromAfar, stanceFor, tracedBatter, wicketMesh } from "../lib/cricketer";
+import { batPath, batterReplay, poseAt } from "../lib/batterPose";
+import { STANCES, battingStance, createPlayer, footShade, restingBatter, runningPose, sizeFromAfar, stanceFor, swingBand, tracedBatter, wicketMesh } from "../lib/cricketer";
 import { boundaryRadius, groundCentre } from "../lib/wagon3d";
 import { labelSprite, pitchTexture, stripeTexture } from "./Wagon3D";
 import { drawLoop } from "../lib/drawLoop.js";
@@ -87,6 +87,9 @@ export default function ShotFlight3D({ ball, hand = "right", ropeM = 65, fieldKe
     const batter = createPlayer({ role: "batter", shadow: true }); scene.add(batter.group);
     const traced = replay ? tracedBatter(replay, { hand, z: zc, poseAt }) : null;
     if (!traced) batter.set(battingStance(hand, { x: -offX * 0.45, z: zc }));
+    /* The path of the bat's end: bright where the video shows the bat, faint where it was hidden. */
+    const path = replay ? batPath(replay) : [];
+    const band = swingBand(path, zc); if (band) scene.add(band);
     /* The two batters' runs. A replay of the score, not something seen in the video. */
     const after = flight?.after, partner = createPlayer({ role: "batter", tone: 3, shadow: true }); scene.add(partner.group);
     const laneA = -offX * 1.3, laneB = offX * 1.3, endB = PITCH_M - 1;
@@ -221,7 +224,7 @@ export default function ShotFlight3D({ ball, hand = "right", ropeM = 65, fieldKe
       if (name === "field") { const k = Math.max(1, 1.28 / camera.aspect); return [[0, R * 1.32 * k, MID + R * 1.86 * k], [0, 0, MID + R * 0.06]]; }
       if (name === "top") return [[0, R * 2.3, MID + 0.1], [0, 0, MID]];
       const far = Math.max(12, Math.hypot(end.x, end.z));
-      if (name === "batter") { const x = replay ? poseAt(replay, t).hands[0] : -offX * 0.3; return [[x + offX * 1.1, 1.5, zc + 4.6], [x, 0.95, zc]]; }
+      if (name === "batter") { const x = replay ? poseAt(replay, t).hands[0] : -offX * 0.3; return [[x - offX * 0.25, 1.75, zc + 4.7], [x, 1.05, zc]]; }   // from the bowler's end, as the video is filmed
       if (name === "side") return [[-offX * Math.max(15, far * 0.9), 5 + far * 0.12, Math.max(6, end.z * 0.5)], [0, 1, Math.max(6, end.z * 0.5)]];
       if (name === "broadcast") return [[0, 10 + far * 0.35, PITCH_M + 12 + far * 0.55], [end.x * 0.35, 0, Math.min(end.z * 0.3, 14)]];
       // Follow: behind the bowler's arm for the delivery, then back and up with the shot.
@@ -266,6 +269,7 @@ export default function ShotFlight3D({ ball, hand = "right", ropeM = 65, fieldKe
         }
         pose(shown, batT != null && shown > batT + 0.5 ? null : p);
         const since = batT != null ? shown - batT : -9;
+        if (band) { band.visible = shown > path[0].t && shown < path[path.length - 1].t + 0.6; band.geometry.setDrawRange(0, 6 * Math.max(0, path.filter((q) => q.t <= shown).length - 1)); }
         if (call) {
           call.visible = shown >= callT - 0.01 && shown < callT + 0.4;
           for (const f of men) if (f.role === "keeper" || /keeper/i.test(f.name)) f.tag.visible = !call.visible;     // both stand at the stumps
@@ -340,7 +344,7 @@ export default function ShotFlight3D({ ball, hand = "right", ropeM = 65, fieldKe
           <div className="sf3-row sf3-marks">
             {flight.marks.map((m) => <button key={m.key} type="button" onClick={() => seek(m.t)}>{m.label} <b>{m.t.toFixed(2)} s</b></button>)}
           </div>
-          <p className="sr-note"><i className="sf3-key" style={{ background: "#3f8fd8" }} />Delivery{flight.hasShot ? <><i className="sf3-key" style={{ background: COLORS.shot }} />Shot{flight.rolled ? " and estimated bounce and roll" : ""}</> : ""}. {flight.hasDelivery ? "Positions come from the tracked ball; " : "The delivery was not in view; "}flight after the last tracked frame is calculated. {replay ? `The batter’s body and bat follow the video as seen from the bowler’s end; ${replay.batSeen > 0.3 ? "the bat was found in the frames and is filled in where it was hidden" : "the bat was not found, so it follows the forearms"}${replay.contact ? ", and at contact it runs from the hands to the ball" : ""}. How far each joint is towards or away from the camera is worked out from body proportions, not measured. The fielders come from the field setup.` : "The batter’s movement was not traced, so the figure waits in a stance. The fielders come from the field setup."}{flight.after?.lengths ? " The batters’ running and the throw replay the score; they are not seen in the video." : ""} The stadium and its crowd are scenery.</p>
+          <p className="sr-note"><i className="sf3-key" style={{ background: "#3f8fd8" }} />Delivery{flight.hasShot ? <><i className="sf3-key" style={{ background: COLORS.shot }} />Shot{flight.rolled ? " and estimated bounce and roll" : ""}</> : ""}. {flight.hasDelivery ? "Positions come from the tracked ball; " : "The delivery was not in view; "}flight after the last tracked frame is calculated. {replay ? `The batter’s body and bat follow the video as seen from the bowler’s end; ${replay.batSeen > 0.3 ? "the orange band is the path of the bat’s end, faint where the video hid the bat and its way is worked out" : "the bat was not found, so it follows the forearms"}${replay.contact ? ", and at contact it runs from the hands to the ball" : ""}. How far each joint is towards or away from the camera is worked out from body proportions, not measured. The fielders come from the field setup.` : "The batter’s movement was not traced, so the figure waits in a stance. The fielders come from the field setup."}{flight.after?.lengths ? " The batters’ running and the throw replay the score; they are not seen in the video." : ""} The stadium and its crowd are scenery.</p>
         </>
       )}
     </div>

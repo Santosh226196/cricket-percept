@@ -126,6 +126,7 @@ export function shotFamilies() {
 
 /** Slope that separates the two (10 net clips from one phone, judged by eye). */
 const BAT_LEVEL_DEG = 34;
+const BAT_FLAT_DEG = 62;
 
 const wrap = (a) => ((((a + 180) % 360) + 360) % 360) - 180;
 
@@ -160,7 +161,7 @@ export function rankShots(ev) {
   if (!ev || !fin(ev.angle)) return null;
   const has = {
     launch: fin(ev.launch), height: fin(ev.contactH), foot: Boolean(ev.foot), length: fin(ev.lengthM),
-    power: fin(ev.exit) || fin(ev.carry), bat: fin(ev.batSlope),
+    power: fin(ev.exit) || fin(ev.carry), bat: fin(ev.batSlope) || fin(ev.batDeg),
   };
   has.footOrLength = has.foot || has.length;
   // A hook or a pull is defined by a ball that got up: seen from its length or
@@ -177,9 +178,11 @@ export function rankShots(ev) {
   const launchSoft = Math.hypot(4, fin(ev.launchSd) ? Math.min(15, Math.max(0, ev.launchSd)) : 0);
   // Degrees below level from the batter's shoulders to the ball at contact: a
   // ball met far out and high needs a horizontal bat, one met low an upright one.
-  const cross = has.bat ? 1 / (1 + Math.exp((ev.batSlope - BAT_LEVEL_DEG) / 2.5)) : null;
+  // The bat itself, where it was seen at contact, says the same: 0 upright, 90 flat.
+  const flat = [fin(ev.batSlope) ? 1 / (1 + Math.exp((ev.batSlope - BAT_LEVEL_DEG) / 2.5)) : null, fin(ev.batDeg) ? 1 / (1 + Math.exp((BAT_FLAT_DEG - ev.batDeg) / 5)) : null].filter((v) => v != null);
+  const cross = flat.length ? flat.reduce((a, b) => a + b, 0) / flat.length : null;
   // In a net a slow ball pitched full still gets up to waist height: how high it
-  // was met is what makes it a pull, and length only stands in for that.
+  // was met is what makes it a pull or a cut, and length only stands in for that.
   const metHigh = has.height && ev.contactH >= 0.85;
   const FLOOR = 0.03;                       // measurements have error too
   const f = (g) => FLOOR + (1 - FLOOR) * g;
@@ -192,7 +195,7 @@ export function rankShots(ev) {
     if (has.launch && s.launch) fit *= f(band(Math.max(-15, ev.launch), s.launch, launchSoft));
     if (has.height && s.height) fit *= f(band(ev.contactH, s.height, 0.13));
     if (cross != null && s.bat) fit *= 0.1 + 0.9 * (s.bat === "cross" ? cross : 1 - cross);
-    if (has.length && s.length && !(metHigh && s.family === "Pull / hook")) fit *= f(band(ev.lengthM, s.length, 1.3));
+    if (has.length && s.length && !(metHigh && (s.family === "Pull / hook" || s.family === "Cut"))) fit *= f(band(ev.lengthM, s.length, 1.3));
     // Feet are read from ball depth, the weakest cue: a hint, never a veto.
     if (has.foot && s.foot) fit *= ev.foot === s.foot ? 1 : 0.4;
     if (s.power) {

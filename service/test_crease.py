@@ -138,6 +138,46 @@ class Stumps(unittest.TestCase):
         self.assertEqual(self.check((1,), body)['status'], 'hidden')
 
 
+class WhichWicket(unittest.TestCase):
+    """Trousers, a shoe and a net pole also make upright bars."""
+
+    def crops(self, n, legs=None, wicket=True):
+        out = []
+        for k in range(n):
+            im = scene(seed=k, stumps=(0, 1, 2) if wicket else ())
+            if legs:
+                x = legs(k)
+                cv2.rectangle(im, (x, 1095), (x + 6, 1185), (235, 235, 235), -1)
+                cv2.rectangle(im, (x + 14, 1095), (x + 20, 1185), (40, 35, 35), -1)
+            out.append(im)
+        tall = float(C._row(CAM, FAR) - C._row(CAM, FAR, C.STUMP_H))
+        return out, (300, 1040, 800, 1230), np.linspace(0.8, 1.25, 10) * tall
+
+    def test_the_wicket_stays_the_trousers_move(self):
+        found = C.agreed_wicket(*self.crops(9, legs=lambda k: 640 + 9 * k))
+        self.assertIsNotNone(found)
+        self.assertAlmostEqual(found['x'][1], C.to_pixel(CAM, FAR, 0)[0], delta=4)
+
+    def test_two_stumps_do_not_tell_which_one_is_hidden(self):
+        pair = [scene(seed=k, stumps=(0, 1)) for k in range(9)]
+        self.assertIsNone(C.agreed_wicket(pair, *self.crops(1)[1:]))
+
+    def test_no_wicket_in_the_picture_gives_none(self):
+        self.assertIsNone(C.agreed_wicket(*self.crops(9, wicket=False)))
+
+    def test_moving_legs_alone_are_no_wicket(self):
+        self.assertIsNone(C.agreed_wicket(*self.crops(9, legs=lambda k: 500 + 17 * k, wicket=False)))
+
+    def test_bars_of_different_colours_are_not_one_wicket(self):
+        lab = np.full((60, 80, 3), 120.0, np.float32)
+        lab[:, 20:25] = (220, 128, 128)
+        lab[:, 50:55] = (40, 128, 128)
+        xs, strong = [22, 37, 52], [True, False, True]
+        self.assertFalse(C._one_wood([lab], xs, strong, 5, 0, 60))
+        lab[:, 50:55] = (215, 128, 128)
+        self.assertTrue(C._one_wood([lab], xs, strong, 5, 0, 60))
+
+
 class FrontFoot(unittest.TestCase):
     def feet(self, dist):
         def ankle(d, x):

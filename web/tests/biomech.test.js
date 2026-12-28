@@ -29,6 +29,7 @@ test("too few sightings give no speed, and a ball faster than the bat allows is 
   const { swing } = towardsCamera(60);
   assert.equal(batSpeed3d(swing.map((p) => ({ ...p, bat: "arms" })), 1, {}).kmh, null);
   assert.equal(batSpeed3d(swing, 1, { exitSpeed: 150, pace: { kmh: 100 } }).agrees, false);
+  assert.equal(batSpeed3d(swing, 1, { exitSpeed: 150, pace: { kmh: 100 } }).kmh, null, "a bat too slow for its ball is not shown");
   assert.equal(batSpeed3d(swing, 1, { exitSpeed: 60, pace: { kmh: 100 } }).agrees, true);
 });
 test("a still, upright batter reads as still and upright", () => {

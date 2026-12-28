@@ -6,12 +6,15 @@ export default function BallTravel({ travel, ball, hasShot, ropeM, dotRef }) {
   const max = Math.max(ropeM, travel.total) * 1.02, at = (v) => `${(100 * v) / max}%`;
   const how = { six: "over the rope", four: `to the ${ropeM} m rope`, caught: `to ${travel.by}, in the air`, fielded: `to ${travel.by}`, stopped: "until it stopped" }[travel.end];
   const deg = Number.isFinite(ball?.angleDeg) ? Math.round(Math.abs(ball.angleDeg)) : null;
+  const seen = (ball?.shotResult || ball?.runInput)?.seen;
+  const watched = seen?.m > 0 ? Math.min(seen.m, travel.total) : null;
   const ticks = []; for (let v = 0; v < ropeM * 0.89; v += travel.step) ticks.push(v);
   const facts = [
     ["Off the bat", travel.exit != null ? `${Math.round(travel.exit)} km/h` : "–"],
     ["Direction", deg == null ? "–" : deg < 3 ? "Straight" : `${deg}° ${ball.angleDeg > 0 ? "off" : "leg"} side`],
     ["In the air", m(travel.airM)],
     ["Along the ground", m(travel.groundM)],
+    ["Followed in the video", watched == null ? "–" : m(watched)],
     ["Time", `${travel.timeS.toFixed(1)} s`],
     ["If nobody stopped it", m(Math.max(travel.alone, travel.total))],
   ];
@@ -26,7 +29,7 @@ export default function BallTravel({ travel, ball, hasShot, ropeM, dotRef }) {
       </div>
       <div className="bt3-ticks" aria-hidden="true">{ticks.map((v) => <span key={v} style={{ left: at(v) }}>{v === 0 ? "Bat" : v}</span>)}<span style={{ left: at(ropeM) }}>Rope</span></div>
       <dl>{facts.map(([k, v]) => <div key={k}><dt>{k}</dt><dd>{v}</dd></div>)}</dl>
-      <p className="bt3-note">{ball?.directionQuality?.ok === false ? "Approximate: only part of this shot was seen. " : ""}Worked out from the measured speed, direction and launch. After the last tracked frame the bounce and roll are calculated.</p>
+      <p className="bt3-note">{ball?.directionQuality?.ok === false ? "Approximate: only part of this shot was seen. " : ""}Counted from where the bat met the ball. {watched == null ? "Worked out from the measured speed, direction and launch" : `The first ${m(watched)} were followed in the video; the rest is worked out from the speed and direction`}{seen?.ground ? ", with the bounce as the video showed it" : ""}. Nets are not taken into account.</p>
     </section>
   );
 }

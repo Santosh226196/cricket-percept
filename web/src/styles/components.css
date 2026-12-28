@@ -465,11 +465,6 @@ select,input,textarea{font-family:var(--cc-font);}
 .bc-tip b{color:var(--chalk,#f4f4f1)}
 /* swing */
 .bc-groundline{stroke:#6b6b67;stroke-width:1.5}
-.bc-body polyline,.bc-body line,.bc-body circle{fill:none;stroke:#a6a6a0;stroke-width:6;stroke-linecap:round;stroke-linejoin:round}
-.bc-body circle{stroke-width:3}
-.bc-swing{fill:none;stroke:#00a888;stroke-width:2.5;stroke-dasharray:6 5;stroke-linecap:round}
-.bc-bat{stroke:#d9ad6c;stroke-width:9;stroke-linecap:round}
-.bc-bat.ghost{stroke-opacity:.35}
 .bc-lbl{fill:#f4f4f1;font-size:12px;font-weight:600;paint-order:stroke;stroke:#0f1b14;stroke-width:3px}
 .bc-big{fill:#f4f4f1;font-size:26px;font-weight:800}
 .bc-donut{display:grid;grid-template-columns:minmax(150px,220px) 1fr;gap:12px;align-items:center}

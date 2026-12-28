@@ -124,13 +124,43 @@ when every invariant passes.
   they differ by more than 20° the direction is labelled approximate.
 - In the 3D view, flight after the last tracked frame is calculated and roll is an
   estimate. The batter's body and bat are traced from the video in the plane facing
-  the bowler; their depth is not measured, and the bat is filled in between frames
-  where it was hidden. An untraced batter is drawn standing still.
+  the bowler; the body's depth is not measured. How far the bat leans towards or away from
+  the camera is worked out from how short it looks: behind the hands before the ball, in
+  front of them after it. Where the video hid the bat, its way in 3D is worked out between
+  the frames that show it, and the orange band is faint there. An untraced batter is drawn standing still.
+- The bat flow and the bat on the video show only frames in which the bat itself was
+  found. On the test clips that is between 40 and 85 % of the frames around the hit: a
+  bat pointing at the camera, behind the batter or blurred is left out. A single box can
+  still be wrong for a frame, most often just before the hit when the bat looks short.
+- Front foot or back foot needs a step of at least 0.4 m along the pitch, read from where
+  the feet stand in the picture. Between 0.15 and 0.4 m it reads "Not measured".
+- Ball speed is the speed at release: one flight (gravity and air drag) is run back from
+  where the ball pitched, met the bat, or went past the batter. On made-up balls of 45 to
+  120 km/h it came back within 6 %. No radar has checked it on a real one.
+- A ball timed over less than a quarter of a second has a rough speed: it is marked ~ and
+  left out of the speed graphs.
 - Fielders come from the chosen setup, never from the video. Predicted runs depend on
   that setup and on the chosen ground size, and are an estimate, not a result.
-- Distance after landing is calculated: the loss at the first bounce and the height of
-  the bounces were read from two tennis-ball clips on artificial turf (IMG_3341 and
-  IMG_3379). Leather-ball bounce and rolling friction are typical values.
+- Delivery figures come from two fitted flights, down to the pitch and up to the bat, that
+  meet where the ball pitched (`web/src/lib/bounceSeen.js`, `releasePace.js`). On made-up
+  balls with known figures the length was within 0.25 m and the angles within a few degrees.
+  Real videos have not been checked against a speed gun or a tape measure.
+- A ball hit less than 0.15 s after it pitched has no speed, turn or angle off the pitch:
+  too little of it was seen. They stay empty.
+- When the video starts just before the bounce there is no release height, and the ball
+  speed is rough. If only the way up was seen, the speed is worked out from it, taking
+  58 % as kept at the bounce (31-73 % was measured in the test clips), and is marked rough.
+- Swing is the bend in the flight only. A ball bowled across the pitch in a straight line
+  has none. Lens distortion can add a few centimetres, so under 10 cm is called straight.
+- Distances are counted from where the bat met the ball. Only the part "followed in the
+  video" was seen (`shotResult.seen`); the rest is calculated from speed, direction and drag.
+- When the video shows the ball land and touch the ground again, its speed and height off
+  the ground come from those two places (`web/src/lib/groundSeen.js`). Otherwise the bounce
+  is assumed: the losses were read from two tennis-ball clips on artificial turf (IMG_3341
+  and IMG_3379), which disagree on what later bounces cost, so a value in between is used.
+  Leather-ball bounce and rolling friction are typical values.
+- No distance has been checked against a tape measure. A net, wall or catch after the last
+  tracked frame is not known: the distance is what the ball would do on an open field.
 - The batters' running and the throw in the 3D replay act out the score. They are not
   seen in the video.
 - Grounded, aerial and mixed are worked out from launch angle and calculated carry.
@@ -154,6 +184,14 @@ when every invariant passes.
 - Umpire calls: none of those clips has an LBW, a bowled, a wide, a no-ball or a full
   toss. They gave no false "out", but the positive calls are tested on made-up balls only.
   Percentages say how sure the app is, not a tested accuracy.
+- Full toss, waist-high no-ball and wide (off, leg, and a full toss gone wide) are therefore
+  checked only on made-up balls sent through the whole analysis as pixels
+  (`web/tests/deliveryCalls.test.js`, `service/test_ball_colour.py`). A missed full toss
+  is called only when the ball was seen going past the batter.
+- Stumps and trousers both make upright bars. Bars of clearly different colours are not
+  taken for one wicket, and separate sets of frames have to agree on the place. When they
+  do not, distances come from the batter and are marked rougher.
+- The marks drawn on the video take their batter from the analysis when it is sure of one.
 - Overstepping is judged only when the bowler's front foot and stumps are both in view,
   which a camera behind the stumps often misses.
 - A red or pink ball is looked for only when no yellow-green delivery is found. It was

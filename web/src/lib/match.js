@@ -91,7 +91,7 @@ export function estimateRuns(shot, { ropeM = 65, fieldKey } = {}) {
 export function runInput(shot) {
   if (!shot) return undefined;
   const keep = {};
-  for (const k of ["distance", "exitKmh", "launchAngle", "maxHeight", "flightTime", "landingMs", "landingDeg", "rollM", "drag", "grounded", "direction", "directionQuality", "errors"]) if (shot[k] !== undefined) keep[k] = shot[k];
+  for (const k of ["distance", "exitKmh", "launchAngle", "maxHeight", "flightTime", "landingMs", "landingDeg", "rollM", "drag", "grounded", "after", "seen", "direction", "directionQuality", "errors"]) if (shot[k] !== undefined) keep[k] = shot[k];
   return keep;
 }
 

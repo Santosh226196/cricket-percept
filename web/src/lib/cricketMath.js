@@ -65,7 +65,9 @@ export function bowlSpeed(points, { pitchLen = PITCH_M, creaseZ = 1.22 } = {}) {
     kmh: Math.round(kmh * 10) / 10, mph: Math.round(ms * 2.23694 * 10) / 10,
     ms: Math.round(ms * 100) / 100, dt: Math.round(dt * 1000) / 1000,
     dist: Math.round(dist * 100) / 100, method, points: pts.length,
-    trusted: kmh >= 30 && kmh <= 190 && pts.length >= 6,
+    // Timed over less than a quarter of a second, a small error in where the ball was is a large one in its speed.
+    trusted: kmh >= 30 && kmh <= 190 && pts.length >= 6 && dt >= 0.25,
+    brief: dt < 0.25,
   };
 }
 
@@ -108,9 +110,42 @@ function linfit(ts, vs) {
 }
 
 /* ───────────── BATTER: launch state from post-contact points ───────────── */
+/** What air drag alone moved the ball by at the given times, for a launch s. `flat`: along the ground only. */
+function dragShift(s, times, drag, flat) {
+  const out = [], h = 1 / 240;
+  let x = 0, y = 0, z = 0, vx = s.vx, vy = flat ? 0 : s.vy, vz = s.vz, t = 0;
+  for (const at of times) {
+    while (t < at - 1e-9) {
+      const d = Math.min(h, at - t), k = drag * Math.hypot(vx, vy, vz);
+      vx -= k * vx * d; vy -= flat ? 0 : (G + k * vy) * d; vz -= k * vz * d;
+      x += vx * d; y += vy * d; z += vz * d; t += d;
+    }
+    out.push({ x: x - s.vx * at, y: y - (s.vy * at - 0.5 * G * at * at), z: z - s.vz * at });
+  }
+  return out;
+}
+
 /** `runOn`: the same ball followed past its first landing. The ground takes its
-    height away, not its heading, so the longer path measures that better. */
-export function fitLaunch(points, { runOn = null } = {}) {
+    height away, not its heading, so the longer path measures that better.
+    `drag`: the speed wanted is the one off the bat. A straight line through a ball
+    that is slowing gives its average, and the flight worked out from that slows it twice. */
+export function fitLaunch(points, { runOn = null, drag = 0, after = null } = {}) {
+  let s = fitLine(points, runOn);
+  // Hit straight into the ground: two places where it touched say more than its size can.
+  if (runOn?.length > points.length && Number.isFinite(after?.vx) && Number.isFinite(after?.vz)) return { ...s, vx: after.vx, vz: after.vz };
+  if (!(drag > 0)) return s;
+  const t0 = points[0].t, long = runOn?.length > points.length ? runOn : null;
+  const less = (list, moved) => list.map((p, i) => ({ ...p, x: p.x - moved[i].x, y: p.y - moved[i].y, z: p.z - moved[i].z }));
+  for (let k = 0; k < 4; k++) {
+    const move = (list, flat) => less(list, dragShift(s, list.map((p) => p.t - t0), drag, flat));
+    const next = fitLine(move(points, false), long && move(long, true));
+    if (!(Math.hypot(next.vx, next.vy, next.vz) < 90)) break;      // wild points: the straight line is the safer answer
+    s = next;
+  }
+  return s;
+}
+
+function fitLine(points, runOn) {
   const t0 = points[0].t;
   const ts = points.map((p) => p.t - t0);
   const flat = runOn?.length > points.length ? runOn : points, tf = flat.map((p) => p.t - t0);
@@ -150,33 +185,37 @@ export function simulateFlight(s, { dt = 0.002, drag = DRAG_K } = {}) {
 
 /* Ball on the ground after its first landing. It does not simply roll: it
    bounces on. The first bounce scrapes speed off until the ball spins with the
-   ground, and after that a bounce costs almost none; only when the bounces have
+   ground, and after that a bounce costs less; only when the bounces have
    died does the grass slow it.
    Tennis ball: read from our own clips, where the ball is seen after it lands
    (IMG_3341, IMG_3379): 56-60 % of its forward speed kept at the first bounce,
-   then no loss that could be seen, and 0.65-0.75 of the falling speed returned.
+   and 0.65-0.75 of the falling speed returned. A later bounce took a quarter of its
+   speed in IMG_3341 and nothing that could be seen in IMG_3379: in between is used.
    Leather ball: a solid sphere keeps 5/7, and grass returns less; typical
    figures, not measured here. So is the grass friction, for both balls. */
 export const ROLL_FRICTION = 2.5;    // m/s²
 export const ROLL_DRAG = DRAG_K;
 const SCRAPE = 0.55;                 // sliding friction while the ball is not yet rolling
+const LATER = { most: 0.15, grip: 0.2 };   // speed a later bounce takes: a share of it at most, less for a small hop
 const BOUNCES = { tennis: { back: 0.7, keep: 0.6 }, leather: { back: 0.4, keep: 5 / 7 } };
 export const ballOf = (drag = ROLL_DRAG) => (drag > 0.012 ? "tennis" : "leather");
 
 /**
  * The ball from its first landing until it stops: [{ t, s, y }], s in metres
  * from where it landed. `rolling`: `vh` was already read after the first bounce.
+ * `after`: { ms, upMs } as it left the ground there, when the video showed it.
  */
-export function groundRun(vh, descentDeg = 20, { drag = ROLL_DRAG, rolling = false, dt = 0.05, maxS = 20 } = {}) {
+export function groundRun(vh, descentDeg = 20, { drag = ROLL_DRAG, rolling = false, after = null, dt = 0.05, maxS = 20 } = {}) {
   const { back, keep } = BOUNCES[ballOf(drag)];
   let v = Math.max(0, num(vh) ?? 0), down = v * Math.tan((clampNum(num(descentDeg) ?? 20, 0, 85) * Math.PI) / 180);
   let slip = rolling ? 0 : v * (1 - keep), up = 0, y = 0, s = 0, t = 0;
-  const land = () => {
+  const land = (later = false) => {
     const lost = Math.min(slip, SCRAPE * (1 + back) * down);
     slip -= lost; v -= lost;
+    if (later) v -= Math.max(0, Math.min(LATER.most * v, LATER.grip * (1 + back) * down) - lost);
     up = back * down; if (up < 0.5) up = 0;                  // under 2 cm: it rolls
   };
-  land();
+  if (after?.ms > 0) { v = after.ms; up = Math.max(0, num(after.upMs) ?? 0); slip = 0; } else land();
   const out = [{ t, s, y }];
   const h = 0.005, every = Math.round(dt / h);
   for (let i = 1; t < maxS && v > 0.15; i++) {
@@ -185,7 +224,7 @@ export function groundRun(vh, descentDeg = 20, { drag = ROLL_DRAG, rolling = fal
     s += v * h; t += h;
     if (air) {
       y += up * h; up -= G * h;
-      if (y <= 0 && up < 0) { down = -up; y = 0; land(); }
+      if (y <= 0 && up < 0) { down = -up; y = 0; land(true); }
     }
     if (i % every === 0) out.push({ t, s, y });
   }
@@ -194,20 +233,21 @@ export function groundRun(vh, descentDeg = 20, { drag = ROLL_DRAG, rolling = fal
 }
 
 /** Metres the ball runs on after landing if nobody stops it. */
-export function rollDistance(vh, descentDeg, drag = ROLL_DRAG, { rolling = false } = {}) {
-  return groundRun(vh, descentDeg, { drag, rolling, dt: 1 }).at(-1).s;
+export function rollDistance(vh, descentDeg, drag = ROLL_DRAG, { rolling = false, after = null } = {}) {
+  return groundRun(vh, descentDeg, { drag, rolling, after, dt: 1 }).at(-1).s;
 }
 
-/* Distance from the batter's stumps + run classification. */
-export function shotResult(points, { ropeM = 65, drag = DRAG_K, runOn = null } = {}) {
+/* Distance from where the bat met the ball + run classification.
+   `after`: the ball's speed along and up from the ground after it first landed, when that was seen. */
+export function shotResult(points, { ropeM = 65, drag = DRAG_K, runOn = null, after = null } = {}) {
   if (points.length < 3) return null;
-  const launch = fitLaunch(points, { runOn });
+  const launch = fitLaunch(points, { runOn, drag, after });
   const fl = simulateFlight(launch, { drag });
-  const landDist = Math.hypot(fl.landing.x, fl.landing.z);
+  const landDist = Math.hypot(fl.landing.x - launch.x, fl.landing.z - launch.z);
   const vh = Math.hypot(fl.vLand.vx, fl.vLand.vz);
   const landingDeg = (Math.atan2(-fl.vLand.vy, vh) * 180) / Math.PI;
   // Estimate, if nobody fields it. With `runOn` the speed was read after it hit the ground.
-  const rollM = rollDistance(vh, landingDeg, drag, { rolling: runOn?.length > points.length });
+  const rollM = rollDistance(vh, landingDeg, drag, { rolling: runOn?.length > points.length, after });
   const exitMs = Math.hypot(launch.vx, launch.vy, launch.vz);
   let runs, label;
   if (landDist >= ropeM)             { runs = 6; label = "SIX"; }
@@ -224,6 +264,7 @@ export function shotResult(points, { ropeM = 65, drag = DRAG_K, runOn = null } =
     landingDeg,
     rms: launch.rms,
     drag,
+    ...(after ? { after } : {}),
     runs, label,
     path: fl.path,
   };

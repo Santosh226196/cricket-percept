@@ -1023,6 +1023,43 @@ def _stands_behind(track, other):
             and 0.85 <= float(np.median(sizes)) <= 1.7)
 
 
+# Batters 7 m from the camera score 0.41, those further off more; bowlers and stray arms 0.15 at most.
+STRIKER_END_MIN = 0.35
+# The bowler lets go of the ball beside their own body: 0 to 0.2 body heights away on
+# 17 net clips. A non-striker standing on the other side was 1.05 away.
+BOWLER_REACH = 0.6
+
+
+def _could_have_bowled(samples, start, striker_end, width, height):
+    """False for a person too far to the side of where the ball first appeared."""
+    if striker_end != "far" or not start or not samples:
+        return True
+    box = min(samples, key=lambda s: abs(s[0] - start["fi"]))[1]["box"]
+    gap = max(box[0] - start["u"], start["u"] - box[2], 0.0)
+    # Someone close to the camera is often cut off: an arm alone is no body height.
+    return gap <= BOWLER_REACH * max(box[3] - box[1], 0.35 * height)
+
+
+def _drop_faint_batsmen(tracks):
+    """A patch of leaves that looks a little like a person is not the batsman while a clear person is there.
+
+    A tree above the net scored 0.2 and won on "far end of the picture"; the batsman below it scored 0.8.
+    """
+    def clear(track):
+        return float(np.median([float(p.get("score", 0) or 0) for _, p in track["samples"]]))
+
+    pool = [t for t in tracks if len(t["samples"]) >= 3 and t.get("_batsman_ok")]
+    if not pool:
+        return
+    best = max(pool, key=clear)
+    head, sure = best["box"][1], clear(best)
+    for track in pool:
+        # Feet above a clearer person's head: that is up in the trees, not standing on the ground.
+        floats = track["box"][3] < head and clear(track) < 0.5 * sure
+        if track is not best and not track.get("holdLock") and (floats or clear(track) < min(0.35, 0.5 * sure)):
+            track["_batsman_ok"] = False
+
+
 def _assign_roles(frames, tracks, width, height, wicket_zone=None, wickets=None, striker_end=None, debug=False):
     """Label at most one batsman and one bowler; never fielders or keepers.
 
@@ -1241,7 +1278,7 @@ def _assign_roles(frames, tracks, width, height, wicket_zone=None, wickets=None,
         mean_b = float(np.mean(b_series)) if b_series else 0.0
         mean_w = float(np.mean(w_series)) if w_series else 0.0
         batsman_support = (bat_frac >= 0.2 or late_hits > 0 or end_prox >= 0.35
-                           or stump >= 0.4 or max(end_vals or [0.0]) >= 0.5)
+                           or stump >= 0.4 or max(end_vals or [0.0]) >= STRIKER_END_MIN)
         bowler_support = (near_max >= cfg.near_bowler_min or early_hits > 0
                           or start_prox >= 0.35 or ran or motion_cue >= 0.4
                           or max(arm_flags or [0.0]) >= 1.0)
@@ -1286,7 +1323,9 @@ def _assign_roles(frames, tracks, width, height, wicket_zone=None, wickets=None,
         track["_role_series"] = {"batsman": b_series, "bowler": w_series,
                                  "frames": [fi for fi, _ in samples]}
         track["_batsman_ok"] = bool(hold_lock or (batsman_support and not ran and not near_bowler))
-        track["_bowler_ok"] = bool(bowler_support)
+        track["_bowler_ok"] = bool(bowler_support and _could_have_bowled(samples, start, striker_end, width, height))
+
+    _drop_faint_batsmen(tracks)
 
     # In a real window, a one-frame person is almost always a flicker or a
     # background object. Require two sightings before naming a player.

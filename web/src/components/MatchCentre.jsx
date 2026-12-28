@@ -1460,7 +1460,7 @@ export default function MatchCentre() {
     </div>
   );
   const clipPlayer = src && (
-    <VisionOverlay videoRef={videoRef} vision={vision} visionStatus={visionStatus} ballPath={current?.path || latest?.path || []} crease={current?.crease || heldBall?.crease || null}>
+    <VisionOverlay videoRef={videoRef} vision={vision} visionStatus={visionStatus} ballPath={current?.path || latest?.path || []} players={(current?.path ? current : latest?.path ? latest : null)?.players || heldBall?.players || null} crease={current?.crease || heldBall?.crease || null}>
     <video ref={videoRef} src={src} muted playsInline controls controlsList="nofullscreen nodownload noremoteplayback" disablePictureInPicture preload="auto" className="mc-video"
       onTimeUpdate={(event) => {
         const end = reviewEndRef.current;
@@ -1853,7 +1853,7 @@ export default function MatchCentre() {
                 pathSource={scene3d.synthetic ? "Reconstructed estimate" : "Tracked from video · 3D estimate"}
                 power={selected?.powerInfo} score={stats} runs={selected?.runs > 0 ? selected.runs : 0}
                 deliveries={deliveries.filter((d) => (d.hand || hand) === (selected?.hand || hand))}
-                batterMove={selected?.batterMove || null}
+                batterMove={selected?.batterMove || null} ball={selected || null}
                 hitHeight={selected?.angles?.bat?.contactHeightM ?? null}
                 hitBand={selected?.angles?.bat?.contactBand || heightBand(selected?.angles?.bat?.contactHeightM)} />
             </Suspense>

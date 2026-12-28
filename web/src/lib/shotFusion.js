@@ -80,11 +80,13 @@ export function measuredEvidence(ball = {}) {
     carry: !rebound && !flight.grounded && fin(ball.carry) && ball.carry > 0 ? ball.carry : null,
     exit: !rebound && !flight.grounded && exit > 0 ? exit : null,
     batSlope: !rebound && fin(ball.batSlopeDeg) ? ball.batSlopeDeg : null,
+    batDeg: !rebound && fin(ball.batContactDeg) ? ball.batContactDeg : null,
     contactH: !rebound && fin(bat.contactHeightM) ? bat.contactHeightM : null,
     foot: /back/i.test(footText) ? "back" : /front|down the track/i.test(footText) ? "front" : null,
     lengthM: fin(ball.lengthM) ? ball.lengthM : null,
     pace: fin(ball.pace?.kmh) ? ball.pace.kmh : null,
-    swing: /straight/i.test(swing) ? "straight" : /off side/i.test(swing) ? "off" : /leg side/i.test(swing) ? "leg" : null,
+    // A bat that met the ball lying flat did not come down straight, wherever it finished.
+    swing: /straight/i.test(swing) ? (fin(ball.batContactDeg) && ball.batContactDeg >= 60 ? null : "straight") : /off side/i.test(swing) ? "off" : /leg side/i.test(swing) ? "leg" : null,
     contact: ball.contact === true,
   };
 }
@@ -95,7 +97,8 @@ function evidenceText(ev) {
   const bits = [a < 3 ? "straight" : `${ev.angleApprox ? "about " : ""}${a}° ${ev.angle > 0 ? "off" : "leg"} side`];
   if (ev.launch != null) bits.push(ev.launch < 5 ? "along the ground" : `${Math.round(ev.launch)}° launch`);
   if (ev.contactH != null) bits.push(`met at ${ev.contactH.toFixed(1)} m`);
-  if (ev.batSlope != null) bits.push(ev.batSlope < 32 ? "horizontal bat" : ev.batSlope > 36 ? "upright bat" : "bat at an angle");
+  if (ev.batDeg != null) bits.push(ev.batDeg >= 65 ? "horizontal bat" : ev.batDeg <= 45 ? "upright bat" : "bat at an angle");
+  else if (ev.batSlope != null) bits.push(ev.batSlope < 32 ? "horizontal bat" : ev.batSlope > 36 ? "upright bat" : "bat at an angle");
   if (ev.exit != null) bits.push(`${Math.round(ev.exit)} km/h off the bat`);
   if (ev.foot) bits.push(`${ev.foot} foot`);
   if (ev.lengthM != null) bits.push(`pitched ${ev.lengthM.toFixed(1)} m out`);

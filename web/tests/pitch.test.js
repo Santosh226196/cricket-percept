@@ -32,8 +32,14 @@ test("bounce is projected when the clip ends before ground contact", () => {
   assert.ok(Math.abs(bounce.z - 2.4) < 0.3, `bounce z was ${bounce.z}`);
   const report = bowlReport(points, { hand: "right" });
   assert.equal(report.length.label, "Full length");
-  assert.equal(report.direction.kind, "in");
+  assert.equal(report.direction.kind, "straight", "angled across the pitch in a straight line is not swing");
   assert.equal(report.line.side, "off");
+});
+
+test("swing is the bend in the flight, on top of the angle it was bowled at", () => {
+  const kind = (bend, hand) => bowlReport(sample((t) => ({ x: 0.5 - 0.6 * t + bend * t * t, y: 2 - 0.5 * G * t * t, z: 20.12 - 28 * t }), 66), { hand }).direction;
+  assert.equal(kind(-1.2, "right").kind, "in"); assert.equal(kind(-1.2, "left").kind, "out");
+  assert.ok(Math.abs(kind(1.2, "right").cm - 48) < 6, `${kind(1.2, "right").cm} cm`);
 });
 
 test("bounce is read directly when it is visible", () => {

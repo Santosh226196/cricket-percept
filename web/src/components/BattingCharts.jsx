@@ -1,8 +1,10 @@
 import { useMemo, useState } from "react";
 import {
   PITCH_BANDS, batSpeedSeries, beehive, classifyShot, flightStats, pitchMap,
-  shotFlights, flightViewM, shotMix, swingGeometry, wagonSpokes,
+  shotFlights, flightViewM, shotMix, wagonSpokes,
 } from "../lib/battingCharts";
+import { batFlow } from "../lib/batFlow";
+import BatFlow from "./BatFlow";
 
 /* Outcome colours: the same key on the pitch map, wagon wheel and shot distance. */
 const KIND = {
@@ -261,56 +263,13 @@ function BatSpeed({ deliveries, labelOf }) {
   );
 }
 
-/* ───────── Bat swing path ───────── */
-function SwingPath({ deliveries, selected, labelOf }) {
-  const pick = useMemo(() => {
-    const ok = (d) => d && swingGeometry(d);
-    if (ok(selected)) return selected;
-    for (let i = deliveries.length - 1; i >= 0; i--) if (ok(deliveries[i])) return deliveries[i];
-    return null;
-  }, [deliveries, selected]);
-  const g = pick ? swingGeometry(pick) : null;
-  const S = 92, GX = 160, GY = 214;
-  const X = (h) => GX + h * S, Y = (y) => GY - y * S;
-  const batAt = (p) => {
-    const dh = p.h - g.pivot.h, dy = p.y - g.pivot.y, n = Math.hypot(dh, dy) || 1;
-    return [X(g.pivot.h), Y(g.pivot.y), X(g.pivot.h + (dh / n) * g.batLen), Y(g.pivot.y + (dy / n) * g.batLen)];
-  };
-  const mid = g && g.points.filter((p) => p.t > g.top.t && p.t < g.impact.t);
-  const midP = mid?.length ? mid[Math.floor(mid.length / 2)] : null;
-  // Motion-found bat positions jitter frame to frame: a 3-point median keeps
-  // the arc and drops single-frame jumps (drawing only; angles use raw points).
-  const swingPts = g ? (() => {
-    const raw = g.points.filter((p) => p.t <= g.impact.t + 0.05);
-    const med = (a) => [...a].sort((x, y) => x - y)[Math.floor(a.length / 2)];
-    return raw.map((p, i) => {
-      const w = raw.slice(Math.max(0, i - 1), i + 2);
-      return { h: med(w.map((q) => q.h)), y: med(w.map((q) => q.y)) };
-    });
-  })() : [];
+/* ───────── Bat flow, on the frames of the video ───────── */
+function SwingCard({ ball, flow, name }) {
   return (
-    <Card title="Bat swing path"
-      stats={g ? [["Backlift angle", `${g.backliftDeg}°`], ["Downswing time", g.durationMs ? `${g.durationMs} ms` : "Not seen"], ["Bat angle at impact", `${g.impactDeg}°`]] : null}
-      note={g ? `${ballName(labelOf, pick, deliveries.indexOf(pick))} · side-on, bowler to the right · ${g.src === "wrists + bat" ? "bat followed from the batter's wrists (pose model)" : g.src === "bat model" ? "bat detected by the model" : "bat found from motion"} · ${g.confidence} confidence${g.heights === "batter" ? " · heights scaled to the batter" : g.heights === "relative" ? " · heights relative (camera tilt not set)" : ""}${g.footwork ? ` · ${g.footwork}` : ""}`
-        : null}>
-      {g ? (
-        <svg viewBox="0 0 360 236" className="bc-svg" role="img" aria-label={`Bat swing: backlift ${g.backliftDeg} degrees, impact ${g.impactDeg} degrees`}>
-          <line x1="16" x2="344" y1={GY} y2={GY} className="bc-groundline" />
-          {/* batter, side-on: back foot, front foot, hips, shoulders, head */}
-          <g className="bc-body">
-            <polyline points={`${X(-0.28)},${Y(0)} ${X(-0.12)},${Y(0.45)} ${X(-0.05)},${Y(0.9)} ${X(0.2)},${Y(0.5)} ${X(0.38)},${Y(0)}`} />
-            <line x1={X(-0.05)} y1={Y(0.9)} x2={X(-0.1)} y2={Y(1.42)} />
-            <polyline points={`${X(-0.1)},${Y(1.36)} ${X(-0.02)},${Y(1.15)} ${X(g.pivot.h)},${Y(g.pivot.y)}`} />
-            <circle cx={X(-0.12)} cy={Y(1.58)} r={0.13 * S} />
-          </g>
-          {swingPts.length > 1 && <polyline points={swingPts.map((p) => `${X(p.h)},${Y(p.y)}`).join(" ")} className="bc-swing" />}
-          {[g.top, midP].filter(Boolean).map((p, i) => { const b = batAt(p); return <line key={i} x1={b[0]} y1={b[1]} x2={b[2]} y2={b[3]} className="bc-bat ghost" />; })}
-          {(() => { const b = batAt(g.impact); return <><line x1={b[0]} y1={b[1]} x2={b[2]} y2={b[3]} className="bc-bat" /><circle cx={b[2]} cy={b[3]} r="6" fill="#f0503f" /></>; })()}
-          <text x={X(g.top.h)} y={Math.max(14, Y(g.top.y) - 10)} className="bc-lbl" textAnchor="middle">Backlift</text>
-          {midP && <text x={X(midP.h) + 12} y={Y(midP.y)} className="bc-lbl">Downswing</text>}
-          <text x={batAt(g.impact)[2] + 10} y={batAt(g.impact)[3] - 6} className="bc-lbl">Impact</text>
-        </svg>
-      ) : <Empty>Bat tracking comes from the Python engine. Start it, then analyse a clip that shows the batter.</Empty>}
+    <Card title="Bat flow"
+      stats={[["Bat at impact", flow.contactDeg == null ? "Not seen" : `${flow.contactDeg}° from upright`], ["Downswing", flow.downswingMs ? `${flow.downswingMs} ms` : "Not seen"], ["Bat seen", `${flow.seen} of ${flow.total} frames`]]}
+      note={`${name} · traced on the original video, as the camera saw it${ball.missed ? " · times are from the moment the ball passed" : ""}`}>
+      <BatFlow flow={flow} />
     </Card>
   );
 }
@@ -354,8 +313,11 @@ function ShotClassification({ deliveries, selected }) {
 /** Batting dashboard: seven charts from the logged balls of one batter hand. */
 export default function BattingCharts({ deliveries = [], selected = null, hand = "right", ropeM = 65, labelOf }) {
   // Charts with nothing to draw are named in one line instead of leaving empty boxes.
-  const hasSwing = Boolean((selected && swingGeometry(selected)) || deliveries.some((d) => swingGeometry(d)));
-  const missing = [!beehive(deliveries).length && "the beehive", !hasSwing && "the bat swing path", !batSpeedSeries(deliveries, labelOf).points.length && "bat speed"].filter(Boolean);
+  const swing = useMemo(() => {
+    for (const ball of [selected, ...deliveries.slice().reverse()]) { const flow = ball && batFlow(ball); if (flow) return { ball, flow }; }
+    return null;
+  }, [deliveries, selected]);
+  const missing = [!beehive(deliveries).length && "the beehive", !swing && "the bat flow", !batSpeedSeries(deliveries, labelOf).points.length && "bat speed"].filter(Boolean);
   return (
     <>
       <div className="bc-grid">
@@ -364,7 +326,7 @@ export default function BattingCharts({ deliveries = [], selected = null, hand =
         <DeliveryPitchMap deliveries={deliveries} labelOf={labelOf} />
         {!missing.includes("the beehive") && <Beehive deliveries={deliveries} labelOf={labelOf} />}
         {!missing.includes("bat speed") && <BatSpeed deliveries={deliveries} labelOf={labelOf} />}
-        {hasSwing && <SwingPath deliveries={deliveries} selected={selected} labelOf={labelOf} />}
+        {swing && <SwingCard {...swing} name={ballName(labelOf, swing.ball, deliveries.indexOf(swing.ball))} />}
         <ShotClassification deliveries={deliveries} selected={selected} />
       </div>
       {missing.length > 0 && <p className="bc-missing">Not shown yet: {missing.join(", ").replace(/, ([^,]*)$/, " and $1")}. {missing.length > 1 ? "They need" : "It needs"} a ball analysed by the Python engine.</p>}

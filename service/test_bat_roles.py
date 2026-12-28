@@ -125,6 +125,28 @@ class BatPrimaryRoleTests(unittest.TestCase):
         self.assertEqual(len(roles.values()), len(set(roles.values())))
 
 
+class TreesAndNonStriker(unittest.TestCase):
+    def _roles(self, extra, **kw):
+        frames = [{"t": round(fi / 5.0, 3), "balls": [], "bats": [], "people": [_bowler_person(fi), _batter_person(fi), *extra(fi)]}
+                  for fi in range(8)]
+        tracks = vision._track_people(frames, 2160, 3840)
+        return tracks, vision._assign_roles(frames, tracks, 2160, 3840, striker_end="far", **kw)
+
+    def test_leaves_above_the_net_are_not_the_batsman(self):
+        tree = lambda fi: [{"box": [300.0, 1600.0, 480.0, 1980.0], "score": 0.2, "keypoints": [], "source": "pose", "trackId": 90}]  # noqa: E731
+        tracks, roles = self._roles(tree)
+        leaves = next(t for t in tracks if t["box"][3] < 2000)
+        self.assertNotIn(str(leaves["id"]), roles)
+        self.assertEqual(sorted(roles.values()), ["batsman", "bowler"])
+
+    def test_a_person_far_beside_the_ball_did_not_bowl_it(self):
+        beside = [(0, {"box": [1700.0, 1900.0, 2100.0, 3000.0]})]
+        start = {"fi": 0, "u": 400.0, "v": 1800.0}
+        self.assertFalse(vision._could_have_bowled(beside, start, "far", 2160, 3840))
+        self.assertTrue(vision._could_have_bowled([(0, {"box": [0.0, 1700.0, 380.0, 3840.0]})], start, "far", 2160, 3840))
+        self.assertTrue(vision._could_have_bowled(beside, None, "far", 2160, 3840))
+
+
 class FakeBoxes:
     def __init__(self, boxes):
         self.xyxy = [b["xyxy"] for b in boxes]

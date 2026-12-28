@@ -12,8 +12,8 @@ import numpy as np
 
 import ball_colour
 import clip
-from ball_colour import BALL_M, ColourSeeker, _soft_width, ball_paths, read_delivery
-from players import _cluster_people, _passed_batter, _pick_batter
+from ball_colour import BALL_M, ColourSeeker, _soft_width, ball_paths, bowled_until, read_delivery
+from players import _cluster_people, _passed_batter, _pick_batter, pitched_behind
 
 W, H, F = 640, 1138, 1000.0       # working frame and focal length in its pixels
 CAM_H, CAM_Z = 1.5, 24.0          # camera height, distance to the stumps
@@ -49,6 +49,59 @@ def flight(shot=None, fps=60, after=0.4, noise=0.0, seed=1):
         i += 1
         t = i / fps
     return pts, tb, tc
+
+
+def full_toss(shot=None, fps=60, lands=-6.0, after=0.3):
+    """No bounce before the batter (box 1 m in front of the stumps). A miss comes down at z = lands."""
+    pts, i, vz, t = [], 0, 20.0, 0.0
+    tc, tb = 17 / vz, (18 - lands) / vz
+    vy0 = (0 - 2.1 + 4.9 * tb * tb) / tb
+    hit = lambda s: 2.1 + vy0 * s - 4.9 * s * s  # noqa: E731
+    while t <= (tc + after if shot else tb + 0.15):
+        if shot and t > tc:
+            s = t - tc
+            p = (shot[0] * s, hit(tc) + shot[1] * s - 4.9 * s * s, 1 + shot[2] * s)
+        elif t <= tb:
+            p = (0.0, hit(t), 18 - vz * t)
+        else:
+            s = t - tb
+            p = (0.0, max(0.03, 3.5 * s - 4.9 * s * s), lands - vz * 0.8 * s)
+        pts.append(pixel(*p, t, i))
+        i += 1
+        t = i / fps
+    feet, head = pixel(0.4, 0, 1, 0, 0), pixel(0.4, 1.6, 1, 0, 0)
+    return pts, tb, tc, [feet['u'] - 14, head['v'], feet['u'] + 14, feet['v']]
+
+
+class FullToss(unittest.TestCase):
+    def test_hit_on_the_full(self):
+        pts, _, tc, _ = full_toss((-15, 3, 10))
+        r = read_delivery(pts, W)
+        self.assertIsNone(r['bounceT'])
+        self.assertAlmostEqual(r['contact']['t'], tc, delta=0.035)
+
+    def test_missed_and_down_behind_the_stumps(self):
+        pts, tb, _, batter = full_toss()
+        r = read_delivery(pts, W)
+        self.assertIsNone(r['contact'])
+        self.assertAlmostEqual(r['bounceT'], tb, delta=0.035)
+        self.assertTrue(pitched_behind(r, r['pts'], batter))
+
+    def test_missed_and_gone_before_it_came_down(self):
+        pts, tb, _, batter = full_toss(lands=-11.0)
+        way = [p for p in pts if p['t'] < tb - 0.1]
+        r = read_delivery(way, W)
+        self.assertIsNone(r['bounceT'])
+        self.assertIsNotNone(bowled_until(way, W, falls=False))
+        self.assertTrue(_passed_batter(r['pts'], batter))
+
+    def test_a_ball_that_pitched_in_front_did_pitch(self):
+        batter = full_toss()[3]
+        pts, _, _ = flight(None, after=0.1)
+        self.assertFalse(pitched_behind(read_delivery(pts, W), pts, batter))
+        # A yorker at his feet is not a full toss either.
+        pts, _, _, _ = full_toss(lands=1.0)
+        self.assertFalse(pitched_behind(read_delivery(pts, W), pts, batter))
 
 
 class DeliveryReading(unittest.TestCase):
@@ -303,6 +356,12 @@ class FindDeliveriesTest(unittest.TestCase):
             self.assertAlmostEqual(d['contactT'], t0 + 0.85, delta=0.06)
             self.assertLess(d['start'], t0 + 0.1)
             self.assertLessEqual(d['end'] - d['start'], 4)
+
+    def test_a_hit_ball_is_followed_while_it_is_in_view(self):
+        ball = flight(shot=(0.2, 9, 1), after=1.9)[0]
+        got = clip.find_deliveries(self.video([(0.5, ball)], 4.5), 0, 4.5)
+        self.assertEqual(len(got), 1)
+        self.assertGreater(got[0]['end'] - got[0]['contactT'], 1.7)
 
 
 class LostAtTheBounce(unittest.TestCase):

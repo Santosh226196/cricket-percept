@@ -138,3 +138,10 @@ test("a soft ball going almost straight up is a mishit even when the bat was not
   const r = rankShots({ angle: 5, launch: 75, exit: 45, carry: 8, contactH: 0.9, batSlope: null });
   assert.equal(r.ranked[0].shot.id, "skied");
 });
+
+test("a waist-high ball hit square with a flat bat is a cut, however full it pitched", () => {
+  const ev = { angle: 75, launch: 15, exit: 44, carry: 9, pace: 28, batSlope: 30, batDeg: 71, contactH: 0.9, lengthM: 1.4, foot: null, swing: null, contact: true };
+  assert.equal(rankShots(ev).ranked[0].shot.id, "square_cut");
+  // The same ball with the bat seen upright is no cut.
+  assert.notEqual(rankShots({ ...ev, batSlope: 60, batDeg: 15 }).ranked[0].shot.family, "Cut");
+});

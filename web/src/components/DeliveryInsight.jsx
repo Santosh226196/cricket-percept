@@ -35,7 +35,7 @@ function BowlingDiagram({ a, hand }) {
   const ty = (xr) => 152 - xr * 20 * flip;
   return (
     <svg className="di-svg" viewBox={`0 0 ${W} 200`} role="img"
-      aria-label={`Delivery from ${a.releaseHeightM} metres, pitching ${bnc.z} metres from the stumps`}>
+      aria-label={`Delivery from ${rel.y} metres, pitching ${bnc.z} metres from the stumps`}>
       <text x="10" y="12" className="di-cap">SIDE-ON</text>
       <line x1="10" x2={W - 6} y1={sy(0)} y2={sy(0)} className="di-ground" />
       <rect x={sx(0) - 1.5} y={sy(0.711)} width="3" height={0.711 * 28} className="di-stump" />
@@ -47,7 +47,7 @@ function BowlingDiagram({ a, hand }) {
       )}
       <circle cx={sx(rel.z)} cy={sy(rel.y)} r="4" className="di-release" />
       <circle cx={sx(bnc.z)} cy={sy(0.04)} r="4" className="di-bounce" />
-      <text x={sx(rel.z) > W - 100 ? sx(rel.z) - 7 : sx(rel.z) + 7} y={sy(rel.y) - 4} className="di-lbl" textAnchor={sx(rel.z) > W - 100 ? "end" : "start"}>Release {deg(a.releaseDeg)} ↓</text>
+      <text x={sx(rel.z) > W - 100 ? sx(rel.z) - 7 : sx(rel.z) + 7} y={sy(rel.y) - 4} className="di-lbl" textAnchor={sx(rel.z) > W - 100 ? "end" : "start"}>{a.lateStart ? "First seen" : `Release ${deg(a.releaseDeg)} ↓`}</text>
       <text x={Math.min(W - 70, Math.max(70, sx(bnc.z)))} y={sy(0) + 13} className="di-lbl" textAnchor="middle">in {deg(a.entryDeg)} · out {deg(a.bounceDeg)}</text>
 
       <text x="10" y="110" className="di-cap">FROM ABOVE</text>
@@ -151,8 +151,9 @@ export default function DeliveryInsight({ ball, hand = "right" }) {
               <Metric label="Pace" value={kmh(pace)} />
               <Metric label="Length" value={ball.lengthZone || "–"} hint={Number.isFinite(ball.lengthM) ? `${ball.lengthM.toFixed(1)} m from stumps` : null} />
               <Metric label="Line" value={ball.line || "–"} />
+              <Metric label="Speed off the pitch" value={kmh(ball.deliverySpeeds?.offPitchKmh)} hint={Number.isFinite(ball.deliverySpeeds?.keptPct) ? `kept ${ball.deliverySpeeds.keptPct}% of its speed` : null} />
               <Metric label="Swing" value={ball.movement || "–"} hint={Number.isFinite(ball.moveCm) ? `${ball.moveCm} cm before bounce` : null} />
-              <Metric label="Release angle" value={deg(bowl?.releaseDeg)} hint="average descent, hand to pitch" />
+              <Metric label="Release angle" value={deg(bowl?.releaseDeg)} hint={bowl?.lateStart ? "the video starts after the release" : "average descent, hand to pitch"} />
               <Metric label="Entry angle" value={deg(bowl?.entryDeg)} hint="steepness into the pitch" />
               <Metric label="Bounce angle" value={deg(bowl?.bounceDeg)} hint="rise off the pitch" />
               <Metric label="Angle across pitch" value={deg(bowl?.approachDeg)} hint={bowl?.approachLabel} />

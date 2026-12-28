@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   batSpeed, batSpeedSeries, beehive, classifyShot, flightStats, flightViewM, pitchMap,
-  carryOf, shotAngleOf, shotFlights, shotMix, swingGeometry, wagonSpokes,
+  carryOf, shotAngleOf, shotFlights, shotMix, wagonSpokes,
 } from "../src/lib/battingCharts.js";
 
 const shot = (angleDeg, o = {}) => ({
@@ -38,23 +38,6 @@ test("bat speed: collision estimate from exit speed first, tracked swing without
   const s = batSpeedSeries([shot(0, { speed: 120 }), shot(1, { speed: 140 })]);
   assert.equal(s.points.length, 2);
   assert.equal(s.max, Math.round((140 - 20) / 1.2));
-});
-
-test("swing geometry: angles from the hands at the centre of the arc", () => {
-  // Mid-bat on a 0.5 m arc around the hands at 1.0 m: from 150° (60° above
-  // horizontal, behind) down to 10° in front of vertical at the hit.
-  const angles = [150, 135, 115, 90, 60, 35, 10];
-  const swing = angles.map((deg, i) => {
-    const a = (deg * Math.PI) / 180, h = deg > 0 ? -0.5 * Math.sin(a) : 0;
-    return { t: i * 0.05, x: 0, z: i === angles.length - 1 ? 0.5 * Math.sin(a) : h, y: 1.0 - 0.5 * Math.cos(a) };
-  });
-  const g = swingGeometry({ contactT: 0.3, batterMove: { swing, atContact: { x: 0, z: 0 } } });
-  assert.ok(g);
-  assert.ok(Math.abs(g.backliftDeg - 60) <= 3, `backlift ${g.backliftDeg}`);
-  assert.ok(Math.abs(g.impactDeg - 10) <= 3, `impact ${g.impactDeg}`);
-  assert.equal(g.durationMs, 300);
-  assert.ok(g.impact.h > g.top.h, "hit is forward of the backlift");
-  assert.equal(swingGeometry({ batterMove: { swing: [] } }), null);
 });
 
 test("beehive marks connected and missed balls", () => {
