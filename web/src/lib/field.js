@@ -4,7 +4,86 @@
 // Each preset has exactly 11 players: keeper, bowler + 9 fielders.
 // Use fielderMetres() to convert to physical metres for the 3D ground.
 
+// The three difficulty levels come first. A level sets where the fielders stand
+// and how good they are (`skill`: share of the normal running speed, seconds
+// added before they move, share of the normal catches held). The named fields
+// below them use normal fielders.
+
 export const FIELD_PRESETS = {
+  open: {
+    key: "open",
+    label: "No fielders",
+    short: "Open",
+    open: true,
+    help: "Net practice: nobody stops the ball. Reaching the boundary is 4, over it is 6; anything shorter is fetched by the bowler or keeper.",
+    fielders: [
+      { name: "Keeper", angle: 180, distance: 3.5, role: "keeper" },
+      { name: "Bowler", angle: 0, distance: 20.12, role: "bowler" },
+    ],
+  },
+  low: {
+    key: "low",
+    label: "Low",
+    short: "Low",
+    level: true,
+    help: "Easy to score: five catchers close to the bat, wide gaps behind them, slower fielders.",
+    skill: { run: 0.85, react: 0.2, hands: 0.8 },
+    fielders: [
+      { name: "Keeper", angle: 180, distance: 3.5, role: "keeper" },
+      { name: "Bowler", angle: 0, distance: 20.12, role: "bowler" },
+      { name: "1st slip", angle: 152, distance: 9, role: "close" },
+      { name: "2nd slip", angle: 146, distance: 10, role: "close" },
+      { name: "Gully", angle: 122, distance: 14, role: "close" },
+      { name: "Silly point", angle: 80, distance: 6, role: "close" },
+      { name: "Short leg", angle: -70, distance: 6, role: "close" },
+      { name: "Cover", angle: 50, distance: 38, role: "ring" },
+      { name: "Mid-off", angle: 14, distance: 38, role: "ring" },
+      { name: "Mid-on", angle: -18, distance: 38, role: "ring" },
+      { name: "Square leg", angle: -85, distance: 34, role: "ring" },
+    ],
+  },
+  medium: {
+    key: "medium",
+    label: "Medium",
+    short: "Medium",
+    level: true,
+    help: "A normal field: one slip, a ring that saves the single, two on the boundary, club-speed fielders.",
+    skill: { run: 1, react: 0, hands: 1 },
+    fielders: [
+      { name: "Keeper", angle: 180, distance: 3.5, role: "keeper" },
+      { name: "Bowler", angle: 0, distance: 20.12, role: "bowler" },
+      { name: "1st slip", angle: 152, distance: 9, role: "close" },
+      { name: "Third man", angle: 135, distance: 50, role: "outfield" },
+      { name: "Point", angle: 88, distance: 28, role: "ring" },
+      { name: "Cover", angle: 50, distance: 34, role: "ring" },
+      { name: "Mid-off", angle: 16, distance: 36, role: "ring" },
+      { name: "Mid-on", angle: -16, distance: 36, role: "ring" },
+      { name: "Mid-wicket", angle: -46, distance: 36, role: "ring" },
+      { name: "Square leg", angle: -88, distance: 28, role: "ring" },
+      { name: "Fine leg", angle: -140, distance: 48, role: "outfield" },
+    ],
+  },
+  high: {
+    key: "high",
+    label: "High",
+    short: "High",
+    level: true,
+    help: "Hard to score: five on the boundary, four saving the single, quick fielders with safe hands.",
+    skill: { run: 1.15, react: -0.15, hands: 1.05 },
+    fielders: [
+      { name: "Keeper", angle: 180, distance: 3.5, role: "keeper" },
+      { name: "Bowler", angle: 0, distance: 20.12, role: "bowler" },
+      { name: "Third man", angle: 138, distance: 50, role: "outfield" },
+      { name: "Deep point", angle: 88, distance: 56, role: "outfield" },
+      { name: "Point", angle: 88, distance: 24, role: "ring" },
+      { name: "Extra cover", angle: 34, distance: 30, role: "ring" },
+      { name: "Deep extra cover", angle: 38, distance: 57, role: "outfield" },
+      { name: "Long on", angle: -12, distance: 58, role: "outfield" },
+      { name: "Mid-wicket", angle: -42, distance: 28, role: "ring" },
+      { name: "Deep square leg", angle: -85, distance: 56, role: "outfield" },
+      { name: "Backward square leg", angle: -108, distance: 30, role: "ring" },
+    ],
+  },
   attacking: {
     key: "attacking",
     label: "Seam · attacking",
@@ -80,9 +159,33 @@ export const FIELD_PRESETS = {
 };
 
 export const DEFAULT_FIELD = "attacking";
+/** What a new user sees: a whole bowling side, not an empty ground. */
+export const START_FIELD = "medium";
+export const FIELD_LEVELS = Object.values(FIELD_PRESETS).filter((f) => f.level);
+export const NAMED_FIELDS = Object.values(FIELD_PRESETS).filter((f) => !f.level && !f.open);
 
 export function getField(key) {
   return FIELD_PRESETS[key] || FIELD_PRESETS[DEFAULT_FIELD];
+}
+
+/** Grounds to choose from: metres from the bat to the boundary. */
+export const GROUNDS = [
+  { m: 30, label: "Box cricket", help: "A netted turf: the net is the boundary." },
+  { m: 45, label: "Small ground", help: "Street, school or park ground." },
+  { m: 55, label: "Club ground", help: "A shortened club boundary." },
+  { m: 65, label: "Full ground", help: "A full adult boundary." },
+  { m: 75, label: "Large ground", help: "A big stadium." },
+];
+export const groundOf = (ropeM) => GROUNDS.reduce((a, g) => (Math.abs(g.m - ropeM) < Math.abs(a.m - ropeM) ? g : a));
+
+/** The chosen field on this ground: nobody stands on or outside the rope. */
+export function placedField(key, ropeM = 65) {
+  const f = getField(key), small = ropeM < 55;
+  // On a small ground the ring and the deep come in with the rope, though not as much:
+  // they still have to stop the same single. The catchers and the bowler do not move.
+  const men = f.fielders.map((p) => ({ ...p, distance: small && p.role !== "bowler" && p.distance > 15
+    ? Math.max(12, Math.min(ropeM - 2, p.distance * (ropeM / 65) ** 0.7)) : Math.min(p.distance, Math.max(10, ropeM - 3)) }));
+  return { ...f, fielders: men };
 }
 
 /** Convert a hand-relative field position to physical ground metres.

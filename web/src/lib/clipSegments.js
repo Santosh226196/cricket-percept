@@ -76,3 +76,9 @@ export function clipSegmentsFromTracks(res, { mergeGapSeconds = MERGE_GAP_SECOND
     pointCount: segment.pointTimes.size,
   }));
 }
+/** Deliveries the engine recognised, ready to analyse as they are (no padding). */
+export function deliverySegments(res) {
+  return (res?.deliveries || [])
+    .filter((d) => Number.isFinite(d?.start) && Number.isFinite(d?.end) && d.end > d.start)
+    .map((d, i) => ({ id: `delivery-${i + 1}`, start: d.start, end: d.end, exact: true, trackCount: 1, pointCount: null, contactT: d.contactT ?? null }));
+}

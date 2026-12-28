@@ -120,6 +120,8 @@ class FlickerBatterTests(unittest.TestCase):
         box, dbg = _pick_batter(people, ball, None, list(range(47)), 2160, 3840, camera_end='bowler')
         self.assertEqual([round(v) for v in box[:4]], batter[:4], dbg['chosen']['reason'])
         self.assertTrue(any('flicker' in c['reason'] for c in dbg['rejected']))
+        self.assertGreaterEqual(dbg['confidence'], 0.55)
+        self.assertTrue(dbg['reliable'])
 
 
 class VisionTimingTests(unittest.TestCase):

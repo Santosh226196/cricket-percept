@@ -15,8 +15,8 @@ SVC_PY="$SVC/.venv/bin/python"
 PIDS=()
 cleanup() {
   trap - INT TERM EXIT
-  printf '\nStopping cricket-percept...\n'
-  for pid in "${PIDS[@]}"; do kill "$pid" 2>/dev/null || true; done
+  [ "${#PIDS[@]}" -eq 0 ] || printf "\nStopping cricket-percept...\n"
+  for pid in ${PIDS[@]+"${PIDS[@]}"}; do kill "$pid" 2>/dev/null || true; done
   wait 2>/dev/null || true
 }
 trap cleanup INT TERM EXIT
@@ -40,6 +40,17 @@ download_if_missing() {
   mkdir -p "$(dirname "$path")"
   curl -L --fail --silent --show-error -o "$path" "$url"
 }
+
+# Another copy on these ports would answer instead of this one, with older results.
+for port in 3000 8000 3443; do
+  pid="$( (lsof -nP -tiTCP:"$port" -sTCP:LISTEN 2>/dev/null || true) | head -1)"
+  if [ -n "$pid" ]; then
+    printf 'Port %s is already in use by: %s\nfrom: %s\n' "$port" "$(ps -o command= -p "$pid" | cut -c1-120)" \
+      "$(lsof -a -p "$pid" -d cwd -Fn 2>/dev/null | sed -n 's/^n//p')" >&2
+    printf 'If that is an older copy of this app, press Ctrl+C in its window (or run: kill %s) and start again.\n' "$pid" >&2
+    exit 1
+  fi
+done
 
 step "1/4 dependencies"
 command -v python3 >/dev/null || { echo "Python 3.10+ is required."; exit 1; }
@@ -119,20 +130,28 @@ export SOURCE="${SOURCE:-sample.mp4}"
 
 (cd "$SVC" && exec .venv/bin/python -m uvicorn main:app --host 0.0.0.0 --port 8000) &
 PIDS+=($!)
-(cd "$WEB" && SERVICE_URL=http://localhost:8000 exec ./node_modules/.bin/vite \
+# The finished build opens much faster on a phone than the developer version,
+# which sends every source file by itself. DEV=1 keeps the developer version.
+WEB_MODE=(preview)
+if [ "${DEV:-0}" = "1" ] || ! (cd "$WEB" && ./node_modules/.bin/vite build --logLevel error); then WEB_MODE=(); fi
+(cd "$WEB" && SERVICE_URL=http://localhost:8000 exec ./node_modules/.bin/vite ${WEB_MODE[@]+"${WEB_MODE[@]}"} \
   --host 0.0.0.0 --port 3000 --strictPort) &
 PIDS+=($!)
 
 wait_for_url http://localhost:8000/health "Python service"
 wait_for_url http://localhost:3000 "Web app"
+kill -0 "${PIDS[0]}" 2>/dev/null || { echo "The Python service stopped while starting. See the message above." >&2; exit 1; }
+ADDRESS="$(ipconfig getifaddr en0 2>/dev/null || ipconfig getifaddr en1 2>/dev/null || hostname -I 2>/dev/null | cut -d' ' -f1 || true)"
+ADDRESS="${ADDRESS:-YOUR-COMPUTER-IP}"
 
-cat <<'MSG'
+cat <<MSG
 
 All integrated features are ready in one app:
 
   http://localhost:3000
 
-From a phone or tablet on the same Wi-Fi: http://YOUR-COMPUTER-IP:3000
+From a phone or tablet on the same Wi-Fi: http://$ADDRESS:3000
+With the live camera on the phone: https://$ADDRESS:3443 (accept the warning once)
 
 The Python service runs internally on port 8000 behind this app; there are no
 separate dashboards, ports or URLs to open. Ctrl+C stops everything.

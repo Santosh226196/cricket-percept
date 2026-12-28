@@ -14,6 +14,8 @@
  * invented: with no model and no measured direction there is no answer.
  */
 
+import { rankShots, shotByLabel, shotFamilies } from "./shotCatalog.js";
+
 const fin = (v) => typeof v === "number" && Number.isFinite(v);
 
 /* Direction priors, degrees: 0 = straight back past the bowler, + = off side.
@@ -45,18 +47,111 @@ const wrap = (a) => {
 /** What was measured for this ball (only finite / known values). */
 export function measuredEvidence(ball = {}) {
   const bat = ball.angles?.bat || {};
-  const angle = ball.contact === false ? null : (fin(ball.angleDeg) ? ball.angleDeg : null);
-  const dirOk = angle != null && ball.directionQuality?.ok !== false;
-  const footText = String(bat.foot || ball.batterMove?.footwork || "");
+  // A saved ball keeps the short form of its shot (match.js runInput). Read either, so
+  // the ball has the same name in the list, the report and the graphs.
+  const flight = ball.shotResult || ball.runInput || {};
+  const err = flight.errors || {};
+  // A held ball contradicted itself: its numbers cannot name a shot.
+  const angle = ball.contact === false || ball.untrusted ? null : (fin(ball.angleDeg) ? ball.angleDeg : null);
+  // `ok:false` with `approx:true` means the lateral direction was clear but the
+  // depth cue was weak. Keep it as *approximate* evidence, never as a firm one.
+  const dirOk = angle != null && (ball.directionQuality?.ok !== false || ball.directionQuality?.approx === true);
+  const angleApprox = Boolean(dirOk && ball.directionQuality?.ok === false && ball.directionQuality?.approx === true);
+  // The tracked batter box, when stable, sees the feet; the other reading is
+  // only where the ball was met, so it is the fallback.
+  const move = ball.batterMove || {};
+  const footText = String((move.footworkReliable ? move.footwork : null) || bat.foot || move.footwork || "");
+  // A ball first seen coming back off a net says which side it was hit to, and
+  // nothing about the height or pace it left the bat with.
+  const rebound = ball.shotFrom === "net rebound";
+  const swing = move.confidence && move.confidence !== "Low" ? String(move.swingDir || "") : "";
+  // `speed` is the exit speed on a batting ball but the pace on the others.
+  const exit = fin(ball.exitSpeed) ? ball.exitSpeed
+    : ball.side !== "bowling" && ball.side !== "both" && fin(ball.speed) ? ball.speed
+      : fin(flight.exitKmh) ? flight.exitKmh : null;
   return {
     angle: dirOk ? wrap(angle) : null,
-    launch: fin(bat.launchDeg) ? bat.launchDeg : fin(ball.launchDeg) ? ball.launchDeg : null,
-    carry: fin(ball.carry) && ball.carry > 0 ? ball.carry : null,
-    exit: fin(ball.exitSpeed) ? ball.exitSpeed : (ball.side === "batting" && fin(ball.speed) ? ball.speed : null),
-    contactH: fin(bat.contactHeightM) ? bat.contactHeightM : null,
-    foot: /back/i.test(footText) ? "back" : /front/i.test(footText) ? "front" : null,
+    angleApprox,
+    // No single flight explained a weak track: its error is unknown, so assume a wide one.
+    angleSd: fin(err.angleDeg) ? err.angleDeg : angleApprox ? 12 : null,
+    launchSd: fin(err.launchDeg) ? err.launchDeg : angleApprox ? 10 : null,
+    launch: rebound ? null : fin(bat.launchDeg) ? bat.launchDeg : fin(ball.launchDeg) ? ball.launchDeg : null,
+    // Read after the ball hit the ground: its pace off the bat was higher, how much is unknown.
+    carry: !rebound && !flight.grounded && fin(ball.carry) && ball.carry > 0 ? ball.carry : null,
+    exit: !rebound && !flight.grounded && exit > 0 ? exit : null,
+    batSlope: !rebound && fin(ball.batSlopeDeg) ? ball.batSlopeDeg : null,
+    batDeg: !rebound && fin(ball.batContactDeg) ? ball.batContactDeg : null,
+    contactH: !rebound && fin(bat.contactHeightM) ? bat.contactHeightM : null,
+    foot: /back/i.test(footText) ? "back" : /front|down the track/i.test(footText) ? "front" : null,
+    lengthM: fin(ball.lengthM) ? ball.lengthM : null,
+    pace: fin(ball.pace?.kmh) ? ball.pace.kmh : null,
+    // A bat that met the ball lying flat did not come down straight, wherever it finished.
+    swing: /straight/i.test(swing) ? (fin(ball.batContactDeg) && ball.batContactDeg >= 60 ? null : "straight") : /off side/i.test(swing) ? "off" : /leg side/i.test(swing) ? "leg" : null,
     contact: ball.contact === true,
   };
+}
+
+/** The measurements behind a shot name, in words. */
+function evidenceText(ev) {
+  const a = Math.round(Math.abs(ev.angle));
+  const bits = [a < 3 ? "straight" : `${ev.angleApprox ? "about " : ""}${a}° ${ev.angle > 0 ? "off" : "leg"} side`];
+  if (ev.launch != null) bits.push(ev.launch < 5 ? "along the ground" : `${Math.round(ev.launch)}° launch`);
+  if (ev.contactH != null) bits.push(`met at ${ev.contactH.toFixed(1)} m`);
+  if (ev.batDeg != null) bits.push(ev.batDeg >= 65 ? "horizontal bat" : ev.batDeg <= 45 ? "upright bat" : "bat at an angle");
+  else if (ev.batSlope != null) bits.push(ev.batSlope < 32 ? "horizontal bat" : ev.batSlope > 36 ? "upright bat" : "bat at an angle");
+  if (ev.exit != null) bits.push(`${Math.round(ev.exit)} km/h off the bat`);
+  if (ev.foot) bits.push(`${ev.foot} foot`);
+  if (ev.lengthM != null) bits.push(`pitched ${ev.lengthM.toFixed(1)} m out`);
+  return bits.join(", ");
+}
+
+/**
+ * Name the shot from the full list (shotCatalog.js) using measurements only,
+ * or null when the direction is unknown or nothing on the list fits.
+ * `confidence` is how clearly the measurements separate this shot from the
+ * others. It is not an accuracy figure: no labelled footage backs one.
+ * @param opts.within  keep to shots of one video-model class
+ */
+export function measuredShotType(ball = {}, { within = null } = {}) {
+  const ev = measuredEvidence(ball);
+  if (ev.angle == null || ball.contact === false) return null;
+  const res = rankShots(ev);
+  if (!res) return null;
+  const rows = within ? res.ranked.filter((r) => r.shot.model === within) : res.ranked;
+  const top = rows[0];
+  if (!top || top.fit < 0.01) return null;
+  const pct = (p) => Math.round(p * 1000) / 10;
+  const next = rows[1];
+  return {
+    id: top.shot.id, label: top.shot.label, family: top.shot.family, model: top.shot.model,
+    confidence: pct(top.p),
+    familyShare: pct(res.families[top.shot.family] ?? top.p),
+    close: Boolean(next && next.p > top.p * 0.7),
+    alternatives: rows.slice(1, 4).filter((r) => r.p >= 0.05).map((r) => ({ id: r.shot.id, label: r.shot.label, p: pct(r.p) })),
+    note: evidenceText(ev),
+    used: res.used,
+    missing: res.missing,
+    basis: "measured ball flight (heuristic)",
+  };
+}
+
+/**
+ * Every shot in the catalogue with its share for this ball, grouped by family.
+ * `state`: "top", "possible" (5 % or more), "unlikely", "blocked" (its evidence
+ * was not measured or not there) or "manual" (named by you only).
+ */
+export function shotBoard(ball = null) {
+  const hit = ball && ball.contact !== false && !ball.missed && !ball.players?.missed;
+  const res = hit ? rankShots(measuredEvidence(ball)) : null;
+  const topId = shotByLabel(ball?.shotConfirmed)?.id || (res && res.ranked[0].fit >= 0.01 ? res.ranked[0].shot.id : null);
+  const share = new Map((res?.ranked || []).map((r) => [r.shot.id, r.p]));
+  const needs = new Map((res?.blocked || []).map((r) => [r.shot.id, r.needs]));
+  const rows = (shots) => shots.map((s) => {
+    const p = Math.round((share.get(s.id) || 0) * 1000) / 10;
+    const state = s.id === topId ? "top" : s.manual ? "manual" : !res ? "idle" : needs.has(s.id) ? "blocked" : p >= 5 ? "possible" : "unlikely";
+    return { id: s.id, label: s.label, p, state, needs: needs.get(s.id) || [] };
+  });
+  return { measured: Boolean(res), topId, families: shotFamilies().map((g) => ({ family: g.family, shots: rows(g.shots) })) };
 }
 
 /** Likelihood of the measurements under one shot type, with the reasons. */
@@ -127,6 +222,8 @@ function modelProbs(pred) {
  * @returns {null | {label, confidence, source, agreement, model, measured, ruledOut, ranked, note}}
  */
 export function fuseShot(ball = {}, pred = null, { modelTrusted = false } = {}) {
+  // The ball went past the bat: there is no stroke to name, whatever the model says.
+  if (ball?.missed === true && !ball.contact) return null;
   const ev = measuredEvidence(ball);
   const probs = modelProbs(pred);
   const hasMeasure = ev.angle != null;
@@ -137,6 +234,9 @@ export function fuseShot(ball = {}, pred = null, { modelTrusted = false } = {}) 
   const w = modelTrusted ? 1 : 0.5;
   const rows = SHOT_LABELS.map((label) => {
     const m = probs ? Math.max(1e-4, probs[label]) ** w : 1;
+    // An approximate direction is still a direction: the lateral cue was clear.
+    // It is marked as approximate in the answer rather than silently discarded,
+    // so an unverified model cannot win by default when the ball disagrees.
     const { l, why } = hasMeasure || ev.launch != null || ev.contactH != null ? likelihood(label, ev) : { l: 1, why: [] };
     return { label, model: probs ? probs[label] : null, fit: l, score: m * l, why };
   });
@@ -161,14 +261,28 @@ export function fuseShot(ball = {}, pred = null, { modelTrusted = false } = {}) 
   if (ruledOut) note = `The video model said ${ruledOut.label} (${Math.round((probs[ruledOut.label] || 0) * 100)}%), but ${ruledOut.why.join(", ") || "the measured ball rules it out"}.`;
   else if (agreement === "model-only" && !modelTrusted) note = "No measured shot direction to check the video model against; it is not yet verified on front-camera clips. Treat this as a guess, or train it with your own clips.";
   else if (agreement === "disagree") note = `Video model leaned ${modelTop}; the measured direction fits ${top.label} better.`;
+  if (ev.angleApprox) note = `${note ? `${note} ` : ""}The ball direction is approximate (weak depth cue), so it only narrows the answer.`;
+
+  // Finer name. A head trained on the user's own clips picks the class and the
+  // measurements choose the shot inside it; an unverified model gets no say.
+  let detailed = measuredShotType(ball);
+  if (detailed && modelTrusted && probs && detailed.model && detailed.model !== top.label) {
+    detailed = measuredShotType(ball, { within: top.label });
+  }
+  const confirmed = shotByLabel(ball.shotConfirmed);
 
   return {
     label: top.label,
+    // What to call the shot: the operator's correction, else the finest name
+    // the evidence supports, else the video model's class.
+    name: confirmed?.label || detailed?.label || top.label,
+    confirmed: Boolean(confirmed),
     confidence: Math.round(conf * 1000) / 10,
     source,
     agreement,
     model: probs ? { label: modelTop, confidence: Math.round(probs[modelTop] * 1000) / 10, trusted: modelTrusted } : null,
-    measured: hasMeasure ? { angle: Math.round(ev.angle), launch: ev.launch, carry: ev.carry, contactH: ev.contactH, foot: ev.foot } : null,
+    measured: hasMeasure ? { angle: Math.round(ev.angle), angleApprox: ev.angleApprox, launch: ev.launch, carry: ev.carry, contactH: ev.contactH, foot: ev.foot } : null,
+    detailed,
     ruledOut,
     ranked: rows.slice(0, 4).map((r) => ({ label: r.label, p: Math.round(r.p * 1000) / 10 })),
     note,

@@ -10,7 +10,7 @@
 // up to two kinks and use that instead of the raw per-frame values.
 
 /** Solve a small dense linear system (Gaussian elimination with pivoting). */
-function solve(A, b) {
+export function solve(A, b) {
   const n = b.length;
   const m = A.map((row, i) => [...row, b[i]]);
   for (let i = 0; i < n; i++) {
@@ -89,6 +89,18 @@ export function fitDepth(ts, zs, { maxKnots = 2, gain = 0.55 } = {}) {
     cur = next;
   }
   return { predict: cur.f, knots: cur.knots, mse: cur.mse };
+}
+
+/**
+ * The same model when the turning times are already known (bounce, bat contact,
+ * landing measured from the pixel path): nothing to search for, so size noise
+ * cannot place a kink where there was none.
+ */
+export function fitDepthAt(ts, zs, knots = []) {
+  const inside = [...knots].filter((k) => Number.isFinite(k)
+    && ts.filter((t) => t < k).length >= 3 && ts.filter((t) => t > k).length >= 3).sort((a, b) => a - b);
+  const fit = robustFit(ts, zs, inside);
+  return fit ? { predict: fit.f, knots: inside, mse: fit.mse } : null;
 }
 
 /**

@@ -1,11 +1,11 @@
 """Frame-by-frame ball and event analysis for the live service."""
 from broadcast_video import camera_motion, detect_wicket
 from metrics import pace, shot_from_track
-from clip import live_ball_track as analyze
-from players import analyse_players
+from features.ball_detection import live_ball_track as analyze
+from features.batter_detection import analyse_players
 
 
-def analyse_live_frames(grays, times, colors, detector=None):
+def analyse_live_frames(grays, times, colors, detector=None, camera_end=None):
     """Analyse one live capture and retain events even if the ball was lost."""
     if len(grays) < 5 or len(times) != len(grays):
         return None
@@ -33,7 +33,7 @@ def analyse_live_frames(grays, times, colors, detector=None):
         )
         if colors:
             try:
-                players = analyse_players(colors, times, track['pts'], scale=1.0)
+                players = analyse_players(colors, times, track['pts'], scale=1.0, camera_end=camera_end)
             except Exception as exc:  # noqa: BLE001 - optional player analysis
                 players = {'error': str(exc)}
 

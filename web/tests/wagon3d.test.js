@@ -18,6 +18,15 @@ test("a measured carry equal to the rope distance lands on the drawn rope", () =
   }
 });
 
+test("a compacted stored shot still draws at its measured carry", () => {
+  const [s] = wagonShots([{ id: 7, runs: 2, contact: true,
+    track: { shot: { angleDeg: -35, distance: 28 } } }], { ropeM: 65 });
+  assert.equal(s.angle, -35);
+  assert.equal(s.carryKnown, true);
+  assert.equal(s.carry, 28);
+  assert.ok(dist(s.land) > STUB_M);
+});
+
 test("no angle, no contact: nothing drawn", () => {
   const out = wagonShots([
     { id: 1, carry: 30, runs: 2 },
@@ -60,4 +69,13 @@ test("a four that carried short of the rope rolls to the rope; summary counts si
   assert.equal(shots[1].rollTo, null);
   const s = wagonSummary(shots);
   assert.equal(s.runs, 5); assert.equal(s.off, 4); assert.equal(s.leg, 1); assert.equal(s.fours, 1);
+});
+
+test("runs by area cover every angle once", async () => {
+  const { zoneRuns } = await import("../src/lib/wagon3d.js");
+  const shots = Array.from({ length: 72 }, (_, i) => ({ angle: i * 5 - 180, runs: i % 5 ? 1 : -1 }));
+  const areas = zoneRuns(shots);
+  assert.equal(areas.reduce((s, z) => s + z.shots, 0), 72);
+  assert.equal(areas.reduce((s, z) => s + z.runs, 0), shots.filter((s) => s.runs > 0).length);
+  assert.equal(zoneRuns([{ angle: 45, runs: 4 }]).find((z) => z.name === "Cover").runs, 4);
 });

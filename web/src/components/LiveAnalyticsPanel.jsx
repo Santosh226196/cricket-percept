@@ -3,14 +3,25 @@ import { PITCH_M } from "../lib/cricketMath";
 import { lengthZone, lineZone } from "../lib/pitch";
 import { FIELD_PRESETS, getField } from "../lib/field";
 import {
-  EXTRA_NAMES, ballChip, ballTotalRuns, blankBall, normalizeBalls,
-  overOf, reportFromBalls, runOutChance, shotZone, nearestFielderForBall,
+  EXTRA_NAMES, ballChip, ballTotalRuns, blankBall, extraIsIllegal, manualResult, normalizeBalls,
+  overNumbers, reportFromBalls, runOutForBall, shotZone,
 } from "../lib/liveBall";
+import { WAGON_ZONES } from "../lib/match";
 import PitchMapBoard from "./PitchMapBoard";
 
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
 const num = (v, d = 0) => (Number.isFinite(Number(v)) ? Number(v) : d);
 const fmt = (n, d = 1) => (Number.isFinite(n) ? n.toFixed(d) : "–");
+
+/** Where a shot can go, as the middle of each scoring area. */
+const DIRECTIONS = [...new Map(WAGON_ZONES.map((z) => [z.key, Math.round((z.lo + z.hi) / 2)]))];
+const EXTRAS = [["wide", "Wide"], ["noball", "No-ball"], ["bye", "Byes"], ["legbye", "Leg-byes"]];
+/** Nothing is filled in for you: a ball only shows what you entered. */
+const emptyDraft = (keep = {}) => blankBall({
+  lengthM: null, lengthLabel: null, lineLabel: null, lineSide: null, swingCm: null, ...keep,
+  bounce: { x: null, z: null }, shot: { angle: null, distance: 0, height: null, power: 0 },
+});
+const asNumber = (text, lo, hi) => (text === "" || !Number.isFinite(+text) ? null : clamp(+text, lo, hi));
 
 const POWER_PRESETS = [
   { label: "Low", value: 38 },
@@ -20,20 +31,22 @@ const POWER_PRESETS = [
 
 function ScoreStrip({ balls, fieldKey }) {
   const last = balls[balls.length - 1];
-  const over = last ? overOf(last, balls.length - 1) : 1;
-  const chips = balls.filter((b) => overOf(b, balls.length - 1) === over).slice(-8);
+  const overs = overNumbers(balls);
+  const over = overs[overs.length - 1] || 1;
+  const chips = balls.filter((_, i) => overs[i] === over);
   const legal = balls.filter((b) => b.extra !== "wide" && b.extra !== "noball");
   const runs = balls.reduce((a, b) => a + ballTotalRuns(b), 0);
   const wickets = balls.filter((b) => b.wicket).length;
   const rr = legal.length ? runs / (legal.length / 6) : 0;
-  const bowler = last?.bowler || "Bowler TBD";
+  const bowler = last?.bowler || "Bowler not named";
   const bowlerBalls = last?.bowler ? legal.filter((b) => b.bowler === last.bowler).length : legal.length;
-  const bowlerRuns = last?.bowler ? balls.filter((b) => b.bowler === last.bowler).reduce((a, b) => a + ballTotalRuns(b), 0) : runs;
+  // Byes and leg-byes are not charged to the bowler.
+  const bowlerRuns = balls.filter((b) => (!last?.bowler || b.bowler === last.bowler) && b.extra !== "bye" && b.extra !== "legbye").reduce((a, b) => a + ballTotalRuns(b), 0);
   return (
     <div className="lb-strip" aria-label="Live scoreboard strip">
       <div className="lb-strip-score"><b>{runs}/{wickets}</b><span>Score</span></div>
       <div className="lb-strip-over">
-        <div><b>Over {over}</b><span>{legal.length} legal balls · {fmt(rr, 2)} rpo</span></div>
+        <div><b>Over {over}</b><span>{legal.length} legal {legal.length === 1 ? "ball" : "balls"} · run rate {legal.length ? fmt(rr, 2) : "–"}</span></div>
         <div className="lb-chips">
           {chips.length ? chips.map((b, i) => (
             <span key={b.id ?? i} className={`lb-chip${b.wicket ? " w" : ""}${EXTRA_NAMES[b.extra] ? " ex" : ""}`}
@@ -45,7 +58,7 @@ function ScoreStrip({ balls, fieldKey }) {
       </div>
       <div className="lb-strip-bowler">
         <b>{bowler}</b>
-        <span>{bowlerBalls ? `${fmt(bowlerRuns / Math.max(1, bowlerBalls / 6), 2)} econ` : "–"} · {bowlerBalls} balls · {getField(fieldKey).short} field</span>
+        <span>Economy {bowlerBalls ? fmt(bowlerRuns / (bowlerBalls / 6), 2) : "–"} · {bowlerBalls} {bowlerBalls === 1 ? "ball" : "balls"} · {getField(fieldKey).short} field</span>
       </div>
     </div>
   );
@@ -60,8 +73,8 @@ function Report({ balls, fieldKey, hand, ropeM }) {
       <div className="lb-report-cards">
         <div><b>{report.runs}/{report.wickets}</b><span>Runs / wickets</span></div>
         <div><b>{report.dotPct}%</b><span>Dot-ball rate</span></div>
-        <div><b>{fmt(report.avgShotM, 0)} m</b><span>Avg shot distance</span></div>
-        <div><b>{report.maxRunOut ? `${report.maxRunOut.pct}%` : "–"}</b><span>Peak run-out risk</span></div>
+        <div><b>{report.avgShotM ? `${fmt(report.avgShotM, 0)} m` : "–"}</b><span>Avg shot distance</span></div>
+        <div><b>{report.maxRunOut ? `${report.maxRunOut.pct}%` : "–"}</b><span>Highest run-out risk</span></div>
         <div><b>{(report.extras.wide || 0) + (report.extras.noball || 0)}</b><span>Wides + no-balls</span></div>
       </div>
       <div className="lb-report-grid">
@@ -78,7 +91,7 @@ function Report({ balls, fieldKey, hand, ropeM }) {
           </div>
         </div>
         <div>
-          <h4>Run-out probability</h4>
+          <h4>Run-out risk</h4>
           {top.length ? (
             <div className="lb-runouts">
               {top.map((r) => (
@@ -89,7 +102,7 @@ function Report({ balls, fieldKey, hand, ropeM }) {
                 </div>
               ))}
             </div>
-          ) : <p className="lb-muted">Add scoring shots to model run-out risk.</p>}
+          ) : <p className="lb-muted">Appears for balls with 1 to 3 runs run, a direction and a distance.</p>}
         </div>
         <div>
           <h4>Extras</h4>
@@ -110,17 +123,14 @@ export default function LiveAnalyticsPanel({
   balls = [], hand = "right", fieldKey = "attacking", onFieldKey, powerplay = false,
   onPowerplay, ropeM = 65, onAddBall, onImportBalls, onClearBalls,
 }) {
-  const [draft, setDraft] = useState(() => blankBall());
+  const [draft, setDraft] = useState(() => emptyDraft());
   const [showReport, setShowReport] = useState(false);
   const [showAdvanced, setShowAdvanced] = useState(false);
   const [notice, setNotice] = useState("");
   const fileRef = useRef(null);
   const next = balls.length + 1;
 
-  const nearest = useMemo(() => nearestFielderForBall(draft, { fieldKey, hand }), [draft, fieldKey, hand]);
-  const risk = useMemo(() => runOutChance({
-    nearestM: nearest.d, runs: Math.max(1, draft.runs || 1), throwKmh: 110, runSpeed: 7.2,
-  }), [nearest.d, draft.runs]);
+  const risk = useMemo(() => runOutForBall(draft, { fieldKey, hand }), [draft, fieldKey, hand]);
 
   const update = (patch) => setDraft((d) => ({
     ...d, ...patch,
@@ -129,50 +139,32 @@ export default function LiveAnalyticsPanel({
     shot: { ...d.shot, ...(patch.shot || {}) },
   }));
 
-  const setResult = (result) => {
-    if (result === "wide" || result === "noball") {
-      update({ extra: result, extraRuns: 1, runs: 0, wicket: false, freeHit: result === "noball" });
-      return;
-    }
-    if (result === "W") {
-      update({ wicket: true, runs: 0, extra: "none", extraRuns: 0, freeHit: false });
-      return;
-    }
-    const value = Number(result);
-    update({
-      runs: value, wicket: false, extra: "none", extraRuns: 0, freeHit: false,
-      shot: {
-        distance: value >= 6 ? Math.max(draft.shot.distance, 70) : value === 4 ? Math.max(draft.shot.distance, 60) : value > 0 && !draft.shot.distance ? 12 + value * 6 : draft.shot.distance,
-        height: value >= 4 ? "air" : value > 0 ? "ground" : "ground",
-      },
-    });
-  };
+  const batRuns = draft.extra === "none" ? draft.runs : draft.extra === "wide" ? draft.extraRuns - 1 : draft.extra === "noball" ? draft.runs : draft.extraRuns;
+  const setRuns = (n) => update({ ...manualResult({ runs: n, extra: draft.extra }), ...(n === 6 && draft.extra === "none" ? { shot: { height: "air" } } : {}) });
+  const setExtra = (kind) => update(manualResult({ runs: draft.extra === "none" || kind === "none" ? draft.runs : batRuns, extra: draft.extra === kind ? "none" : kind }));
+  const setWicket = () => update(manualResult({ wicket: !draft.wicket }));
 
   const finalize = () => {
-    const lengthM = clamp(num(draft.lengthM, 5), 0, PITCH_M);
-    const bounceX = clamp(num(draft.bounce.x), -1.9, 1.9);
-    const length = lengthZone(lengthM);
-    const line = lineZone(bounceX);
-    const angle = num(draft.bowlAngle);
-    const releaseX = bounceX - Math.tan((angle * Math.PI) / 180) * Math.max(.5, PITCH_M - lengthM);
+    const lengthM = draft.lengthM, bounceX = draft.bounce.x;
+    const length = lengthM == null ? null : lengthZone(lengthM);
+    const line = bounceX == null ? null : lineZone(bounceX);
+    const releaseX = lengthM == null || bounceX == null ? 0
+      : bounceX - Math.tan((num(draft.bowlAngle) * Math.PI) / 180) * Math.max(.5, PITCH_M - lengthM);
     const ball = {
       ...draft,
-      id: draft.id || `manual-${Date.now()}`,
-      ball: next,
-      over: Math.floor((next - 1) / 6) + 1,
-      release: { x: Number.isFinite(releaseX) ? releaseX : 0, z: PITCH_M },
+      id: `manual-${Date.now()}`,
+      ball: next, over, hand,
+      release: { x: releaseX, z: PITCH_M },
       bounce: { x: bounceX, z: lengthM },
-      lengthM,
-      lengthLabel: length.label,
-      lineLabel: line.label,
-      lineSide: line.side,
-      swingCm: num(draft.swingCm),
-      shot: { ...draft.shot, angle: num(draft.shot.angle), distance: Math.max(0, num(draft.shot.distance)), power: clamp(num(draft.shot.power), 0, 100) },
+      lengthLabel: length?.label ?? null,
+      lineLabel: line?.label ?? null,
+      lineSide: line?.side ?? null,
       note: draft.note || "Manual input",
     };
     onAddBall?.(ball);
-    setDraft((d) => blankBall({ bowler: d.bowler, batsman: d.batsman, lengthM: d.lengthM, bounce: { x: d.bounce.x, z: d.lengthM }, lineLabel: d.lineLabel, lineSide: d.lineSide }));
-    setNotice(`Ball ${next} added — pitch map, wagon wheel and scorecard updated.`);
+    // The ball after a no-ball is the free hit, not the no-ball itself.
+    setDraft((d) => emptyDraft({ bowler: d.bowler, batsman: d.batsman, bowlType: d.bowlType, freeHit: d.extra === "noball" || (d.freeHit && extraIsIllegal(d.extra)) }));
+    setNotice(`Ball ${next} added. Every page now includes it.`);
     window.setTimeout(() => setNotice(""), 2400);
   };
 
@@ -190,28 +182,29 @@ export default function LiveAnalyticsPanel({
     try {
       const rows = normalizeBalls(JSON.parse(await file.text()));
       if (!rows.length) throw new Error("No balls found");
+      if (balls.length && !window.confirm(`Replace the ${balls.length} logged ${balls.length === 1 ? "ball" : "balls"} with the ${rows.length} in this file?`)) return;
       onImportBalls?.(rows);
       setNotice(`${rows.length} ball${rows.length === 1 ? "" : "s"} imported.`);
       window.setTimeout(() => setNotice(""), 2400);
     } catch (e) {
-      setNotice(`Import failed: ${e?.message || "invalid JSON"}`);
+      setNotice(e instanceof SyntaxError ? "That file is not a match export. Choose a .json file saved with Export." : e?.message === "No balls found" ? "That file has no balls in it." : `The file could not be read: ${e?.message}`);
     }
   };
 
   const zone = shotZone(draft.shot.angle);
-  const over = overOf({ ball: next }, next - 1);
+  const over = overNumbers([...balls, blankBall()]).pop();
 
   return (
     <section className="lb">
       <header className="lb-head">
         <div>
-          <h2>Broadcast ball lab <span>live</span></h2>
-          <p>One log drives the pitch map, wagon wheel, scorecard and report. Manual entries sit beside the auto-analysed deliveries.</p>
+          <h2>Enter balls by hand</h2>
+          <p>Balls you add here join the ones read from video, on every page.</p>
         </div>
         <div className="lb-actions">
-          <button onClick={() => setShowReport((v) => !v)} className={showReport ? "on" : ""}>{showReport ? "Hide report" : "Report"}</button>
-          <button onClick={exportJson} disabled={!balls.length}>Export JSON</button>
-          <button onClick={() => fileRef.current?.click()}>Import JSON</button>
+          <button onClick={() => setShowReport((v) => !v)} className={showReport ? "on" : ""}>{showReport ? "Hide report" : "Show report"}</button>
+          <button onClick={exportJson} disabled={!balls.length}>Export</button>
+          <button onClick={() => fileRef.current?.click()}>Import</button>
           <button className="danger" onClick={() => onClearBalls?.()} disabled={!balls.length}>Clear log</button>
           <input ref={fileRef} type="file" accept="application/json,.json" hidden onChange={(e) => { importJson(e.target.files?.[0]); e.target.value = ""; }} />
         </div>
@@ -220,80 +213,84 @@ export default function LiveAnalyticsPanel({
       <ScoreStrip balls={balls} fieldKey={fieldKey} />
 
       <div className="lb-top">
-        <PitchMapBoard balls={balls} />
+        <PitchMapBoard balls={balls} hand={hand} />
         <div className="lb-capture">
           <div className="lb-capture-head">
             <div><b>Ball {next}</b><span>Over {over} · {hand === "left" ? "left-hander" : "right-hander"}</span></div>
             <button className={`lb-pp${powerplay ? " on" : ""}`} onClick={() => onPowerplay?.(!powerplay)} aria-pressed={powerplay}>Powerplay</button>
           </div>
 
-          <div className="lb-result" aria-label="Ball result">
-            {[0, 1, 2, 3, 4, 6, "W", "wide", "noball"].map((r) => (
-              <button key={r} type="button"
-                className={`${draft.wicket && r === "W" ? "on w" : ""}${draft.extra === r ? " on ex" : ""}${!draft.wicket && draft.extra === "none" && String(draft.runs) === String(r) ? " on" : ""}`}
-                onClick={() => setResult(r)}>
-                {r === "wide" ? "Wd" : r === "noball" ? "Nb" : r === "W" ? "W" : r}
-              </button>
+          <div className="lb-result" role="group" aria-label="Runs">
+            {[0, 1, 2, 3, 4, 5, 6].map((n) => (
+              <button key={n} type="button" aria-pressed={!draft.wicket && batRuns === n} className={!draft.wicket && batRuns === n ? "on" : ""} onClick={() => setRuns(n)}>{n}</button>
+            ))}
+            <button type="button" aria-pressed={draft.wicket} aria-label="Wicket" className={`w${draft.wicket ? " on" : ""}`} onClick={setWicket}>W</button>
+          </div>
+          <div className="lb-extras" role="group" aria-label="Extras">
+            {EXTRAS.map(([key, label]) => (
+              <button key={key} type="button" aria-pressed={draft.extra === key} className={`ex${draft.extra === key ? " on" : ""}`} onClick={() => setExtra(key)}>{label}</button>
             ))}
           </div>
 
           <div className="lb-fields">
-            <label>Bowler<input value={draft.bowler} onChange={(e) => update({ bowler: e.target.value })} placeholder="e.g. Bumrah" /></label>
-            <label>Batter<input value={draft.batsman} onChange={(e) => update({ batsman: e.target.value })} placeholder="e.g. Rohit" /></label>
-            <label>Ball travel (m)<input type="number" step=".1" min="0" max={PITCH_M} value={fmt(draft.lengthM, 1)} onChange={(e) => update({ lengthM: clamp(+e.target.value || 0, 0, PITCH_M), bounce: { z: clamp(+e.target.value || 0, 0, PITCH_M) } })} /></label>
-            <label>Hitting distance (m)<input type="number" step="1" min="0" max="120" value={draft.shot.distance} onChange={(e) => update({ shot: { distance: clamp(+e.target.value || 0, 0, 120) } })} /></label>
-            <label>Power (km/h)<input type="number" step="1" min="0" max="180" value={draft.speed ?? ""} placeholder="–" onChange={(e) => {
-              const v = e.target.value === "" ? null : clamp(+e.target.value, 0, 180);
-              update({ speed: v, shot: { power: v ? clamp(Math.round(v * .66), 0, 100) : draft.shot.power } });
-            }} /></label>
-            <label>Shot angle<input type="number" step="1" min="-180" max="180" value={draft.shot.angle} onChange={(e) => update({ shot: { angle: clamp(+e.target.value || 0, -180, 180) } })} /></label>
+            <label>Bowler<input value={draft.bowler} onChange={(e) => update({ bowler: e.target.value })} placeholder="Name" /></label>
+            <label>Batter<input value={draft.batsman} onChange={(e) => update({ batsman: e.target.value })} placeholder="Name" /></label>
+            <label>Shot direction<select value={draft.shot.angle ?? ""} onChange={(e) => update({ shot: { angle: asNumber(e.target.value, -180, 180) } })}>
+              <option value="">Not set</option>{DIRECTIONS.map(([name, a]) => <option key={name} value={a}>{name}</option>)}
+            </select></label>
+            <label>Shot distance (m)<input type="number" inputMode="decimal" step="1" min="0" max="120" value={draft.shot.distance || ""} placeholder="–" onChange={(e) => update({ shot: { distance: asNumber(e.target.value, 0, 120) ?? 0 } })} /></label>
+            <label>Bounce, from stumps (m)<input type="number" inputMode="decimal" step=".1" min="0" max={PITCH_M} value={draft.lengthM ?? ""} placeholder="–" onChange={(e) => { const v = asNumber(e.target.value, 0, PITCH_M); update({ lengthM: v, bounce: { z: v } }); }} /></label>
+            <label>Ball speed (km/h)<input type="number" inputMode="numeric" step="1" min="0" max="180" value={draft.speed ?? ""} placeholder="–" onChange={(e) => update({ speed: asNumber(e.target.value, 0, 180) })} /></label>
           </div>
 
-          <div className="lb-power-row">
+          <div className="lb-power-row" role="group" aria-label="How it was hit">
             <span>Shot power</span>
             {POWER_PRESETS.map((p) => (
-              <button key={p.label} className={Math.abs(draft.shot.power - p.value) < 5 ? "on" : ""} onClick={() => update({ shot: { power: p.value } })}>{p.label}</button>
+              <button key={p.label} type="button" aria-pressed={draft.shot.power === p.value} className={draft.shot.power === p.value ? "on" : ""} onClick={() => update({ shot: { power: draft.shot.power === p.value ? 0 : p.value } })}>{p.label}</button>
             ))}
-            <b>{draft.shot.power}/100</b>
-            <button className={draft.shot.height === "air" ? "on" : ""} onClick={() => update({ shot: { height: draft.shot.height === "air" ? "ground" : "air" } })}>{draft.shot.height === "air" ? "Aerial" : "Ground"}</button>
+            <span>Height</span>
+            {[["ground", "Ground"], ["air", "In the air"]].map(([key, label]) => (
+              <button key={key} type="button" aria-pressed={draft.shot.height === key} className={draft.shot.height === key ? "on" : ""} onClick={() => update({ shot: { height: draft.shot.height === key ? null : key } })}>{label}</button>
+            ))}
           </div>
 
-          <button className="lb-advanced-toggle" onClick={() => setShowAdvanced((v) => !v)}>{showAdvanced ? "Hide" : "Show"} ground + field inputs</button>
+          <button type="button" aria-expanded={showAdvanced} className="lb-advanced-toggle" onClick={() => setShowAdvanced((v) => !v)}>{showAdvanced ? "Fewer details" : "More details"}</button>
           {showAdvanced && (
             <div className="lb-advanced">
-              <label>Bowling angle<input type="number" step="1" min="-45" max="45" value={draft.bowlAngle} onChange={(e) => update({ bowlAngle: clamp(+e.target.value || 0, -45, 45) })} /></label>
-              <label>Line (m from middle)<input type="number" step=".1" min="-1.9" max="1.9" value={draft.bounce.x} onChange={(e) => update({ bounce: { x: clamp(+e.target.value || 0, -1.9, 1.9) } })} /></label>
-              <label>Swing (cm)<input type="number" step="1" min="-40" max="40" value={draft.swingCm ?? 0} onChange={(e) => update({ swingCm: clamp(+e.target.value || 0, -40, 40) })} /></label>
-              <label>Boundary<input type="number" min="45" max="90" value={ropeM} readOnly title="Set from the Match centre toolbar" /></label>
-              <label>Pitch type<select value={draft.pitchType || "Hard"} onChange={(e) => update({ pitchType: e.target.value })}><option>Hard</option><option>Green</option><option>Dry</option><option>Damp</option></select></label>
-              <label>Field setup<select value={fieldKey} onChange={(e) => onFieldKey?.(e.target.value)}>{Object.entries(FIELD_PRESETS).map(([key, f]) => <option key={key} value={key}>{f.label}</option>)}</select></label>
-              <label>Bowler type<select value={draft.bowlType || "Pace"} onChange={(e) => update({ bowlType: e.target.value })}><option>Pace</option><option>Spin</option></select></label>
+              <label>Bowling angle (°)<input type="number" step="1" min="-45" max="45" value={draft.bowlAngle} onChange={(e) => update({ bowlAngle: clamp(+e.target.value || 0, -45, 45) })} /></label>
+              <label>Line<select value={draft.bounce.x ?? ""} onChange={(e) => update({ bounce: { x: asNumber(e.target.value, -1.9, 1.9) } })}>
+                <option value="">Not set</option>{[-1.3, -0.5, -0.17, 0, 0.17, 0.5, 0.9, 1.3].map((x) => <option key={x} value={x}>{lineZone(x).label}</option>)}
+              </select></label>
+              <label>Swing (cm)<input type="number" step="1" min="-40" max="40" value={draft.swingCm ?? ""} placeholder="–" onChange={(e) => update({ swingCm: asNumber(e.target.value, -40, 40) })} /></label>
+              <label>Pitch type<select value={draft.pitchType || ""} onChange={(e) => update({ pitchType: e.target.value || undefined })}><option value="">Not set</option><option>Hard</option><option>Green</option><option>Dry</option><option>Damp</option></select></label>
+              <label>Field<select value={fieldKey} onChange={(e) => onFieldKey?.(e.target.value)}>{Object.entries(FIELD_PRESETS).map(([key, f]) => <option key={key} value={key}>{f.level ? `${f.label} difficulty` : f.label}</option>)}</select></label>
+              <label>Bowler type<select value={draft.bowlType || ""} onChange={(e) => update({ bowlType: e.target.value || undefined })}><option value="">Not set</option><option>Pace</option><option>Spin</option></select></label>
               <label className="lb-check"><input type="checkbox" checked={draft.freeHit || false} onChange={(e) => update({ freeHit: e.target.checked })} />Free hit</label>
             </div>
           )}
 
-          <div className="lb-runout">
-            <div>
-              <span>Run-out probability</span>
-              <b>{risk.pct}%</b>
+          {risk && (
+            <div className="lb-runout">
+              <div>
+                <span>Run-out risk if they run {draft.runs}, estimated</span>
+                <b>{risk.pct}%</b>
+              </div>
+              <p>{risk.nearest.name} is nearest, {fmt(risk.nearest.d, 1)} m away. Throw in after {fmt(risk.throwS, 1)} s, batters home after {fmt(risk.runS, 1)} s.</p>
+              <i><b style={{ width: `${risk.pct}%` }} /></i>
             </div>
-            <p>Nearest: <b>{nearest.name}</b> at {fmt(nearest.d, 1)} m · throw {fmt(risk.throwS, 2)} s · runner {fmt(risk.runS, 2)} s</p>
-            <i><b style={{ width: `${risk.pct}%` }} /></i>
-          </div>
+          )}
 
-          <div className="lb-draft-summary">
-            <span>{zone}</span>
-            <span>{draft.wicket ? "Wicket" : `${ballTotalRuns(draft)} runs`}</span>
-            <span>{lengthZone(num(draft.lengthM, 5)).label}</span>
-            <span>{lineZone(num(draft.bounce.x)).label}</span>
-            <span>{draft.shot.height === "air" ? "Aerial" : "Ground"}</span>
+          <div className="lb-draft-summary" aria-label="This ball">
+            {[draft.wicket ? "Wicket" : `${ballTotalRuns(draft)} ${ballTotalRuns(draft) === 1 ? "run" : "runs"}`, EXTRA_NAMES[draft.extra], draft.freeHit && "Free hit", shotZone(draft.shot.angle),
+              draft.lengthM != null && lengthZone(draft.lengthM).label, draft.bounce.x != null && lineZone(draft.bounce.x).label,
+              draft.shot.height === "air" ? "In the air" : draft.shot.height === "ground" && "Along the ground"].filter(Boolean).map((t) => <span key={t}>{t}</span>)}
           </div>
 
           <div className="lb-submit">
-            <button className="lb-add" onClick={finalize}>Log delivery</button>
-            <button onClick={() => setDraft(blankBall({ bowler: draft.bowler, batsman: draft.batsman }))}>Reset form</button>
+            <button className="lb-add" onClick={finalize}>Add ball {next}</button>
+            <button type="button" onClick={() => setDraft(emptyDraft({ bowler: draft.bowler, batsman: draft.batsman, bowlType: draft.bowlType }))}>Clear form</button>
           </div>
-          {notice && <p className="lb-notice">{notice}</p>}
+          {notice && <p className="lb-notice" role="status">{notice}</p>}
         </div>
       </div>
 

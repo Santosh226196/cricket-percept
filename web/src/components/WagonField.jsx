@@ -1,7 +1,10 @@
 import { useMemo, useRef, useState } from "react";
 import { PITCH_M } from "../lib/cricketMath";
-import { getField } from "../lib/field";
-import { WAGON_ZONES, runsFromShot } from "../lib/match";
+import { placedField } from "../lib/field";
+import { useFullScreen } from "../lib/useFullScreen.js";
+import { groundCentre } from "../lib/wagon3d";
+import { WAGON_ZONES } from "../lib/match";
+import { carryOf, shotAngleOf } from "../lib/battingCharts";
 
 /* angle convention: 0 = straight toward the bowler, + = off side.
    Field positions come from lib/field.js in real metres from the striker. */
@@ -18,13 +21,13 @@ const SHOT_ZONES = [
 ];
 
 const RUN_STYLE = {
-  0: { color: "#94a3b8", label: "Dot" },
-  1: { color: "#8b5cf6", label: "1" },
-  2: { color: "#a16207", label: "2" },
-  3: { color: "#eab308", label: "3" },
-  4: { color: "#f8fafc", label: "4" },
-  5: { color: "#2563eb", label: "5" },
-  6: { color: "#ef4444", label: "6" },
+  0: { color: "#9fb3a6", label: "Dot" },
+  1: { color: "#ffffff", label: "1" },
+  2: { color: "#8fc4ff", label: "2" },
+  3: { color: "#8fc4ff", label: "3" },
+  4: { color: "#d4f24a", label: "4" },
+  5: { color: "#d4f24a", label: "5" },
+  6: { color: "#ffb020", label: "6" },
 };
 
 const CX = 320;
@@ -84,38 +87,29 @@ function starPath(x, y) {
 /** Clean TV wagon wheel + fielding map. Pure SVG data view. */
 export default function WagonField({
   shots = [], deliveries = [], hand = "right", ropeM = 65, fieldKey = "attacking",
-  powerplay = false,
+  powerplay = false, focusId = null, simple = false, activeFielder = null,
 }) {
   const [showFielders, setShowFielders] = useState(true);
+  const boxRef = useRef(null), [full, toggleFull] = useFullScreen(boxRef);
   const [showLines, setShowLines] = useState(true);
   const [showZones, setShowZones] = useState(false);
   const [runFilter, setRunFilter] = useState("all");
   const [tip, setTip] = useState(null);
   const svgRef = useRef(null);
 
-  const pitchPx = Math.min(112, Math.max(74, (PITCH_M / ropeM) * R));
-  const striker = { x: CX, y: CY - pitchPx / 2 };
-  const bowler = { x: CX, y: CY + pitchPx / 2 };
+  // A small ground is drawn to scale: the pitch fills most of a box-cricket net.
+  const small = ropeM < 55, scale = (PITCH_M / ropeM) * R;
+  const pitchPx = small ? scale : Math.min(112, Math.max(74, scale));
+  const striker = { x: CX, y: small ? CY - (groundCentre(ropeM) / ropeM) * R : CY - pitchPx / 2 };
+  const bowler = { x: CX, y: striker.y + pitchPx };
 
   const allShots = useMemo(() => {
     const src = Array.isArray(shots) && shots.length ? shots : deliveries || [];
     return src.filter(Boolean).map((s, i) => {
-      const angle = Number.isFinite(s.angleDeg)
-        ? s.angleDeg
-        : Number.isFinite(s.angle)
-          ? s.angle
-          : Number.isFinite(s.direction?.angleDeg)
-            ? s.direction.angleDeg
-            : null;
+      const angle = shotAngleOf(s);
       if (angle == null) return null;
-      const runs = Number.isFinite(s.runs) ? s.runs : runsFromShot(s);
-      const carry = Number.isFinite(s.carry)
-        ? s.carry
-        : Number.isFinite(s.distance)
-          ? s.distance
-          : Number.isFinite(s.shotResult?.distance)
-            ? s.shotResult.distance
-            : 0;
+      const runs = Number.isFinite(s.runs) ? s.runs : null;     // unknown stays unknown
+      const carry = carryOf(s) ?? 0;
       const a = norm(angle);
       const zone = WAGON_ZONES.find((z) => a >= z.lo && a < z.hi)?.key || "Other";
       return {
@@ -124,12 +118,15 @@ export default function WagonField({
         runs,
         carry,
         zone,
+        approx: Boolean(s.untrusted) || s.directionQuality?.ok === false,
+        measuredCarry: carryOf(s) != null,
         shot: s.shot || s.label || "Shot",
         height: s.height || s.shot?.height ||
           (s.shotResult?.launchAngle >= 10 || s.launchAngle >= 10 ? "air" : "ground"),
         end: shotPoint(
           angle,
-          runs >= 6 ? 1.035 : runs === 4 ? 0.995 : Math.min(0.94, 0.12 + (carry / ropeM) * 0.82),
+          runs >= 6 ? 1.035 : runs === 4 ? 0.995 : carryOf(s) == null ? 0.45     // direction only: a plain mid-length line
+            : Math.min(0.94, 0.12 + ((Number.isFinite(s.runDetail?.stop?.s) ? s.runDetail.stop.s : carry + (Number.isFinite(s.runDetail?.rollM) ? s.runDetail.rollM : 0)) / ropeM) * 0.82),
           striker,
           hand
         ),
@@ -170,7 +167,7 @@ export default function WagonField({
     return out;
   }, [allShots]);
   const legendRuns = [0, 1, 2, 3, 4, 5, 6].filter((r) => runCounts[r] > 0);
-  const field = getField(fieldKey);
+  const field = placedField(fieldKey, ropeM);
   // A powerplay field may only have two fielders outside the 30-yard circle.
   const outside = field.fielders.filter((f) => f.role !== "keeper" && f.role !== "bowler" && f.distance > 27.43).length;
   const ppViolation = powerplay && outside > 2;
@@ -180,32 +177,26 @@ export default function WagonField({
     const box = svgRef.current?.getBoundingClientRect();
     if (!box) return;
     setTip({
-      x: box.left + (p.x / VIEW_W) * box.width,
-      y: box.top + (p.y / VIEW_H) * box.height,
+      x: box.left + ((p.x - (CX - R - 24)) / (2 * R + 48)) * box.width,
+      y: box.top + ((p.y - (CY - R - 24)) / (2 * R + 48)) * box.height,
       lines,
     });
   };
 
   const offLeft = hand !== "left";
-  const offLabel = offLeft
-    ? { x: CX - R * 0.72, y: CY + R * 0.70 }
-    : { x: CX + R * 0.72, y: CY + R * 0.70 };
-  const legLabel = offLeft
-    ? { x: CX + R * 0.72, y: CY + R * 0.70 }
-    : { x: CX - R * 0.72, y: CY + R * 0.70 };
 
   return (
     <div className="wf">
-      <div className="wf-batcard">
-        <div className="wf-bat-title">Wagon wheel <span>{hand === "left" ? "LHB" : "RHB"}</span></div>
+      {!simple && <div className="wf-batcard">
+        <div className="wf-bat-title">{hand === "left" ? "Left-hander" : "Right-hander"}</div>
         <div><b>{summary.runs}</b><span>Runs</span></div>
         <div><b>{summary.bf}</b><span>Balls</span></div>
         <div><b>{strikeRate}</b><span>SR</span></div>
         <div><b>{boundaries}</b><span>4s+6s</span></div>
         <div><b>{control}%</b><span>Control</span></div>
-      </div>
+      </div>}
 
-      <div className="wf-bar">
+      {!simple && <div className="wf-bar">
         <span className="wf-fieldname">{field.short} field</span>
         {powerplay && (
           <span className={`wf-pp${ppViolation ? " bad" : ""}`}>
@@ -217,30 +208,31 @@ export default function WagonField({
           <label className="wf-check"><input type="checkbox" checked={showFielders} onChange={(e) => setShowFielders(e.target.checked)} />Fielders</label>
           <label className="wf-check"><input type="checkbox" checked={showZones} onChange={(e) => setShowZones(e.target.checked)} />Zones</label>
         </div>
-      </div>
+      </div>}
 
-      <div className="wf-stage">
-        <svg ref={svgRef} viewBox={`0 0 ${VIEW_W} ${VIEW_H}`} className="wf-svg" role="img" aria-label="Cricket wagon wheel and fielding map">
+      <div className={`wf-stage${full ? " is-full" : ""}`} ref={boxRef}>
+        <button type="button" className="fs-btn" aria-pressed={full} onClick={toggleFull}>{full ? "Exit full screen" : "Full screen"}</button>
+        <svg ref={svgRef} viewBox={`${CX - R - 24} ${CY - R - 24} ${2 * R + 48} ${2 * R + 48}`} className={`wf-svg${simple ? " is-simple" : ""}`} role="img" aria-label="Cricket wagon wheel and fielding map">
           <defs>
             <radialGradient id="wf-grass" cx="50%" cy="46%" r="72%">
-              <stop offset="0%" stopColor="#3b9b55" />
-              <stop offset="100%" stopColor="#1e5f34" />
+              <stop offset="0%" stopColor="#2c5a30" />
+              <stop offset="100%" stopColor="#17331b" />
             </radialGradient>
             <pattern id="wf-stripes" width="30" height="30" patternUnits="userSpaceOnUse" patternTransform="rotate(9)">
-              <rect width="15" height="30" fill="#3a9b54" />
-              <rect x="15" width="15" height="30" fill="#2d8246" />
+              <rect width="15" height="30" fill="#2f6235" />
+              <rect x="15" width="15" height="30" fill="#244d2a" />
             </pattern>
           </defs>
 
-          <circle cx={CX} cy={CY} r={R + 22} fill="#0b2717" />
-          <circle cx={CX} cy={CY} r={R + 8} fill="#eef2f5" />
+          <circle cx={CX} cy={CY} r={R + 22} fill="#0d140c" />
+          <circle cx={CX} cy={CY} r={R + 5} fill="#f4f4f1" />
           <circle cx={CX} cy={CY} r={R} fill="url(#wf-grass)" />
           <circle cx={CX} cy={CY} r={R} fill="url(#wf-stripes)" opacity="0.34" />
-          <circle cx={CX} cy={CY} r={R * 0.42} fill="none" stroke="#e5e7eb" strokeOpacity="0.7" strokeWidth="2" strokeDasharray="7 6" />
-          <circle cx={CX} cy={CY} r={R * 0.21} fill="none" stroke="#d1d5db" strokeOpacity="0.55" strokeWidth="1.4" strokeDasharray="2 5" />
+          {!small && <><circle cx={CX} cy={CY} r={R * 0.42} fill="none" stroke="#e5e7eb" strokeOpacity="0.7" strokeWidth="2" strokeDasharray="7 6" />
+          <circle cx={CX} cy={CY} r={R * 0.21} fill="none" stroke="#d1d5db" strokeOpacity="0.55" strokeWidth="1.4" strokeDasharray="2 5" /></>}
 
-          <text x={offLabel.x} y={offLabel.y} textAnchor="middle" className="wf-side">Off side</text>
-          <text x={legLabel.x} y={legLabel.y} textAnchor="middle" className="wf-side">On (Leg) side</text>
+          <text x={offLeft ? CX - R - 18 : CX + R + 18} y={CY - R + 4} textAnchor={offLeft ? "start" : "end"} className="wf-side">Off side</text>
+          <text x={offLeft ? CX + R + 18 : CX - R - 18} y={CY - R + 4} textAnchor={offLeft ? "end" : "start"} className="wf-side">Leg side</text>
 
           <rect x={CX - 12} y={striker.y} width="24" height={pitchPx} rx="2" fill="#c69a63" stroke="#744b2a" strokeWidth="1.5" />
           <rect x={CX - 16} y={striker.y - 5} width="32" height="5" fill="#fef3c7" />
@@ -258,22 +250,37 @@ export default function WagonField({
             );
           })}
 
+          {showLines && [...filtered].sort((a, b) => (a.runs || 0) - (b.runs || 0)).map((s, i) => {
+            const style = RUN_STYLE[s.runs] || RUN_STYLE[0];
+            const p = s.end;
+            return (
+              <g key={`${s.id}-${i}`} className={`wf-shot${s.approx ? " is-approx" : ""}${focusId != null && s.id !== focusId ? " is-faded" : ""}`}
+                 style={{ animationDelay: `${Math.min(i * 40, 640)}ms` }}
+                 onMouseEnter={() => showTip([s.shot, s.runs == null ? "runs not verified" : `${s.runs} run${s.runs === 1 ? "" : "s"}`, s.measuredCarry ? `${Math.round(s.carry)} m carry` : "distance not measured", s.approx ? `${s.zone} · approximate` : s.zone], p)}
+                 onMouseLeave={() => setTip(null)}>
+                <line pathLength="1" x1={striker.x} y1={striker.y} x2={p.x} y2={p.y}
+                      stroke={style.color} strokeWidth={s.id === focusId ? 5 : s.runs >= 4 ? 3.4 : 2.4} />
+                <circle cx={p.x} cy={p.y} r={s.id === focusId ? 7 : s.runs >= 4 ? 5 : 4} fill={style.color} stroke="#0b1a10" strokeWidth="1" />
+              </g>
+            );
+          })}
+
           {showFielders && field.fielders.map((f, i) => {
             const boundaryM = boundaryDistance(f.angle, striker, hand) * (ropeM / R);
             const fraction = Math.max(.02, Math.min(.98, f.distance / Math.max(1, boundaryM)));
             const p = shotPoint(f.angle, fraction, striker, hand);
             const anchor = p.x > CX ? "start" : "end";
             const staff = f.role === "keeper" || f.role === "bowler";
-            const fill = staff ? "#b91c1c" : f.role === "close" ? "#d97706" : "#dc2626";
+            const fill = f.name === activeFielder ? "#d9f36b" : staff ? "#b91c1c" : f.role === "close" ? "#d97706" : "#dc2626";
             return (
-              <g key={`${f.name}-${i}`} tabIndex={0} className="wf-fielder"
+              <g key={`${f.name}-${i}`} tabIndex={0} className={`wf-fielder is-${f.role || "field"}`}
                  style={{ transform: `translate(${p.x}px, ${p.y}px)` }}
                  onMouseEnter={() => showTip([f.name, `${f.distance.toFixed(0)} m from batter`], p)}
                  onMouseLeave={() => setTip(null)}
                  onFocus={() => showTip([f.name, `${f.distance.toFixed(0)} m from batter`], p)}
                  onBlur={() => setTip(null)}>
-                <circle r={staff ? 6.5 : 5.2} fill={fill} stroke="#fff" strokeWidth="1.2" />
-                <text x={anchor === "start" ? 8 : -8} y="3" className="wf-field-label" textAnchor={anchor}>{f.name}</text>
+                <circle r={f.name === activeFielder ? 8.5 : staff ? 6.5 : 5.2} fill={fill} stroke="#fff" strokeWidth="1.2" />
+                <text x={small && f.role === "bowler" ? 0 : anchor === "start" ? 8 : -8} y={small && f.role === "bowler" ? 20 : 3} className="wf-field-label" textAnchor={small && f.role === "bowler" ? "middle" : anchor}>{f.name}</text>
               </g>
             );
           })}
@@ -285,27 +292,8 @@ export default function WagonField({
             <text x={striker.x + 11} y={striker.y - 6} className="wf-player-label">Striker</text>
           </g>
           <circle cx={CX + 28} cy={bowler.y} r="5" fill="#bfdbfe" stroke="#1e3a8a" />
-          <text x={CX + 38} y={bowler.y + 4} className="wf-player-label">Non-striker</text>
+          {!(small && showFielders && field.fielders.length > 2) && <text x={CX + 38} y={bowler.y + 4} className="wf-player-label">Non-striker</text>}
 
-          {showLines && filtered.map((s, i) => {
-            const style = RUN_STYLE[s.runs] || RUN_STYLE[0];
-            const p = s.end;
-            return (
-              <g key={`${s.id}-${i}`} className="wf-shot"
-                 style={{ animationDelay: `${Math.min(i * 40, 640)}ms` }}
-                 onMouseEnter={() => showTip([s.shot, `${s.runs} run${s.runs === 1 ? "" : "s"}`, `${Math.round(s.carry)} m`, s.zone], p)}
-                 onMouseLeave={() => setTip(null)}>
-                <line pathLength="1" x1={striker.x} y1={striker.y} x2={p.x} y2={p.y}
-                      stroke={style.color} strokeWidth={s.runs >= 4 ? 3.4 : 2.4} />
-                <circle cx={p.x} cy={p.y} r={s.runs >= 4 ? 5 : 4} fill={style.color} stroke="#0b1a10" strokeWidth="1" />
-              </g>
-            );
-          })}
-
-          <text x={CX} y={VIEW_H - 20} textAnchor="middle" className="wf-foot">
-            {hand === "left" ? "Left-hander · field mirrored" : "Right-hander"} · rope {ropeM} m
-            {runFilter !== "all" ? ` · ${filtered.length} of ${allShots.length} shots` : ""}
-          </text>
         </svg>
 
         {tip && (
@@ -315,7 +303,7 @@ export default function WagonField({
         )}
       </div>
 
-      <div className="wf-legend">
+      {!simple && <div className="wf-legend">
         <button type="button" className={`wf-chip${runFilter === "all" ? " is-on" : ""}`}
                 onClick={() => setRunFilter("all")}>
           All shots <b>{allShots.length}</b>
@@ -328,7 +316,7 @@ export default function WagonField({
             <i style={{ background: RUN_STYLE[r].color }} />{RUN_STYLE[r].label} <b>{runCounts[r]}</b>
           </button>
         ))}
-      </div>
+      </div>}
     </div>
   );
 }

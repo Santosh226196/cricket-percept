@@ -1,7 +1,6 @@
 # Python
 service/.venv/
 service/__pycache__/
-service/machines/
 service/models/*.pt
 # Your own training clips (features) and the head trained on them stay local.
 service/training_data/
@@ -32,3 +31,15 @@ ports/**/data/samples/*_pose.mp4
 # lives in service/models/ and is already ignored above.
 ports/**/*.pt
 ports/**/*.pth
+
+# Cricket bat dataset: keep scripts, README and YAML; ignore local frames/labels/runs.
+service/dataset/images/
+service/dataset/labels/
+service/dataset/runs/
+service/dataset/*.resolved.yaml
+service/dataset/previews/
+service/dataset/labels/proposed/
+service/dataset/models/
+
+# Local CLIP weights (large, not for git)
+weights/clip/

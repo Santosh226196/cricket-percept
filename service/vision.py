@@ -16,14 +16,27 @@ from __future__ import annotations
 
 import math
 import os
+from collections import deque
 from pathlib import Path
 
 import cv2
 import numpy as np
 
+from config import role_config
+from turbo import CREW, crew, give_way, open_video, own, use_cores
+from features.pose_detection.refinement import (
+    MAX_POSE_REFINEMENTS_PER_FRAME,
+    POSE_CROP_MAX_H,
+    POSE_CROP_TARGET_H,
+    POSE_MODEL_SIZE,
+    pose_quality,
+    should_refine_pose,
+)
+
 MODELS_DIR = Path(__file__).resolve().parent / "models"
 POSE_MODEL = MODELS_DIR / "yolo11n-pose.pt"
 OBJECT_MODEL = MODELS_DIR / "yolo11n.pt"
+BAT_MODEL = MODELS_DIR / "cricket-bat-yolov8.pt"
 
 # COCO/YOLO pose order, used by CricPose360 notebooks and the main app's
 # MediaPipe swing helper. Keeping names here makes the overlay self-describing.
@@ -51,6 +64,8 @@ _model = None
 _model_error = ""
 _object_model = None
 _object_error = ""
+_bat_model = None
+_bat_error = ""
 
 
 def _pose_path():
@@ -69,7 +84,7 @@ def _pose_path():
 def _load_pose():
     global _model, _model_error
     if _model is not None or _model_error:
-        return _model
+        return own(_model)
     path = _pose_path()
     if not path:
         _model_error = "pose model not found (service/models/yolo11n-pose.pt)"
@@ -78,7 +93,7 @@ def _load_pose():
         from ultralytics import YOLO
 
         _model = YOLO(path)
-        return _model
+        return own(_model)
     except Exception as exc:  # noqa: BLE001 - optional backend
         _model_error = f"cannot load pose model: {exc}"
         return None
@@ -101,7 +116,7 @@ def _load_object():
     """COCO detector for person / sports ball / baseball bat boxes."""
     global _object_model, _object_error
     if _object_model is not None or _object_error:
-        return _object_model
+        return own(_object_model)
     path = _object_path()
     if not path:
         _object_error = "object model not found (service/models/yolo11n.pt)"
@@ -110,9 +125,37 @@ def _load_object():
         from ultralytics import YOLO
 
         _object_model = YOLO(path)
-        return _object_model
+        return own(_object_model)
     except Exception as exc:  # noqa: BLE001 - optional backend
         _object_error = f"cannot load object model: {exc}"
+        return None
+
+
+def _bat_path():
+    configured = os.getenv("BAT_MODEL", "").strip()
+    if configured.lower() == "off":
+        return None
+    if configured:
+        return configured if os.path.exists(configured) else None
+    return str(BAT_MODEL) if BAT_MODEL.exists() else None
+
+
+def _load_bat():
+    """Fine-tuned small YOLO for cricket bats (single class: cricket_bat)."""
+    global _bat_model, _bat_error
+    if _bat_model is not None or _bat_error:
+        return own(_bat_model)
+    path = _bat_path()
+    if not path:
+        _bat_error = "bat model not found (service/models/cricket-bat-yolov8.pt)"
+        return None
+    try:
+        from ultralytics import YOLO
+
+        _bat_model = YOLO(path)
+        return own(_bat_model)
+    except Exception as exc:  # noqa: BLE001 - optional backend
+        _bat_error = f"cannot load bat model: {exc}"
         return None
 
 
@@ -120,6 +163,8 @@ def info():
     """Health summary for /health and the main UI."""
     object_path = _object_path()
     object_available = object_path is not None and _load_object() is not None
+    bat_path = _bat_path()
+    bat_available = bat_path is not None and _load_bat() is not None
     return {
         "available": _pose_path() is not None and _load_pose() is not None,
         "path": _pose_path(),
@@ -132,6 +177,12 @@ def info():
             "available": object_available,
             "path": object_path,
             "error": _object_error or None,
+        },
+        "batModel": {
+            "available": bat_available,
+            "path": bat_path,
+            "error": _bat_error or None,
+            "classes": ["cricket_bat"],
         },
     }
 
@@ -389,6 +440,173 @@ def _infer_bat_from_pose(frame, person):
     return out[:2]
 
 
+def _bat_class_ids(model):
+    names = getattr(model, "names", {}) or {}
+    ids = [k for k, v in names.items() if any(tok in str(v).lower() for tok in ("bat", "cricket"))]
+    if not ids and len(names) <= 1:
+        ids = list(names.keys()) or [0]
+    return ids or None
+
+
+def _bat_crops(frame, people, striker_end, cfg):
+    """Crops where a small bat can be found: striker-end band + person crops."""
+    h, w = frame.shape[:2]
+    crops = []
+    band = _roi_band(frame, striker_end)
+    x0, y0, x1, y1 = band
+    if x1 - x0 >= 24 and y1 - y0 >= 32:
+        crops.append((x0, y0, x1, y1))
+    order = sorted(people, key=lambda p: -_striker_end_score(p.get("box"), w, h, striker_end))
+    for person in order[:3]:
+        box = person.get("box") or []
+        if len(box) < 4:
+            continue
+        bx1, by1, bx2, by2 = [float(v) for v in box[:4]]
+        bw, bh = max(1.0, bx2 - bx1), max(1.0, by2 - by1)
+        cx0 = int(max(0, bx1 - 1.1 * bw))
+        cy0 = int(max(0, by1 - 0.55 * bh))
+        cx1 = int(min(w, bx2 + 1.1 * bw))
+        cy1 = int(min(h, by2 + 0.25 * bh))
+        if cx1 - cx0 < 32 or cy1 - cy0 < 32:
+            continue
+        # Skip a person crop that is almost the same region as the ROI band.
+        if any(_iou([cx0, cy0, cx1, cy1], c) > 0.80 for c in crops):
+            continue
+        crops.append((cx0, cy0, cx1, cy1))
+    return crops
+
+
+def _detect_bats_with_model(frame, people, striker_end, cfg):
+    """Run the fine-tuned bat model on the striker ROI, then on person crops.
+
+    The far bat is ~15-40 px in a 4K frame, so it is invisible at whole-frame
+    input. Crops are inferred at bat_imgsz; boxes are mapped back to full-frame
+    pixels. NMS IoU and confidence come from RoleConfig. If the ROI already
+    found a bat, person crops are skipped to keep the overlay fast.
+    """
+    model = _load_bat()
+    if model is None:
+        return []
+    h, w = frame.shape[:2]
+    out = []
+    classes = _bat_class_ids(model)
+    for x0, y0, x1, y1 in _bat_crops(frame, people, striker_end, cfg):
+        crop = frame[y0:y1, x0:x1]
+        if crop.size == 0:
+            continue
+        try:
+            results = model.predict(crop, conf=cfg.bat_conf, imgsz=cfg.bat_imgsz,
+                                    iou=cfg.bat_iou, classes=classes, verbose=False)
+        except Exception:  # noqa: BLE001 - bat evidence is optional
+            continue
+        ch, cw = crop.shape[:2]
+        for res in results:
+            names = getattr(res, "names", {}) or {}
+            boxes = getattr(res, "boxes", None)
+            if boxes is None:
+                continue
+            xyxy = getattr(boxes, "xyxy", None)
+            confs = getattr(boxes, "conf", None)
+            clss = getattr(boxes, "cls", None)
+            for i in range(len(xyxy) if xyxy is not None else 0):
+                label = _name(names, int(clss[i]) if clss is not None else 0).lower()
+                if classes is not None and "bat" not in label and "cricket" not in label:
+                    continue
+                bx1, by1, bx2, by2 = [float(v) for v in xyxy[i]]
+                bx1, by1 = max(0.0, bx1), max(0.0, by1)
+                bx2, by2 = min(float(cw), bx2), min(float(ch), by2)
+                if bx2 - bx1 < 3 or by2 - by1 < 3:
+                    continue
+                score = float(confs[i]) if confs is not None else cfg.bat_conf
+                item = {
+                    "box": _xyxy((bx1 + x0, by1 + y0, bx2 + x0, by2 + y0)),
+                    "score": round(score, 3), "source": "bat-model",
+                }
+                if any(_iou(item["box"], other["box"]) > 0.45 for other in out):
+                    continue
+                out.append(item)
+        if out:
+            break
+    out.sort(key=lambda item: -item["score"])
+    return out[:4]
+
+
+def _bat_axis(bbox):
+    """Two ends of the bat's long axis: (handle candidate, tip candidate)."""
+    x1, y1, x2, y2 = [float(v) for v in bbox[:4]]
+    cx, cy = (x1 + x2) / 2.0, (y1 + y2) / 2.0
+    if (y2 - y1) >= (x2 - x1):
+        return (cx, y1), (cx, y2)
+    return (x1, cy), (x2, cy)
+
+
+def _holding_score(person, bat, width, height, cfg=None):
+    """Score one (bat, person) pair as "this person holds this bat".
+
+    Wrist keypoints near the bat handle are the strongest cue, box overlap /
+    proximity is weaker, and forearm-to-bat alignment is the smallest cue.
+    Without wrist keypoints the score is capped below hold_threshold so a box
+    alone cannot name a batsman.
+    """
+    cfg = cfg or role_config()
+    pbox = person.get("box") or []
+    bbox = bat.get("box") or []
+    if len(pbox) < 4 or len(bbox) < 4:
+        return 0.0, {}
+    bh = max(1.0, float(pbox[3]) - float(pbox[1]))
+    points = person.get("keypoints") or []
+    wrists, forearms = [], []
+    if len(points) >= 11:
+        for elbow_i, wrist_i in ((7, 9), (8, 10)):
+            wrist = points[wrist_i]
+            if len(wrist) >= 3 and float(wrist[2]) >= 0.25:
+                wrists.append((float(wrist[0]), float(wrist[1])))
+                elbow = points[elbow_i]
+                if len(elbow) >= 3 and float(elbow[2]) >= 0.25:
+                    forearms.append((float(wrist[0]) - float(elbow[0]),
+                                     float(wrist[1]) - float(elbow[1])))
+    end_a, end_b = _bat_axis(bbox)
+    if wrists:
+        dist_a = min(math.hypot(wx - end_a[0], wy - end_a[1]) for wx, wy in wrists)
+        dist_b = min(math.hypot(wx - end_b[0], wy - end_b[1]) for wx, wy in wrists)
+        handle, tip, handle_dist = (end_a, end_b, dist_a) if dist_a <= dist_b else (end_b, end_a, dist_b)
+        hand_fit = _clamp01(1.0 - handle_dist / (0.55 * bh))
+    else:
+        handle, tip = end_a, end_b
+        hand_fit = 0.0
+    overlap = _overlap_ratio(pbox, bbox)
+    bcx, bcy = _centre(bbox)
+    dx = max(float(pbox[0]) - bcx, 0.0, bcx - float(pbox[2]))
+    dy = max(float(pbox[1]) - bcy, 0.0, bcy - float(pbox[3]))
+    near = _clamp01(1.0 - math.hypot(dx, dy) / (0.8 * bh))
+    box_fit = max(overlap, 0.75 * near)
+    bdx, bdy = tip[0] - handle[0], tip[1] - handle[1]
+    blen = math.hypot(bdx, bdy)
+    orient = 0.0
+    if forearms and blen > 1.0:
+        ux, uy = bdx / blen, bdy / blen
+        best = 0.0
+        for fx, fy in forearms:
+            flen = math.hypot(fx, fy)
+            if flen > 1.0:
+                best = max(best, abs((ux * fx + uy * fy) / flen))
+        orient = _clamp01((best - 0.15) / 0.65)
+    else:
+        # No arm direction: a bat whose centre is outside the body box is more
+        # likely held out from the hands than one centred on the torso.
+        orient = 0.35 if not _inside({"u": bcx, "v": bcy}, _expand(pbox, 0.15)) else 0.0
+    if wrists:
+        score = (cfg.hold_weight_hand * hand_fit + cfg.hold_weight_box * box_fit
+                 + cfg.hold_weight_orient * orient)
+    else:
+        score = min(0.45, 0.65 * box_fit + 0.35 * 0.5 * orient)
+    detail = {
+        "hand": round(hand_fit, 2), "box": round(box_fit, 2),
+        "orient": round(orient, 2), "source": bat.get("source", ""),
+    }
+    return round(_clamp01(score), 3), detail
+
+
 def _detect_objects(frame, conf=0.22, max_people=6):
     """Generic COCO boxes: person, sports ball and baseball bat (cricket bat)."""
     out = {"people": [], "balls": [], "bats": []}
@@ -432,15 +650,11 @@ def _detect_objects(frame, conf=0.22, max_people=6):
     return out
 
 
-POSE_CROP_MAX_H = 220      # people shorter than this (px) get a zoomed pose pass
-POSE_CROP_TARGET_H = 320
-
-
 def _pose_on_crop(model, frame, box, conf=0.25):
     """17 keypoints in frame pixels for one small person, or None."""
     x1, y1, x2, y2 = [float(v) for v in box[:4]]
     bw, bh = x2 - x1, y2 - y1
-    if bh <= 8 or bh > POSE_CROP_MAX_H:
+    if bh <= 8 or not should_refine_pose(frame, box, []):
         return None
     fh, fw = frame.shape[:2]
     cx0, cy0 = int(max(0, x1 - 0.6 * bw)), int(max(0, y1 - 0.25 * bh))
@@ -466,13 +680,99 @@ def _pose_on_crop(model, frame, box, conf=0.25):
             for x, y, c in np.asarray(kps[i]).tolist()]
 
 
-def detect_frame(frame, ball_detector=None, conf=0.25, max_people=6):
-    """Detect people with pose, plus ball, bat and role evidence in one frame."""
+def _roi_band(frame, striker_end="far", wickets=None):
+    """Crop region around the striker end, in full-frame pixels."""
+    cfg = role_config()
+    h, w = frame.shape[:2]
+    if wickets:
+        with_box = [wk for wk in wickets if wk.get("box") and len(wk.get("box")) == 4]
+        picked = [wk for wk in with_box if wk.get("end") == striker_end]
+        if not picked and with_box:
+            ordered = sorted(with_box, key=lambda wk: (wk["box"][1] + wk["box"][3]) / 2.0)
+            picked = [ordered[0] if striker_end == "far" else ordered[-1]]
+        if picked:
+            b = picked[0]["box"]
+            cx, cy = (b[0] + b[2]) / 2.0, (b[1] + b[3]) / 2.0
+            hw = max(w * 0.18, (b[2] - b[0]) * 3.0)
+            hh = max(h * 0.10, (b[3] - b[1]) * 2.5)
+            x0, y0 = int(max(0, cx - hw)), int(max(0, cy - hh))
+            x1, y1 = int(min(w, cx + hw)), int(min(h, cy + hh))
+            if x1 - x0 >= 24 and y1 - y0 >= 32:
+                return [x0, y0, x1, y1]
+    band = cfg.roi_near_band if striker_end == "near" else cfg.roi_far_band
+    return [0, int(h * band[0]), w, int(h * band[1])]
+
+
+def _roi_people(frame, model, striker_end, existing, cfg, max_add=3, wickets=None):
+    """Second person pass on an upscaled striker-end crop.
+
+    The far batsman is ~30-50 px wide in a 4K frame and disappears when the
+    whole frame is resized to 640 px for the detector. On a crop of the
+    striker-end band he is found at >0.8 confidence. Boxes and keypoints are
+    mapped back to full-frame pixels; boxes that are fragments of an already
+    detected person are dropped.
+    """
+    band = _roi_band(frame, striker_end, wickets)
+    x0, y0, x1, y1 = band
+    crop = frame[y0:y1, x0:x1]
+    if crop.size == 0 or crop.shape[1] < 24 or crop.shape[0] < 24:
+        return []
+    try:
+        results = model.predict(crop, conf=cfg.roi_conf, imgsz=cfg.roi_imgsz, verbose=False)
+    except Exception:  # noqa: BLE001 - extra pass only
+        return []
+    out = []
+    ch, cw = crop.shape[:2]
+    for res in results:
+        boxes = getattr(res, "boxes", None)
+        keypoints = getattr(res, "keypoints", None)
+        kps = getattr(keypoints, "data", None)
+        xyxy = getattr(boxes, "xyxy", None)
+        scores = getattr(boxes, "conf", None)
+        for i in range(len(xyxy) if xyxy is not None else 0):
+            bx1, by1, bx2, by2 = [float(v) for v in xyxy[i]]
+            if bx1 < -1 or by1 < -1 or bx2 > cw + 1 or by2 > ch + 1:
+                continue
+            box = [round(bx1 + x0, 1), round(by1 + y0, 1), round(bx2 + x0, 1), round(by2 + y0, 1)]
+            bw, bh = box[2] - box[0], box[3] - box[1]
+            if bw < 4 or bh < 8:
+                continue
+            if any(_iou(box, e["box"]) > 0.35 or _overlap_ratio(e["box"], box) > 0.55 for e in existing):
+                continue
+            # A box cut by two crop edges is a fragment of a person whose full
+            # body is already in the whole-frame pass (e.g. the near bowler).
+            touches = (bx1 <= 1) + (by1 <= 1) + (bx2 >= cw - 1) + (by2 >= ch - 1)
+            if touches >= 2:
+                continue
+            points = []
+            if kps is not None and i < len(kps):
+                for x, y, c in np.asarray(kps[i]).tolist():
+                    points.append([round(float(x) + x0, 1), round(float(y) + y0, 1), round(float(c), 3)])
+            person = {
+                "box": box,
+                "score": round(float(scores[i]) if scores is not None else cfg.roi_conf, 3),
+                "keypoints": points,
+                "source": "pose-roi",
+            }
+            if any(_iou(box, e["box"]) > 0.35 for e in out):
+                continue
+            out.append(person)
+            if len(out) >= max_add:
+                return out
+    return out
+
+
+def detect_frame(frame, ball_detector=None, conf=None, max_people=None, striker_end=None):
+    """Detect all people with pose, plus ball, bat and role evidence in one frame."""
+    cfg = role_config()
+    conf = cfg.person_conf if conf is None else conf
+    max_people = cfg.max_people if max_people is None else max_people
+    striker_end = striker_end if striker_end in ("far", "near") else cfg.striker_end
     people = []
     model = _load_pose()
     if model is not None:
         try:
-            for res in model.predict(frame, conf=conf, imgsz=640, verbose=False):
+            for res in model.predict(frame, conf=conf, imgsz=cfg.person_imgsz, verbose=False):
                 boxes = getattr(res, "boxes", None)
                 keypoints = getattr(res, "keypoints", None)
                 kps = getattr(keypoints, "data", None)
@@ -497,6 +797,26 @@ def detect_frame(frame, ball_detector=None, conf=0.25, max_people=6):
     if model is None:
         people = objects["people"][:max_people]
     else:
+        # Second pass: recover small/far people at the striker end that the
+        # whole-frame 640 px pass cannot see. Runs before role assignment so
+        # every candidate person is kept and classified afterwards.
+        for p in _roi_people(frame, model, striker_end, people, cfg):
+            if len(people) >= max_people:
+                break
+            people.append(p)
+
+        refinements = 0
+        for person in people:
+            if refinements >= MAX_POSE_REFINEMENTS_PER_FRAME:
+                break
+            if not should_refine_pose(frame, person["box"], person["keypoints"]):
+                continue
+            refinements += 1
+            refined = _pose_on_crop(model, frame, person["box"], conf)
+            if refined is not None and pose_quality(refined) > pose_quality(person["keypoints"]):
+                person["keypoints"] = refined
+                person["source"] = "pose-crop"
+
         known = [p["box"] for p in people]
         for p in objects["people"]:
             if len(people) >= max_people:
@@ -531,27 +851,34 @@ def detect_frame(frame, ball_detector=None, conf=0.25, max_people=6):
         if not any(math.hypot(candidate["u"] - b["u"], candidate["v"] - b["v"]) < 14 for b in balls):
             balls.append(candidate)
 
-    bats = list(objects["bats"])
-    if len(bats) < 3 and people:
-        try:
-            from players import detect_bat_near
+    bats = []
+    if _bat_path() is not None and _load_bat() is not None:
+        # Fine-tuned bat model is the only bat source when present: the
+        # pose-wood guess made false boxes on raised arms, and an absolute
+        # "bat holder = batsman" rule cannot tolerate a false bat.
+        bats = _detect_bats_with_model(frame, people, striker_end, cfg)
+    else:
+        bats = list(objects["bats"])
+        if len(bats) < 3 and people:
+            try:
+                from features.batter_detection import detect_bat_near
 
-            for person in people[:3]:
-                for box in detect_bat_near(frame, person["box"], conf=0.15):
-                    item = {"box": _xyxy(box), "score": _score(box, 0.15), "source": "bat-crop"}
-                    if not any(_iou(item["box"], existing["box"]) > 0.6 for existing in bats):
-                        bats.append(item)
-                if len(bats) >= 4:
-                    break
-        except Exception:  # noqa: BLE001 - bat evidence is optional
-            pass
-        if len(bats) < 4:
-            for person in people[:4]:
-                for inferred in _infer_bat_from_pose(frame, person):
-                    if not any(_iou(inferred["box"], bat["box"]) > 0.5 for bat in bats):
-                        bats.append(inferred)
-                if len(bats) >= 4:
-                    break
+                for person in people[:3]:
+                    for box in detect_bat_near(frame, person["box"], conf=0.15):
+                        item = {"box": _xyxy(box), "score": _score(box, 0.15), "source": "bat-crop"}
+                        if not any(_iou(item["box"], existing["box"]) > 0.6 for existing in bats):
+                            bats.append(item)
+                    if len(bats) >= 4:
+                        break
+            except Exception:  # noqa: BLE001 - bat evidence is optional
+                pass
+            if len(bats) < 4:
+                for person in people[:4]:
+                    for inferred in _infer_bat_from_pose(frame, person):
+                        if not any(_iou(inferred["box"], bat["box"]) > 0.5 for bat in bats):
+                            bats.append(inferred)
+                    if len(bats) >= 4:
+                        break
 
     return {
         "people": people[:max_people],
@@ -569,8 +896,18 @@ def _track_people(frames, width, height):
             cx, cy = _centre(box)
             best = None
             best_cost = None
+            bh = max(1.0, box[3] - box[1])
+            bw = max(1.0, box[2] - box[0])
             for track in tracks:
                 if frame_index - track["last"] > 3:
+                    continue
+                # A near bowler and a far batsman can sit on the same line of
+                # sight; never merge boxes of very different size into one
+                # track (the far batsman track used to absorb the moving
+                # fielder and pick up his motion/bowler cues).
+                th = max(1.0, track["box"][3] - track["box"][1])
+                tw = max(1.0, track["box"][2] - track["box"][0])
+                if max(bh, th) / min(bh, th) > 1.8 or max(bw, tw) / min(bw, tw) > 2.2:
                     continue
                 tx, ty = _centre(track["box"])
                 distance = math.hypot((cx - tx) / width, (cy - ty) / height)
@@ -601,10 +938,147 @@ def _track_people(frames, width, height):
     return tracks
 
 
-def _assign_roles(frames, tracks, width, height, wicket_zone=None):
-    """Label at most one batsman and one bowler; never fielders or keepers."""
+def _clamp01(value):
+    try:
+        return max(0.0, min(1.0, float(value)))
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def _near_camera_score(box, width, height):
+    """0 = far from the lens, 1 = large, bottom-anchored, edge-cropped person."""
+    if not box or len(box) < 4:
+        return 0.0
+    x1, y1, x2, y2 = [float(v) for v in box[:4]]
+    bottom = y2 / max(1.0, height)
+    height_frac = max(1.0, y2 - y1) / max(1.0, height)
+    width_frac = max(1.0, x2 - x1) / max(1.0, width)
+    edge = x1 <= 0.02 * width or x2 >= 0.98 * width or y2 >= 0.98 * height
+    score = (0.45 * _clamp01((bottom - 0.55) / 0.35)
+             + 0.35 * _clamp01((height_frac - 0.20) / 0.25)
+             + 0.20 * _clamp01((width_frac - 0.08) / 0.15)
+             + (0.05 if edge else 0.0))
+    return _clamp01(score)
+
+
+def _striker_end_score(box, width, height, striker_end):
+    """How well a box sits at the configured striker end (far/near)."""
+    if not box or len(box) < 4:
+        return 0.0
+    bottom = float(box[3]) / max(1.0, height)
+    height_frac = max(1.0, float(box[3]) - float(box[1])) / max(1.0, height)
+    if striker_end == "near":
+        return _clamp01(0.55 * _clamp01((bottom - 0.45) / 0.35)
+                        + 0.45 * _clamp01((height_frac - 0.12) / 0.25))
+    return _clamp01(0.55 * _clamp01((0.80 - bottom) / 0.30)
+                    + 0.45 * _clamp01((0.30 - height_frac) / 0.24))
+
+
+def _stump_proximity(box, wickets, wicket_zone, striker_end, width, height):
+    """1 = person stands at the striker-end stumps, 0 = far from them."""
+    target = None
+    if wickets:
+        with_box = [wk for wk in wickets if wk.get("box") and len(wk.get("box")) == 4]
+        picked = [wk for wk in with_box if wk.get("end") == striker_end]
+        if not picked and with_box:
+            ordered = sorted(with_box, key=lambda wk: (wk["box"][1] + wk["box"][3]) / 2.0)
+            picked = [ordered[0] if striker_end == "far" else ordered[-1]]
+        if picked:
+            target = picked[0]["box"]
+    if target is None and wicket_zone and len(wicket_zone) >= 4:
+        target = wicket_zone
+    if not target or len(target) < 4:
+        return 0.0
+    cx = (float(target[0]) + float(target[2])) / 2.0
+    cy = (float(target[1]) + float(target[3])) / 2.0
+    fx = (float(box[0]) + float(box[2])) / 2.0
+    fy = float(box[3])
+    diag = max(1.0, math.hypot(width, height))
+    d = math.hypot(fx - cx, fy - cy) / diag
+    return _clamp01(1.0 - d / 0.22)
+
+
+def _stands_behind(track, other):
+    """True when `track` is the keeper (or slip) behind `other`, filmed from the bowler's end.
+
+    On flat ground a person further from the camera has feet higher in the
+    picture. Judged on the frames that show both, so two detections of one
+    person (feet level) never count, and neither does a running bowler.
+    """
+    if track is other or track.get("holdLock") or other.get("ran") or not other.get("_batsman_ok"):
+        return False
+    mine = {fi: person["box"] for fi, person in track["samples"]}
+    gaps, sides, sizes = [], [], []
+    for fi, person in other["samples"]:
+        a, b = mine.get(fi), person["box"]
+        if a is None:
+            continue
+        h = max(1.0, b[3] - b[1])
+        gaps.append((b[3] - a[3]) / h)
+        sides.append(abs((a[0] + a[2]) - (b[0] + b[2])) / 2.0 / h)
+        sizes.append(h / max(1.0, a[3] - a[1]))
+    if len(gaps) < 2:
+        return False
+    return (float(np.median(gaps)) > 0.07 and float(np.median(sides)) < 1.0
+            and 0.85 <= float(np.median(sizes)) <= 1.7)
+
+
+# Batters 7 m from the camera score 0.41, those further off more; bowlers and stray arms 0.15 at most.
+STRIKER_END_MIN = 0.35
+# The bowler lets go of the ball beside their own body: 0 to 0.2 body heights away on
+# 17 net clips. A non-striker standing on the other side was 1.05 away.
+BOWLER_REACH = 0.6
+
+
+def _could_have_bowled(samples, start, striker_end, width, height):
+    """False for a person too far to the side of where the ball first appeared."""
+    if striker_end != "far" or not start or not samples:
+        return True
+    box = min(samples, key=lambda s: abs(s[0] - start["fi"]))[1]["box"]
+    gap = max(box[0] - start["u"], start["u"] - box[2], 0.0)
+    # Someone close to the camera is often cut off: an arm alone is no body height.
+    return gap <= BOWLER_REACH * max(box[3] - box[1], 0.35 * height)
+
+
+def _drop_faint_batsmen(tracks):
+    """A patch of leaves that looks a little like a person is not the batsman while a clear person is there.
+
+    A tree above the net scored 0.2 and won on "far end of the picture"; the batsman below it scored 0.8.
+    """
+    def clear(track):
+        return float(np.median([float(p.get("score", 0) or 0) for _, p in track["samples"]]))
+
+    pool = [t for t in tracks if len(t["samples"]) >= 3 and t.get("_batsman_ok")]
+    if not pool:
+        return
+    best = max(pool, key=clear)
+    head, sure = best["box"][1], clear(best)
+    for track in pool:
+        # Feet above a clearer person's head: that is up in the trees, not standing on the ground.
+        floats = track["box"][3] < head and clear(track) < 0.5 * sure
+        if track is not best and not track.get("holdLock") and (floats or clear(track) < min(0.35, 0.5 * sure)):
+            track["_batsman_ok"] = False
+
+
+def _assign_roles(frames, tracks, width, height, wicket_zone=None, wickets=None, striker_end=None, debug=False):
+    """Label at most one batsman and one bowler; never fielders or keepers.
+
+    All people are detected first (whole-frame pass plus the striker-end ROI
+    pass in detect_frame). Roles are assigned afterwards from combined cues,
+    never from the "best" person box alone:
+      * bat near the hands/body (COCO bat/racket or pose-wood heuristic),
+      * striker-end geometry (far/near, configurable) and stumps,
+      * ball release near the hands (bowler) and ball end (batsman),
+      * motion over time (bowler runs in, batsman holds his crease),
+      * near-camera bowler cue (large, bottom-anchored, edge-cropped).
+    A track keeps one role for the whole window. Per-frame evidence is smoothed
+    and must lead for lock_frames before a role locks; a locked role switches
+    only when another track leads for switch_frames (hysteresis).
+    """
     if not tracks:
         return {}
+    cfg = role_config()
+    striker_end = striker_end if striker_end in ("far", "near") else cfg.striker_end
     ball_points = sorted(
         ({"t": frame["t"], "u": ball["u"], "v": ball["v"], "fi": fi}
          for fi, frame in enumerate(frames) for ball in frame.get("balls", []) if not ball.get("held")),
@@ -618,27 +1092,50 @@ def _assign_roles(frames, tracks, width, height, wicket_zone=None):
     start = ball_points[0] if ball_points else None
     end = ball_points[-1] if ball_points else None
     half = max(1, len(ball_points) // 2)
+    n_frames = len(frames)
 
     for track in tracks:
+        samples = track["samples"]
         cx, cy = _centre(track["box"])
-        bottom = cy / max(1.0, height)
-        bat_hits = 0
+        bat_flags, near_vals, end_vals, arm_flags = [], [], [], []
+        hold_rows, hold_details, hold_model_rows = [], [], []
         wrist_moves = []
-        for frame_index, person in track["samples"]:
+        for frame_index, person in samples:
+            box = person["box"]
+            best_hold, best_detail = 0.0, {}
             for bat in frames[frame_index].get("bats", []):
-                if _overlap_ratio(person["box"], bat["box"]) >= 0.15:
-                    bat_hits += 1
+                if len(bat.get("box") or []) != 4:
+                    continue
+                hold, detail = _holding_score(person, bat, width, height, cfg)
+                if hold > best_hold:
+                    best_hold, best_detail = hold, detail
+            hold_rows.append(best_hold)
+            hold_details.append({**best_detail, "score": best_hold})
+            bat_hit = best_hold >= cfg.hold_threshold
+            bat_flags.append(1.0 if bat_hit else 0.0)
+            # Only the fine-tuned bat model can trigger the absolute
+            # bat-holder rule. Geometric/COCO/pose guesses stay as one cue.
+            hold_model_rows.append(bool(bat_hit and best_detail.get("source") == "bat-model"))
+            near_vals.append(_near_camera_score(box, width, height))
+            end_vals.append(_striker_end_score(box, width, height, striker_end))
             points = person.get("keypoints") or []
+            arm = 0.0
             if len(points) >= 11:
                 # Wrists relative to the body, in body heights: a bowler's
                 # whole body running across the frame is not a bat swing,
                 # and a far batsman's small swing still counts.
-                pcx, pcy = _centre(person["box"])
-                ph = max(1.0, person["box"][3] - person["box"][1])
+                pcx, pcy = _centre(box)
+                ph = max(1.0, box[3] - box[1])
                 for joint in (9, 10):
                     point = points[joint]
                     if len(point) >= 3 and float(point[2]) >= 0.25:
                         wrist_moves.append((joint, (float(point[0]) - pcx) / ph, (float(point[1]) - pcy) / ph))
+                for shoulder_i, wrist_i in ((5, 9), (6, 10)):
+                    sh, wr = points[shoulder_i], points[wrist_i]
+                    if len(sh) >= 3 and len(wr) >= 3 and min(float(sh[2]), float(wr[2])) >= 0.25:
+                        if float(wr[1]) < float(sh[1]) - 0.02 * ph:
+                            arm = 1.0
+            arm_flags.append(arm)
         motion = 0.0
         moves = []
         for joint in (9, 10):
@@ -650,10 +1147,10 @@ def _assign_roles(frames, tracks, width, height, wicket_zone=None):
         # (towards/away from the camera). The batsman holds his crease until
         # the ball arrives; the bowler runs in and walks back. Judged on the
         # first 70% of the person's frames, before any run after a shot.
-        early = track["samples"][:max(2, int(math.ceil(0.7 * len(track["samples"]))))]
+        early = samples[:max(2, int(math.ceil(0.7 * len(samples))))]
         feet = [((p_["box"][0] + p_["box"][2]) / 2.0, p_["box"][3]) for _, p_ in early]
         heights = [max(1.0, p_["box"][3] - p_["box"][1]) for _, p_ in early]
-        med_h = float(np.median(heights))
+        med_h = float(np.median(heights)) if heights else 1.0
         travel = (math.hypot(max(f[0] for f in feet) - min(f[0] for f in feet),
                              max(f[1] for f in feet) - min(f[1] for f in feet)) / med_h) if feet else 0.0
         scale_change = (max(heights) / min(heights)) if heights else 1.0
@@ -661,11 +1158,14 @@ def _assign_roles(frames, tracks, width, height, wicket_zone=None):
         # 1.6x on its own (IMG_3209), with the feet moving 0.4 body heights.
         # Measured: bowlers 1.0-1.1, batsmen holding the crease 0.1-0.54.
         ran = len(early) >= 3 and (travel > 0.8 or (scale_change > 1.5 and travel > 0.6))
+        motion_cue = _clamp01(travel / 1.2)
+        static_cue = 1.0 - motion_cue
         # Each ball sighting against this person's box in the SAME frame (or
         # the nearest within 2 samples), with room above the head for a
         # bowling arm or a raised bat. The clip-averaged box missed a bowler
         # whose release point is above his running box.
-        by_frame = {fi: person["box"] for fi, person in track["samples"]}
+        by_frame = {fi: person["box"] for fi, person in samples}
+        by_person = {fi: person for fi, person in samples}
 
         def box_at(fi):
             for off in (0, -1, 1, -2, 2):
@@ -682,47 +1182,118 @@ def _assign_roles(frames, tracks, width, height, wicket_zone=None):
             zone = [zone[0], zone[1] - 0.3 * bh, zone[2], zone[3]]
             return _inside(point, zone)
 
+        def hand_score(point):
+            """1 = a hand/wrist keypoint is on the ball, 0 = far away."""
+            person = by_person.get(point["fi"])
+            if person is None:
+                for off in (-1, 1, -2, 2):
+                    if point["fi"] + off in by_person:
+                        person = by_person[point["fi"] + off]
+                        break
+            if person is None:
+                return 0.0
+            kp = person.get("keypoints") or []
+            if len(kp) < 11:
+                return 0.0
+            bh = max(1.0, person["box"][3] - person["box"][1])
+            best = None
+            for j in (5, 6, 7, 8, 9, 10):
+                p = kp[j]
+                if len(p) >= 3 and float(p[2]) >= 0.25:
+                    d = math.hypot(float(p[0]) - point["u"], float(p[1]) - point["v"]) / bh
+                    best = d if best is None else min(best, d)
+            return 0.0 if best is None else _clamp01(1.0 - best / 3.0)
+
         early_hits = sum(1 for point in ball_points[:half] if hit(point))
         late_hits = sum(1 for point in ball_points[half:] if hit(point))
-        freq = len(track["samples"]) / max(1, len(frames))
+        ball_start_frame, ball_end_frame = {}, {}
+        for point in ball_points[:half]:
+            val = max(1.0 if hit(point) else 0.0, hand_score(point))
+            if val > 0:
+                ball_start_frame[point["fi"]] = max(ball_start_frame.get(point["fi"], 0.0), val)
+        for point in ball_points[half:]:
+            val = max(1.0 if hit(point) else 0.0, hand_score(point))
+            if val > 0:
+                ball_end_frame[point["fi"]] = max(ball_end_frame.get(point["fi"], 0.0), val)
+        freq = len(samples) / max(1, n_frames)
         # Bat evidence as a share of this person's frames: a raw count let
         # anyone in view all clip pile up hits from stumps and loose boxes.
-        bat_frac = bat_hits / max(1, len(track["samples"]))
-
+        bat_hits = sum(1 for value in hold_rows if value >= cfg.hold_threshold)
+        hold_run = run = 0
+        for value in hold_rows:
+            if value >= cfg.hold_threshold:
+                run += 1
+                hold_run = max(hold_run, run)
+            else:
+                run = 0
+        model_run = m_run = 0
+        for is_model in hold_model_rows:
+            if is_model:
+                m_run += 1
+                model_run = max(model_run, m_run)
+            else:
+                m_run = 0
+        # Persistence: 5 frames in a row by default. A 1-frame track can never
+        # lock, and a short clip needs every frame of that track to agree.
+        hold_need = (cfg.hold_min_frames if len(hold_rows) >= cfg.hold_min_frames
+                     else max(2, len(hold_rows)))
+        hold_persist = hold_run >= hold_need
+        hold_lock = model_run >= hold_need
+        hold_mean = float(np.mean(hold_rows)) if hold_rows else 0.0
+        bat_frac = bat_hits / max(1, len(samples))
         diagonal = max(1.0, math.hypot(width, height))
         start_distance = (math.hypot(cx - start["u"], cy - start["v"]) / diagonal) if start else 1.0
         end_distance = (math.hypot(cx - end["u"], cy - end["v"]) / diagonal) if end else 1.0
+        start_prox = _clamp01(1.0 - start_distance / 0.55) if start else 0.0
+        end_prox = _clamp01(1.0 - end_distance / 0.55) if end else 0.0
+        early_frac = early_hits / max(1, half) if ball_points else 0.0
+        late_frac = late_hits / max(1, len(ball_points) - half) if ball_points else 0.0
+        stump = _stump_proximity(track["box"], wickets, wicket_zone, striker_end, width, height)
+        near_max = max(near_vals) if near_vals else 0.0
+        near_bowler = striker_end == "far" and near_max >= cfg.near_bowler_min
 
-        batter_score = bat_frac * 10 + late_hits * 8 + motion * 5 + freq * 2
-        bowler_score = early_hits * 8 + freq * 2 - bat_frac * 6
-        if ran:
-            # cric_analysis1: the bowler (#10) running in from the camera was
-            # named batsman on arm motion and stray "bat" boxes.
-            batter_score -= 8
-            bowler_score += 2
-        if start and end:
-            # Ball end is where the bat/striker is; ball start is release end.
-            batter_score += 5 * (1 - end_distance) - 2 * (1 - start_distance)
-            bowler_score += 5 * (1 - start_distance) - 2 * (1 - end_distance)
-            # A bowler should be materially closer to release than to ball end.
-            if start_distance + 0.08 < end_distance:
-                bowler_score += 3
-            if end_distance + 0.08 < start_distance:
-                batter_score += 3
-        else:
-            # Without ball evidence keep position influence weak.
-            batter_score += (1 - bottom) * 1.5
-            bowler_score += bottom * 1.5
+        b_series, w_series = [], []
+        for s, (fi, _person) in enumerate(samples):
+            bs = max(ball_start_frame.get(fi, 0.0), start_prox, early_frac)
+            be = max(ball_end_frame.get(fi, 0.0), end_prox, late_frac)
+            b = (cfg.bat_weight * bat_flags[s]
+                 + cfg.striker_end_weight * end_vals[s]
+                 + cfg.ball_end_weight * be
+                 + cfg.static_weight * static_cue
+                 + cfg.stump_weight * stump
+                 - cfg.near_penalty_batsman * near_vals[s])
+            w = (cfg.near_bowler_weight * near_vals[s]
+                 + cfg.ball_start_weight * bs
+                 + cfg.motion_weight * motion_cue
+                 + cfg.arm_weight * arm_flags[s]
+                 + cfg.ran_weight * (1.0 if ran else 0.0)
+                 - cfg.bat_weight * 0.5 * bat_flags[s]
+                 - cfg.striker_end_weight * 0.5 * end_vals[s])
+            if ran:
+                # cric_analysis1: the bowler running in from the camera was
+                # named batsman on arm motion and stray "bat" boxes.
+                b -= cfg.ran_weight * 3.0
+            b_series.append(b)
+            w_series.append(w)
+        mean_b = float(np.mean(b_series)) if b_series else 0.0
+        mean_w = float(np.mean(w_series)) if w_series else 0.0
+        batsman_support = (bat_frac >= 0.2 or late_hits > 0 or end_prox >= 0.35
+                           or stump >= 0.4 or max(end_vals or [0.0]) >= STRIKER_END_MIN)
+        bowler_support = (near_max >= cfg.near_bowler_min or early_hits > 0
+                          or start_prox >= 0.35 or ran or motion_cue >= 0.4
+                          or max(arm_flags or [0.0]) >= 1.0)
 
-        if wicket_zone and _overlap_ratio(wicket_zone, track["box"]) > 0.1:
-            # Wicket is usually at striker's end; don't call that person bowler.
-            bowler_score -= 8
-            batter_score += 2
-
-        track["batterScore"] = round(batter_score, 2)
-        track["bowlerScore"] = round(bowler_score, 2)
+        track["batterScore"] = round(mean_b, 2)
+        track["bowlerScore"] = round(mean_w, 2)
         track["batHits"] = bat_hits
         track["batFrac"] = round(bat_frac, 2)
+        track["holdScore"] = round(hold_mean, 2)
+        track["holdHits"] = bat_hits
+        track["holdRun"] = hold_run
+        track["holdPersist"] = hold_persist
+        track["holdLock"] = hold_lock
+        track["holdRunModel"] = model_run
+        track["_holdDetail"] = max(hold_details, key=lambda row: row.get("score", 0.0)) if hold_details else {}
         track["earlyHits"] = early_hits
         track["lateHits"] = late_hits
         track["wristMotion"] = round(motion, 3)
@@ -731,6 +1302,30 @@ def _assign_roles(frames, tracks, width, height, wicket_zone=None):
         track["ran"] = ran
         track["startDistance"] = round(start_distance, 3)
         track["endDistance"] = round(end_distance, 3)
+        track["nearCamera"] = round(near_max, 2)
+        track["stumpProximity"] = round(stump, 2)
+        track["roleCues"] = {
+            "bat": round(bat_frac, 2),
+            "batHold": round(hold_mean, 2),
+            "batRun": model_run,
+            "batPersist": bool(hold_persist),
+            "batLock": bool(hold_lock),
+            "strikerEnd": round(float(np.mean(end_vals)) if end_vals else 0.0, 2),
+            "stump": round(stump, 2),
+            "ballStart": round(max(start_prox, early_frac), 2),
+            "ballEnd": round(max(end_prox, late_frac), 2),
+            "nearCamera": round(near_max, 2),
+            "motion": round(motion_cue, 2),
+            "arm": round(float(np.mean(arm_flags)) if arm_flags else 0.0, 2),
+            "ran": bool(ran),
+            "travel": round(travel, 2),
+        }
+        track["_role_series"] = {"batsman": b_series, "bowler": w_series,
+                                 "frames": [fi for fi, _ in samples]}
+        track["_batsman_ok"] = bool(hold_lock or (batsman_support and not ran and not near_bowler))
+        track["_bowler_ok"] = bool(bowler_support and _could_have_bowled(samples, start, striker_end, width, height))
+
+    _drop_faint_batsmen(tracks)
 
     # In a real window, a one-frame person is almost always a flicker or a
     # background object. Require two sightings before naming a player.
@@ -738,104 +1333,207 @@ def _assign_roles(frames, tracks, width, height, wicket_zone=None):
     # bowler. Require a fifth of the frames (3+) once there are enough frames;
     # a bowler running in for a third of a 3 s window still qualifies.
     candidates = tracks
-    if len(frames) >= 6:
-        need = max(3, int(math.ceil(0.2 * len(frames))))
+    if n_frames >= 6:
+        need = max(3, int(math.ceil(0.2 * n_frames)))
         candidates = [t for t in tracks if len(t["samples"]) >= need]
-    by_batter = sorted(candidates, key=lambda track: -track["batterScore"])
-    by_bowler = sorted(candidates, key=lambda track: -track["bowlerScore"])
 
-    def near_wicket(track):
-        return bool(wicket_zone) and _overlap_ratio(wicket_zone, track["box"]) > 0.05
+    # Two tracks can describe the same person (pose and ROI passes in the same
+    # frame, or a brief split). Keep one track per person so one person can
+    # never hold both roles. A small fragment inside a larger person box is
+    # dropped for the same reason.
+    def _dedupe(pool):
+        keep = []
+        for t in sorted(pool, key=lambda item: (-len(item["samples"]), -(item["box"][3] - item["box"][1]))):
+            tb = t["box"]
+            th = max(1.0, tb[3] - tb[1])
+            duplicate = False
+            for k in keep:
+                kb = k["box"]
+                kh = max(1.0, kb[3] - kb[1])
+                # Only same-size boxes can be two tracks of one person. A
+                # small far batsman can sit inside a huge near bowler's box
+                # in 2D (IMG_3386) and is a different person, not a duplicate.
+                size_similar = max(th, kh) / min(th, kh) <= 1.8
+                if _iou(tb, kb) > 0.25 or (size_similar and (
+                        _overlap_ratio(kb, tb) > 0.6 or _overlap_ratio(tb, kb) > 0.6)):
+                    duplicate = True
+                    break
+            if not duplicate:
+                keep.append(t)
+        return keep
 
-    def looks_like_batsman(track):
-        # Bat/ball-end evidence is decisive. Wrist motion alone is not enough
-        # because bowlers and non-strikers also move arms.
-        if track["lateHits"]:
-            return True
-        if track["ran"]:
-            # Someone running along the pitch before the ball arrives is the
-            # bowler or a fielder, whatever stray bat boxes touch him.
-            return False
-        if track["batFrac"] >= 0.3:
-            return True
-        if not (start and end):
-            # No ball seen: a player holding his ground who swings (relative
-            # to his own body) with a bat seen on him at least twice.
-            return track["wristMotion"] > 0.35 or (track["wristMotion"] > 0.15 and track["batHits"] >= 2)
-        # With ball trajectory, striker must be meaningfully closer to ball end.
-        if track["endDistance"] + 0.08 < track["startDistance"]:
-            # A person at striker end with any bat/wrist cue is batsman.
-            if track["wristMotion"] > 0.2 or near_wicket(track):
-                return True
-            # If this is the closest person to ball end, accept as batsman.
-            closest_end = min(candidates, key=lambda t: t["endDistance"])
-            if track["id"] == closest_end["id"] and track["endDistance"] <= 0.35:
-                return True
-        return False
+    # The wicketkeeper crouches right behind the batsman, is as tall in the
+    # picture and stands where the ball ends up, so he wins on those cues.
+    if striker_end == "far":
+        keepers = {t["id"] for t in candidates if any(_stands_behind(t, o) for o in candidates)}
+        for t in candidates:
+            t["behindBatsman"] = t["id"] in keepers
+        candidates = [t for t in candidates if t["id"] not in keepers]
 
-    def looks_like_bowler(track):
-        if near_wicket(track):
-            # Striker-end person (including non-striker) is not the bowler.
-            return False
-        if track["earlyHits"]:
-            # A person right at ball end with bat evidence is the striker, not bowler.
-            if start and end and track["endDistance"] + 0.08 < track["startDistance"] and (track["batFrac"] >= 0.3 or track["lateHits"]):
-                return False
-            # Early ball near someone far from striker end is a real release cue.
-            if start and end:
-                return track["startDistance"] + 0.08 < track["endDistance"]
-            return True
-        if not (start and end):
-            # No ball seen: only the one who ran along the pitch (run-up /
-            # walk back) while a batsman was found holding his crease.
-            return bool(track["ran"]) and track["scaleChange"] > 1.3 and batter is not None
-        # Release-side cue: close to ball start and clearly not the striker end.
-        return (track["startDistance"] <= 0.45
-                and track["startDistance"] + 0.08 < track["endDistance"]
-                and track["bowlerScore"] >= 4)
+    candidates = _dedupe(candidates)
 
-    # Never name a player from position alone: a bat or ball-end/start cue must
-    # back it up. Prefer a batter who is not also the best bowler candidate.
-    batter = next((t for t in by_batter if looks_like_batsman(t)), None)
-    bowler = next((t for t in by_bowler if t is not batter and looks_like_bowler(t)), None)
+    # Bat-primary rule: the person HOLDING a detected bat is the Batsman.
+    # A bat holder must persist for hold_min_frames (default 5) and is picked
+    # from deduped candidates; when no track holds a bat, the striker-end /
+    # stumps / ball / hysteresis logic below is the fallback.
+    holders = [t for t in candidates if t.get("holdLock")]
+    if not holders:
+        # Narrow exception: a real bat holder seen in at least two frames is
+        # still the batsman even if the minimum-sighting filter dropped him.
+        # A one-frame flicker must never override the filtered candidate pool.
+        holders = [t for t in tracks if t.get("holdLock") and len(t["samples"]) >= 2]
+    holders.sort(key=lambda t: (-int(t.get("holdRunModel", 0)), -float(t.get("holdScore", 0.0)),
+                                -len(t["samples"])))
+    bat_holder = holders[0] if holders else None
+    # Only a holder that actually survived selection may exclude other roles.
+    holder_ids = {t["id"] for t in holders}
 
-    # If the selected batter is actually the release-side player and another
-    # plausible batsman exists near the ball end, swap.
-    if batter and start and end and batter["startDistance"] + 0.08 < batter["endDistance"]:
-        alt = next((t for t in by_batter if t is not batter and looks_like_batsman(t)
-                    and t["endDistance"] + 0.05 < t["startDistance"]), None)
-        # Never hand the role from a player holding a bat in most frames to
-        # one with no bat: IMG_3209's last ball points were still specks by
-        # the right edge, and the bystander there took the batsman's role.
-        if alt is not None and batter["batFrac"] >= 0.3 and alt["batFrac"] < 0.3:
-            alt = None
-        if alt is not None:
-            if bowler is None and looks_like_bowler(batter):
-                bowler = batter
-            batter = alt
+    def _pick(role, pool, exclude_ids):
+        key = role
+        ok_key = "_batsman_ok" if role == "batsman" else "_bowler_ok"
+        eligible = [t for t in pool if t.get(ok_key) and t["id"] not in exclude_ids]
+        if not eligible:
+            return None, {"switches": 0, "stability": 0.0, "reason": "no eligible candidate"}
 
-    # If we found bowler but missed batsman, pick the best striker-end candidate.
-    if batter is None and start and end:
-        alt = next((t for t in by_batter if t is not bowler and looks_like_batsman(t)), None)
-        if alt is not None:
-            batter = alt
+        def mean_score(t):
+            series = t["_role_series"][key]
+            return float(np.mean(series)) if series else 0.0
 
-    # Don't label a non-striker/bystander as bowler when no real release cue.
-    if bowler is not None and not looks_like_bowler(bowler):
-        bowler = None
+        short = n_frames < max(6, cfg.lock_frames * 2)
+        if short:
+            ranked = sorted(eligible, key=lambda t: -mean_score(t))
+            best = ranked[0]
+            if mean_score(best) < cfg.min_role_score:
+                return None, {"switches": 0, "stability": 0.0, "reason": "weak score"}
+            return best, {"switches": 0, "stability": 1.0, "reason": "short window"}
 
-    # Final guard: one person cannot be both roles.
-    if batter is not None and bowler is not None and batter["id"] == bowler["id"]:
-        bowler = None
+        # Per-frame EMA evidence, then lock/switch with hysteresis.
+        per_frame = {}
+        for t in eligible:
+            ema = None
+            vals = {}
+            for fi, val in zip(t["_role_series"]["frames"], t["_role_series"][key]):
+                ema = val if ema is None else 0.5 * ema + 0.5 * val
+                vals[fi] = ema
+            per_frame[t["id"]] = vals
+        current = None
+        pending = None
+        streak = 0
+        switches = 0
+        history = []
+        for fi in range(n_frames):
+            scored = [(tid, vals[fi]) for tid, vals in per_frame.items() if fi in vals]
+            scored = [(tid, sc) for tid, sc in scored if sc >= cfg.min_role_score]
+            scored.sort(key=lambda x: -x[1])
+            lead = None
+            if scored:
+                best_id, best_sc = scored[0]
+                second_sc = scored[1][1] if len(scored) > 1 else 0.0
+                if best_sc - second_sc >= cfg.switch_margin:
+                    lead = best_id
+            if lead is None:
+                history.append(current)
+                continue
+            if current is None:
+                if pending == lead:
+                    streak += 1
+                else:
+                    pending, streak = lead, 1
+                if streak >= cfg.lock_frames:
+                    current, pending, streak = lead, None, 0
+            elif lead != current:
+                if pending == lead:
+                    streak += 1
+                else:
+                    pending, streak = lead, 1
+                if streak >= cfg.switch_frames:
+                    current, switches, pending, streak = lead, switches + 1, None, 0
+            else:
+                pending, streak = None, 0
+            history.append(current)
+        if current is None:
+            # The window was too short for the lock to complete (e.g. the ball
+            # is only seen in the last frames): use the aggregate winner.
+            ranked = sorted(eligible, key=lambda t: -mean_score(t))
+            if mean_score(ranked[0]) >= cfg.min_role_score:
+                current = ranked[0]["id"]
+        stability = (sum(1 for h in history if h == current) / max(1, len(history))) if current is not None else 0.0
+        return next((t for t in eligible if t["id"] == current), None), {
+            "switches": switches, "stability": round(stability, 2), "reason": "hysteresis",
+        }
+
+    if bat_holder is not None:
+        batter = bat_holder
+        batter_info = {"switches": 0, "stability": 1.0, "reason": "bat-holder"}
+    else:
+        batter, batter_info = _pick("batsman", candidates, set())
+        if batter is not None:
+            batter_info = {**batter_info,
+                           "reason": "no bat-holder; fallback: " + str(batter_info.get("reason", ""))}
+    exclude = {batter["id"]} if batter is not None else set()
+    if bat_holder is not None:
+        # A person who holds a bat is never named bowler; nobody else is
+        # named batsman while the bat holder exists.
+        exclude |= holder_ids
+    bowler, bowler_info = _pick("bowler", candidates, exclude)
+    # Final guard: one person cannot be both roles. This includes two tracks
+    # of the same person (same box): never show a batsman and a bowler on the
+    # same body.
+    if batter is not None and bowler is not None:
+        same_track = batter["id"] == bowler["id"]
+        bh = max(1.0, batter["box"][3] - batter["box"][1])
+        wh = max(1.0, bowler["box"][3] - bowler["box"][1])
+        size_similar = max(bh, wh) / min(bh, wh) <= 1.8
+        same_body = (_iou(batter["box"], bowler["box"]) > 0.25
+                     or (size_similar and (
+                         _overlap_ratio(batter["box"], bowler["box"]) > 0.6
+                         or _overlap_ratio(bowler["box"], batter["box"]) > 0.6)))
+        if same_track or same_body:
+            bowler = None
 
     roles = {}
     for track in tracks:
         role = "batsman" if track is batter else ("bowler" if track is bowler else None)
         track["role"] = role
+        info = batter_info if track is batter else bowler_info if track is bowler else {}
+        track["roleDebug"] = {
+            "id": track["id"], "role": role,
+            "box": [round(float(v), 1) for v in track["box"]],
+            "scores": {"batsman": track["batterScore"], "bowler": track["bowlerScore"]},
+            "holding": {"score": track.get("holdScore", 0.0),
+                        "frames": track.get("holdHits", 0),
+                        "run": track.get("holdRunModel", track.get("holdRun", 0)),
+                        "persisted": bool(track.get("holdPersist")),
+                        "locked": bool(track.get("holdLock")),
+                        "detail": track.get("_holdDetail", {})},
+            "cues": track.get("roleCues", {}),
+            "eligible": {"batsman": track.get("_batsman_ok"), "bowler": track.get("_bowler_ok")},
+            "stability": info.get("stability", 0.0),
+            "switches": info.get("switches", 0),
+            "reason": info.get("reason", ""),
+        }
         if role:
             roles[str(track["id"])] = role
         for _, person in track["samples"]:
             person["role"] = role
+            person["roleCues"] = track.get("roleCues", {})
+            person["roleReason"] = info.get("reason", "")
+            person["roleScore"] = (track["batterScore"] if role == "batsman"
+                                   else track["bowlerScore"] if role == "bowler" else None)
+
+    if cfg.multi_player:
+        for track in candidates:
+            if track.get("role") is not None:
+                continue
+            b = track.get("batterScore", 0.0)
+            w = track.get("bowlerScore", 0.0)
+            role = ("batsman" if track.get("_batsman_ok") and b >= w and b >= cfg.min_role_score
+                    else "bowler" if track.get("_bowler_ok") and w >= cfg.min_role_score else None)
+            if role:
+                track["role"] = role
+                roles[str(track["id"])] = role
+                for _, person in track["samples"]:
+                    person["role"] = role
     return roles
 
 
@@ -1088,7 +1786,14 @@ WICKET_LONG_SIDE = 1280
 WICKET_FRAMES = 10
 
 
-def _wicket_evidence(colors, times):
+def _wicket_small(frame):
+    """(small copy, its scale): 120 whole 4K frames took 3 GB of memory."""
+    h, w = frame.shape[:2]
+    k = min(1.0, WICKET_LONG_SIDE / max(h, w))
+    return (cv2.resize(frame, (int(round(w * k)), int(round(h * k))), interpolation=cv2.INTER_AREA) if k < 1 else frame), k
+
+
+def _wicket_evidence(colors, times, k=None):
     """Stumps and pitch line from a few small frames, in full-frame pixels.
 
     The stump tests are tuned for ~720p pixels (bars 2+ px wide, 12+ rows) and
@@ -1098,12 +1803,12 @@ def _wicket_evidence(colors, times):
     """
     if not colors:
         return None, [], None
-    h, w = colors[0].shape[:2]
-    k = min(1.0, WICKET_LONG_SIDE / max(h, w))
     # Every frame (small) for the lit-bails detector, which looks for change
     # over consecutive frames; the painted-stump scan strides inside.
-    small = [cv2.resize(c, (int(round(w * k)), int(round(h * k))), interpolation=cv2.INTER_AREA) if k < 1 else c
-             for c in colors]
+    # k given: the pictures were made small while the clip was read.
+    small = colors
+    if k is None:
+        small, k = [_wicket_small(c)[0] for c in colors], _wicket_small(colors[0])[1]
     zone, wickets, line = _wicket_evidence_raw(small, list(times))
     if k >= 1:
         return zone, wickets, line
@@ -1247,9 +1952,17 @@ def frame_h_guess(colors):
     return 720
 
 
-def analyze_video(video_path, start_seconds=0.0, end_seconds=None, max_frames=120, ball_detector=None):
-    """Sample the selected window and return per-frame detections/bones."""
-    cap = cv2.VideoCapture(str(video_path))
+def analyze_video(video_path, start_seconds=0.0, end_seconds=None, max_frames=120, ball_detector=None,
+                  striker_end=None, debug=False, stop=None):
+    """Sample the selected window and return per-frame detections/bones.
+
+    stop: an Event set when nobody waits for the answer any more. While a clip
+    analysis runs, this one pauses: the marks may come later, the result may not."""
+    use_cores()
+    cfg = role_config()
+    striker_end = striker_end if striker_end in ("far", "near") else cfg.striker_end
+    debug = bool(debug or cfg.debug)
+    cap = open_video(str(video_path))
     if not cap.isOpened():
         raise ValueError(f"Cannot open video: {video_path}")
     try:
@@ -1278,14 +1991,31 @@ def analyze_video(video_path, start_seconds=0.0, end_seconds=None, max_frames=12
         frames = []
         colors = []
         times = []
-        people_seen = 0
+        people_seen, small_k = 0, None
         wanted = set(frame_idxs)
+        _load_pose()                                   # once, before several workers ask for it
+        waiting = deque()
+
+        def look(frame):
+            return detect_frame(frame, ball_detector=ball_detector, striker_end=striker_end), _wicket_small(frame)
+
+        def take():
+            nonlocal people_seen, small_k
+            t, job = waiting.popleft()
+            seen, (small, small_k) = job.result()
+            people_seen = max(people_seen, len(seen["people"]))
+            frames.append({"t": round(float(t), 3), **seen})
+            colors.append(small)
+            times.append(float(t))
         # Seek once, then decode in order. A seek per sample costs ~0.45 s on
         # 4K HEVC phone video (a keyframe decode each time) against ~13 ms for
         # the next frame, which is what kept the overlay down to a few frames.
         cap.set(cv2.CAP_PROP_POS_FRAMES, frame_idxs[0])
         idx = frame_idxs[0]
         while idx <= frame_idxs[-1]:
+            give_way()
+            if stop is not None and stop.is_set():
+                raise ValueError("Stopped: the page no longer needs this.")
             if idx not in wanted:
                 if not cap.grab():
                     break
@@ -1298,11 +2028,12 @@ def analyze_video(video_path, start_seconds=0.0, end_seconds=None, max_frames=12
             # it straight onto video.currentTime.
             t = idx / fps
             idx += 1
-            seen = detect_frame(frame, ball_detector=ball_detector)
-            people_seen = max(people_seen, len(seen["people"]))
-            frames.append({"t": round(float(t), 3), **seen})
-            colors.append(frame)
-            times.append(float(t))
+            # A few frames at a time, taken back in order. Never many: a 4K frame is 25 MB.
+            waiting.append((t, crew(look, frame)))
+            if len(waiting) > CREW + 1:
+                take()
+        while waiting:
+            take()
     finally:
         cap.release()
 
@@ -1310,7 +2041,7 @@ def analyze_video(video_path, start_seconds=0.0, end_seconds=None, max_frames=12
         raise ValueError("No frames decoded from selected video window.")
 
     tracks = _track_people(frames, max(1, width), max(1, height))
-    wicket_zone, wickets, pitch_line = _wicket_evidence(colors, times)
+    wicket_zone, wickets, pitch_line = _wicket_evidence(colors, times, small_k)
     # keep old single-wicket field for compatibility
     wicket = wickets[0] if len(wickets) == 1 else (wickets[-1] if wickets else None)
     # One clean ball track first: roles are read from where the ball starts
@@ -1318,9 +2049,14 @@ def analyze_video(video_path, start_seconds=0.0, end_seconds=None, max_frames=12
     # every frame (kit, shoes, cones) moved both ends.
     _select_ball(frames, max(1, width), max(1, height))
     _drop_implausible_ball_runs(frames, max(1, width), max(1, height))
-    roles = _assign_roles(frames, tracks, max(1, width), max(1, height), wicket_zone)
+    roles = _assign_roles(frames, tracks, max(1, width), max(1, height), wicket_zone,
+                          wickets=wickets, striker_end=striker_end, debug=debug)
+    debug_people = [[{**p} for p in frame.get("people", [])] for frame in frames] if debug else None
     _filter_players(frames)
     _select_bat(frames, max(1, width), max(1, height))
+    if debug_people is not None:
+        for frame, people in zip(frames, debug_people):
+            frame["debugCandidates"] = people
     bat_count = sum(len(frame.get("bats", [])) for frame in frames)
     ball_count = sum(len(frame.get("balls", [])) for frame in frames)
     bone_frames = sum(
@@ -1352,6 +2088,9 @@ def analyze_video(video_path, start_seconds=0.0, end_seconds=None, max_frames=12
         "pitchLine": pitch_line,
         "wicketZone": wicket_zone,
         "roleTracks": roles,
+        "strikerEnd": striker_end,
+        "roleCandidates": [t.get("roleDebug") for t in tracks] if debug else None,
+        "debug": debug,
         "objectModel": model_info.get("objectModel"),
         "frames": frames,
         "window": {"startSeconds": start, "endSeconds": end},

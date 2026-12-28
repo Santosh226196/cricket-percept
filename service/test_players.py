@@ -4,7 +4,7 @@ import unittest
 import numpy as np
 
 from clip import analyse_clip
-from players import (Stabiliser, analyse_players, batter_track, find_contact, moving_people, peak_motion_time,
+from players import (Stabiliser, analyse_players, batter_track, batting_hand, find_contact, moving_people, peak_motion_time,
                      pick_batter, stabilised_people, swing_track)
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -38,6 +38,16 @@ class PlayersTest(unittest.TestCase):
         self.assertNotIn('t', c)
         self.assertFalse(c['reached'])
 
+    def test_soft_contact_is_detected_without_a_sharp_turn(self):
+        pts = [{'t': i / 60, 'u': 320.0, 'v': 100.0 + i * 10} for i in range(15)]
+        pts += [{'t': 15 / 60, 'u': 321.0, 'v': 245.0},
+                {'t': 16 / 60, 'u': 320.5, 'v': 247.0},
+                {'t': 17 / 60, 'u': 320.0, 'v': 249.0}]
+        c = find_contact(pts, [280, 220, 360, 380])
+        self.assertTrue(c['reached'])
+        self.assertEqual(c['kind'], 'soft')
+        self.assertLess(c['speedGain'], 0.85)
+
     def test_model_free_fallback_finds_an_upright_figure(self):
         bg = np.full((360, 640), 40, np.uint8)
         frame = np.full((360, 640, 3), 40, np.uint8)
@@ -54,6 +64,22 @@ class PlayersTest(unittest.TestCase):
         self.assertIsNone(out['batter'])
         self.assertFalse(out['ballReachedBatter'])
 
+    def test_higher_resolution_person_boxes_are_used_for_the_batter(self):
+        # A far batter can be invisible at the 640 px working width (IMG_3353).
+        # analyse_players must use the boxes from the source-resolution pass when
+        # one is supplied, in working-frame coordinates.
+        frames = [np.zeros((360, 640, 3), np.uint8) for _ in range(12)]
+        times = [i / 30 for i in range(12)]
+        box = [40, 40, 80, 200, 0.9]
+        hires = type('Hires', (), {
+            'people': lambda self, indices: {int(i): ([box], 'yolo', []) for i in indices},
+        })()
+        ball = [{'t': i / 60, 'u': 500, 'v': 40} for i in range(6)]
+        ball += [{'t': 0.25 + i / 60, 'u': 60, 'v': 150} for i in range(3)]
+        out = analyse_players(frames, times, ball, camera_end='bowler', hires=hires)
+        self.assertEqual(out['batter'], box[:4])
+        self.assertTrue(out['ballReachedBatter'])
+
     def test_clip_engine_reports_players(self):
         res = analyse_clip(os.path.join(HERE, 'sample.mp4'))
         self.assertTrue(res['ok'])
@@ -66,6 +92,13 @@ class PlayersTest(unittest.TestCase):
         tr = batter_track(people, [300, 200, 340, 330])
         self.assertEqual(len(tr), 3)
         self.assertEqual([b['box'][0] for b in tr], [300, 310, 322])   # stepping across
+
+    def test_chosen_cluster_is_tracked_instead_of_the_nearest_box(self):
+        people = [(0.0, [[300, 200, 340, 330, 1], [40, 60, 70, 140, 1]]),
+                  (0.1, [[310, 200, 350, 330, 1], [42, 60, 72, 140, 1]])]
+        # Once the selector has chosen a person, follow that exact track.
+        tr = batter_track(people, [300, 200, 340, 330], cluster=1)
+        self.assertEqual([b['box'][0] for b in tr], [40, 42])
 
     def test_swing_is_the_moving_bat_near_the_batter(self):
         frames, times = [], []
@@ -80,6 +113,39 @@ class PlayersTest(unittest.TestCase):
         self.assertGreaterEqual(len(sw), 5)
         self.assertLess(sw[0]['u'], sw[-1]['u'])                 # follows the swing direction
         self.assertTrue(all(220 <= p['v'] <= 250 for p in sw))
+
+
+class BattingHandTest(unittest.TestCase):
+    BOX = [100, 100, 180, 300]
+
+    def rows(self, way, n=12, spoil=()):
+        """A batter in his stance facing `way` (-1: picture left)."""
+        out = []
+        for i in range(n):
+            j = [None] * 17
+            at = lambda x, y: [140 + way * x, y]  # noqa: E731
+            j[0], j[3], j[4] = at(30, 115), at(20, 113), at(19, 113)
+            j[5], j[6], j[11], j[12] = at(18, 145), at(17, 146), at(0, 200), at(1, 200)
+            j[13], j[14], j[15], j[16] = at(10, 250), at(11, 250), at(2, 295), at(3, 295)
+            hands = at(35, 190)
+            if 'face' in spoil:
+                j[0] = at(5, 115)
+            if 'hands' in spoil:
+                hands = at(-25, 190)
+            out.append({'t': i / 60, 'hands': hands, 'joints': j})
+        return out
+
+    def test_right_and_left_from_the_bowlers_end(self):
+        self.assertEqual(batting_hand(self.rows(-1), self.BOX, 1.0)['hand'], 'right')
+        self.assertEqual(batting_hand(self.rows(1), self.BOX, 1.0)['hand'], 'left')
+        self.assertEqual(batting_hand(self.rows(1), self.BOX, 1.0, 'batter')['hand'], 'right')
+
+    def test_cues_that_disagree_give_no_answer(self):
+        self.assertIsNone(batting_hand(self.rows(-1, spoil=('hands',)), self.BOX, 1.0))
+        self.assertIsNone(batting_hand([], self.BOX, 1.0))
+
+    def test_only_the_stance_counts_not_the_swing(self):
+        self.assertIsNone(batting_hand(self.rows(-1), self.BOX, 0.1))
 
 
 if __name__ == '__main__':

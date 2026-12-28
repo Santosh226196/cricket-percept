@@ -162,3 +162,30 @@ test("Both mode: a hit ball carries the shot as well", () => {
 test("Both mode: nothing tracked is refused, not filled in", () => {
   assert.equal(analyseTracks([[]], { side: "both" }).ok, false);
 });
+
+test("a detector-measured contact is not pushed back to frame 0 by the shot-only guess", () => {
+  // IMG_3342: a soft bat check leaves no sharp pixel kink. The geometric
+  // shot-only rule would move the contact to the first frame (the bowler's
+  // release) and then refuse the whole track. The person model timed the contact
+  // near the end; that is measured evidence and must be kept (bounce gate still
+  // applies).
+  const world = at(37, (t) => ({ x: -0.1 + 0.4 * t, y: 0.6 + 2.2 * t, z: 16 + 1.5 * t }), 1 / 60);
+  const hint = 33 / 60;
+  const unhinted = analyseDelivery(world, { side: "batting", hand: "right" });
+  const hinted = analyseDelivery(world, { side: "batting", hand: "right", contactT: hint });
+  assert.equal(hinted.ok, true, hinted.reason);
+  assert.ok(Math.abs(hinted.ball.contactT - hint) < 0.02,
+    `contact moved to ${hinted.ball.contactT} instead of the measured ${hint}`);
+  assert.equal(hinted.ball.contact, true);
+  // With no measured time the old geometric reading is still allowed.
+  assert.notEqual(unhinted.ball?.contactT, hint);
+});
+
+test("a measured no-contact verdict is not overridden by a pixel-path kink", () => {
+  const ys = [1, .8, .6, .4, .3, .45, .7, 1.1, 1.4, 1.6, .45, .7, 1.1, 1.4, 1.6];
+  const world = ys.map((y, i) => ({ t: i / 60, x: i * .1, y, z: i * .3 }));
+  assert.equal(analyseDelivery(world, { side: "batting", hand: "right" }).ball.contact, true);
+  const refused = analyseDelivery(world, { side: "batting", hand: "right", noContact: true });
+  assert.equal(refused.ok, false);
+  assert.doesNotMatch(refused.reason, /shot/i);
+});

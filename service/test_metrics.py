@@ -2,7 +2,7 @@
 import unittest
 
 from call import build_call
-from metrics import pace, shot_from_track
+from metrics import SHOT_FAMILIES, pace, shot_from_track
 
 
 def track(pts, coverage=0.9):
@@ -44,6 +44,8 @@ class ShotTest(unittest.TestCase):
         self.assertEqual(s['method'], '2d-heuristic')
         self.assertIn(s['runs'], (2, 4, 6))
         self.assertNotEqual(s['runs'], 1)
+        self.assertIn(s['shotType'], SHOT_FAMILIES)
+        self.assertEqual(s['shotTypeBasis'], '2d-track-heuristic')
 
 
 class CallTest(unittest.TestCase):

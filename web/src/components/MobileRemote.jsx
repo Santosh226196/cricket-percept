@@ -1,11 +1,6 @@
 import { useEffect, useRef, useState } from "react";
-
-const readBase64 = (blob) => new Promise((resolve, reject) => {
-  const reader = new FileReader();
-  reader.onload = () => resolve(String(reader.result).split(",")[1] || "");
-  reader.onerror = () => reject(reader.error || new Error("Could not read the clip."));
-  reader.readAsDataURL(blob);
-});
+import { CAMERA_REQUEST, cameraProblem, cameraQuality, makeRecorder } from "../lib/cameraRecorder";
+import { uploadVideo } from "../lib/serverEngine";
 
 function useRemoteSocket(code) {
   const [state, setState] = useState("idle");
@@ -68,8 +63,9 @@ export default function MobileRemote() {
   const [code, setCode] = useState(initial.toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 8));
   const [joined, setJoined] = useState(Boolean(initial));
   const [secs, setSecs] = useState(6);
-  const [hand, setHand] = useState("right");
-  const [side, setSide] = useState("bowling");
+  const [hand, setHand] = useState("auto");
+  const [side, setSide] = useState("both");
+  const [quality, setQuality] = useState(null);
   const [camera, setCamera] = useState("off");
   const [camError, setCamError] = useState("");
   const [recording, setRecording] = useState(false);
@@ -109,14 +105,12 @@ export default function MobileRemote() {
     }
     setCamera("starting");
     try {
-      streamRef.current = await navigator.mediaDevices.getUserMedia({
-        video: { facingMode: { ideal: "environment" }, width: { ideal: 1280 }, height: { ideal: 720 } },
-        audio: false,
-      });
+      streamRef.current = await navigator.mediaDevices.getUserMedia(CAMERA_REQUEST);
+      setQuality(cameraQuality(streamRef.current));
       setCamera("live");
     } catch (e) {
       setCamera("error");
-      setCamError(e?.message || "Camera permission was blocked. Use Choose clip instead.");
+      setCamError(cameraProblem(e));
     }
   };
 
@@ -135,24 +129,15 @@ export default function MobileRemote() {
       return;
     }
     setSending(true);
-    setLast(`Sending ${name}…`);
-    try {
-      const data = await readBase64(blob);
-      wsRef.current.send(JSON.stringify({
-        type: "video",
-        name,
-        mime: blob.type || "video/webm",
-        secs,
-        data,
-        meta: { hand, side, device: navigator.userAgent.slice(0, 120) },
-      }));
-      setLast("Clip sent. The laptop is analysing it now.");
-      setMessage("");
-    } catch (e) {
-      setLast(e?.message || "Could not send the clip.");
-    } finally {
-      setSending(false);
-    }
+    setMessage("");
+    setLast("Sending the clip…");
+    const sent = await uploadVideo(blob, { onProgress: (share) => setLast(`Sending the clip: ${Math.min(99, Math.round(share * 100))}%`) });
+    setSending(false);
+    if (sent.error) { setLast(sent.error); return; }
+    // The connection may have been renewed while a long clip was sent.
+    if (wsRef.current?.readyState !== WebSocket.OPEN) { setLast("The laptop was lost while sending. Choose the clip again."); return; }
+    wsRef.current.send(JSON.stringify({ type: "video", clip: sent.clip, name, secs: sent.seconds, meta: { hand, side } }));
+    setLast("Clip sent.");
   };
 
   const record = () => {
@@ -161,12 +146,7 @@ export default function MobileRemote() {
       setCamError("This phone browser cannot record video. Choose a clip from the gallery instead.");
       return;
     }
-    const types = ["video/webm;codecs=vp9", "video/webm;codecs=vp8", "video/webm", "video/mp4"];
-    const mime = types.find((t) => MediaRecorder.isTypeSupported(t));
-    let rec;
-    try {
-      rec = new MediaRecorder(stream, mime ? { mimeType: mime, videoBitsPerSecond: 1400000 } : { videoBitsPerSecond: 1400000 });
-    } catch { rec = new MediaRecorder(stream); }
+    const rec = makeRecorder(stream);
     chunksRef.current = [];
     rec.ondataavailable = (e) => { if (e.data?.size) chunksRef.current.push(e.data); };
     rec.onstop = () => {
@@ -188,6 +168,11 @@ export default function MobileRemote() {
     }, 100);
   };
 
+  const finish = () => {
+    const rec = recorderRef.current;
+    if (rec && rec.state !== "inactive") rec.stop();
+  };
+
   const cancel = () => {
     const rec = recorderRef.current;
     clearInterval(rec?._ticker);
@@ -207,7 +192,8 @@ export default function MobileRemote() {
   };
 
   const chooseFile = (file) => {
-    if (!file || !file.type.startsWith("video/")) return;
+    if (!file) return;
+    if (file.type && !file.type.startsWith("video/")) { setLast("That file is not a video."); return; }
     sendBlob(file, file.name || "phone-clip.mp4");
   };
 
@@ -215,14 +201,14 @@ export default function MobileRemote() {
   return (
     <div className="mr">
       <header className="mr-head">
-        <div className="mr-brand"><b>Cricket Percept</b><span>phone camera remote</span></div>
-        <span className={`mr-state ${state}`}><i />{laptopLink ? "Laptop linked" : state === "waiting" ? "Waiting for laptop" : state === "error" ? "Relay offline" : "Connecting"}</span>
+        <h1>Phone <b>camera</b></h1>
+        <span className={`mr-state ${state}`}><i />{laptopLink ? "Laptop linked" : state === "waiting" ? "Waiting for laptop" : state === "error" ? "Laptop not found" : joined && code ? "Connecting" : "Not paired"}</span>
       </header>
 
       {!joined ? (
         <form className="mr-join" onSubmit={join}>
-          <h1>Pair with the laptop</h1>
-          <p>Enter the 6-character code shown on the laptop's Match Centre.</p>
+          <h2>Pair with the laptop</h2>
+          <p>Enter the 6-character code shown on the laptop, under Video analysis.</p>
           <input value={code} onChange={(e) => setCode(e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 8))}
             placeholder="AB12CD" autoCapitalize="characters" autoComplete="off" aria-label="Pairing code" />
           <button type="submit" disabled={!code}>Connect phone</button>
@@ -230,7 +216,7 @@ export default function MobileRemote() {
       ) : (
         <>
           <div className="mr-pair">
-            <span>Room <b>{code}</b></span>
+            <span>Code <b>{code}</b></span>
             <span>{online.mobile} phone · {online.laptop} laptop</span>
             <button type="button" onClick={() => { setJoined(false); stopCamera(); }}>Change code</button>
           </div>
@@ -241,7 +227,7 @@ export default function MobileRemote() {
             ) : (
               <div className="mr-empty">
                 <b>{camera === "starting" ? "Opening camera…" : "Camera preview"}</b>
-                <span>Record release → bounce → shot. The laptop analyses it automatically.</span>
+                <span>Film one ball from release to shot. The laptop analyses it.</span>
               </div>
             )}
             {recording && <div className="mr-rec">● REC {left.toFixed(1)}s</div>}
@@ -252,11 +238,11 @@ export default function MobileRemote() {
             <label>Seconds<select value={secs} onChange={(e) => setSecs(+e.target.value)} disabled={recording}>
               {[4, 5, 6, 8, 10, 12, 15].map((n) => <option key={n} value={n}>{n}s</option>)}
             </select></label>
-            <label>Batting<select value={hand} onChange={(e) => setHand(e.target.value)} disabled={recording}>
-              <option value="right">Right-hand</option><option value="left">Left-hand</option>
+            <label>Batter<select value={hand} onChange={(e) => setHand(e.target.value)} disabled={recording}>
+              <option value="auto">Auto</option><option value="right">Right-hand</option><option value="left">Left-hand</option>
             </select></label>
-            <label>Mode<select value={side} onChange={(e) => setSide(e.target.value)} disabled={recording}>
-              <option value="bowling">Bowling</option><option value="batting">Batting</option><option value="both">Both</option>
+            <label>Analyse<select value={side} onChange={(e) => setSide(e.target.value)} disabled={recording}>
+              <option value="both">Both</option><option value="bowling">Bowling</option><option value="batting">Batting</option>
             </select></label>
           </div>
 
@@ -264,28 +250,32 @@ export default function MobileRemote() {
             {camera === "off" || camera === "error" ? (
               <button className="mr-primary" type="button" onClick={startCamera} disabled={sending}>Open camera</button>
             ) : recording ? (
-              <button className="mr-stop" type="button" onClick={cancel}>Cancel recording</button>
+              <>
+                <button className="mr-stop" type="button" onClick={finish}>Stop and send</button>
+                <button type="button" onClick={cancel}>Cancel recording</button>
+              </>
             ) : (
-              <button className="mr-primary" type="button" onClick={record} disabled={sending || !laptopLink}>● Record one ball</button>
+              <button className="mr-primary" type="button" onClick={record} disabled={sending || !laptopLink}>Record one ball</button>
             )}
-            <button type="button" onClick={() => fileRef.current?.click()} disabled={sending || recording}>Choose clip</button>
+            <button type="button" onClick={() => fileRef.current?.click()} disabled={sending || recording || !laptopLink}>Choose clip</button>
             {camera === "live" && !recording && <button type="button" onClick={stopCamera}>Close camera</button>}
             <input ref={fileRef} type="file" accept="video/*" hidden onChange={(e) => { chooseFile(e.target.files?.[0]); e.target.value = ""; }} />
           </div>
 
-          {!laptopLink && <p className="mr-warn">Open the laptop Match Centre first so the relay is running. Recording unlocks when the laptop is linked.</p>}
+          {!laptopLink && <p className="mr-warn">On the laptop, open Video analysis and then "Use a phone as the camera". The code there must be {code}.</p>}
           {camError && <p className="mr-warn">{camError}</p>}
-          {(last || message) && <p className="mr-status">{last || message}</p>}
+          {camera === "live" && quality?.weak && <p className="mr-warn">This camera gives {quality.text}. {quality.weak}</p>}
+          {(message || last) && <p className="mr-status" role="status">{message || last}</p>}
 
           <div className="mr-tips">
-            <h2>Production flow</h2>
+            <h2>How to film</h2>
             <ol>
               <li><b>Frame the pitch</b> from the front, behind the bowler (umpire side). Keep both sets of stumps and the bowler in shot.</li>
               <li><b>Start the phone camera</b>, then press record as the bowler releases.</li>
-              <li><b>Watch the laptop</b> — it scans the clip, logs the delivery, updates the pitch map, wagon wheel and score strip.</li>
-              <li><b>Review</b> the clip and correct runs or extras on the laptop if needed. The phone stays a camera remote.</li>
+              <li><b>Watch the laptop</b>: it reads the clip and adds the ball to the score, the pitch map and the wagon wheel.</li>
+              <li><b>Review</b> the clip and correct runs or extras on the laptop if needed.</li>
             </ol>
-            <p>Camera access needs HTTPS on most phones. On plain Wi-Fi HTTP, use <b>Choose clip</b> from the phone gallery — the same relay and analysis flow works.</p>
+            <p>For the best result, film with the phone's own camera app at 60 fps or more and send the video with <b>Choose clip</b>. A whole over in one video works too.</p>
           </div>
         </>
       )}

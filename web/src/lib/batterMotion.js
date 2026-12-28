@@ -6,7 +6,9 @@
 // as the ball (batter's stumps z = 0, +z toward the bowler, +x = a right-hander's
 // off side), so the 3D ground can show footwork, swing and the hit together.
 // Pure: no DOM, no React.
+import { batSeen } from "./batFlow.js";
 import { BALL_D, PITCH_M, toWorld } from "./cricketMath.js";
+import { groundDepth } from "./pitch.js";
 
 const STRIKER_Z = 1.0;           // the batter's usual distance in front of the stumps (m)
 const PERSON_H = 1.6;            // a batter in stance, top of helmet to boots (m)
@@ -33,6 +35,29 @@ export function footworkLabel(forwardM, acrossM) {
   if (forwardM > 0.3) return `Front foot${side}`;
   if (forwardM < -0.2) return `Back foot${side}`;
   return side ? `Stayed in crease${side}` : "Stayed in crease";
+}
+
+/**
+ * The stride, from the feet themselves: how far the foot nearer the camera moved along the
+ * pitch from the stance to the hit. Read from the row of the picture the foot stands on, so a
+ * crouch or a raised bat, which change the batter's height, do not look like a step.
+ * @returns null when the feet were not traced at both moments, else { forwardM, acrossM, label }:
+ *   label null when the move is within what this reading can be wrong by
+ */
+export function strideFromFeet(swing, cam, contactT, hand = "right") {
+  const feet = (swing || []).map((p) => {
+    const at = [15, 16].map((k) => p.joints?.[k]).filter((q) => Array.isArray(q) && q.every(Number.isFinite));
+    if (at.length < 2) return null;
+    // The pose model swaps left and right when the legs overlap: the lower foot is the nearer one either way.
+    const front = at[0][1] >= at[1][1] ? at[0] : at[1], depth = groundDepth(front[1], cam);
+    return depth ? { dt: p.t - contactT, depth, x: (((at[0][0] + at[1][0]) / 2 - cam.cx) * depth * (cam.facing ?? 1)) / cam.f } : null;
+  }).filter(Boolean);
+  const start = feet.filter((p) => p.dt >= -0.6 && p.dt <= -0.3), hit = feet.filter((p) => Math.abs(p.dt) <= 0.05);
+  if (start.length < 4 || hit.length < 3) return null;
+  const forwardM = median(start.map((p) => p.depth)) - median(hit.map((p) => p.depth));
+  const acrossM = relX(median(hit.map((p) => p.x)) - median(start.map((p) => p.x)), hand);
+  const label = forwardM >= 0.4 || forwardM <= -0.4 ? footworkLabel(forwardM, acrossM) : Math.abs(forwardM) <= 0.15 ? footworkLabel(0, acrossM) : null;
+  return { forwardM, acrossM, label };
 }
 
 const nearest = (list, t, key = "t") => list.reduce((b, p) => (!b || Math.abs(p[key] - t) < Math.abs(b[key] - t) ? p : b), null);
@@ -107,8 +132,11 @@ export function batterMotion(players, { cam, pixelPts = [], contactT = null, han
   const before = path.filter((p) => p.t <= centreT + 0.02);
   const start = medPoint(early) || before[0] || path[0] || null;
   const atContact = medPoint(lateWin) || (path.length ? nearest(path, centreT) : null);
-  const forwardM = start && atContact ? atContact.z - start.z : null;
-  const acrossM = start && atContact ? relX(atContact.x - start.x, hand) : null;
+  // Traced ankles say more than the box round the whole batter. A step they cannot settle stays unknown.
+  const traced = (players?.swing || []).some((p) => p.joints?.[15] && p.joints?.[16]);
+  const stride = traced && cam.height > 0 && Number.isFinite(cam.tiltDeg) ? strideFromFeet(players.swing, cam, centreT, hand) : null;
+  const forwardM = stride ? stride.forwardM : start && atContact ? atContact.z - start.z : null;
+  const acrossM = stride ? stride.acrossM : start && atContact ? relX(atContact.x - start.x, hand) : null;
   // Footwork reliability gate: unstable/partial boxes (bat swing inflates box) make
   // footwork direction unreliable. Prefer "unknown" over a wrong label.
   const boxWs = stableTrack.map((b) => b.box[2] - b.box[0]);
@@ -119,15 +147,16 @@ export function batterMotion(players, { cam, pixelPts = [], contactT = null, han
   const hVar = medH2 > 0 ? (Math.max(...boxHs) - Math.min(...boxHs)) / medH2 : 1;
   const enough = stableTrack.length >= 8 && early.length >= 3 && lateWin.length >= 2;
   const disp = Math.hypot(forwardM || 0, acrossM || 0);
-  const edgeClipped = stableTrack.some((b) => b.box[0] <= 4 || b.box[1] <= 4 || b.box[2] >= 716 || b.box[3] >= 1276);
-  const largeClose = medH2 > 300 || (medW > 120 && medH2 > 200);
+  const edgeClipped = stableTrack.some((b) => b.box[0] <= 4 || b.box[1] <= 4 || b.box[2] >= 2 * cam.cx - 4 || b.box[3] >= 2 * cam.cy - 4);
+  const tall = 2 * Math.max(cam.cx, cam.cy);                                 // limits hold at any video size
+  const largeClose = medH2 > 0.235 * tall || (medW > 0.094 * tall && medH2 > 0.156 * tall);
   const backCameraCloseBatter = edgeClipped || largeClose;
-  const footworkReliable = enough && !motionBox && wVar < 0.45 && hVar < 0.35 && !backCameraCloseBatter && (disp >= 0.18 || stableTrack.length >= 12);
-  const footworkLabelSafe = footworkReliable ? footworkLabel(forwardM, acrossM) : null;
+  const footworkReliable = traced ? Boolean(stride?.label) : enough && !motionBox && wVar < 0.45 && hVar < 0.35 && !backCameraCloseBatter && (disp >= 0.18 || stableTrack.length >= 12);
+  const footworkLabelSafe = !footworkReliable ? null : stride ? stride.label : footworkLabel(forwardM, acrossM);
 
   // Bat swing at the batter's depth.
   const raw = (players?.swing || [])
-    .filter((s) => Number.isFinite(s.u) && Number.isFinite(s.v) && Number.isFinite(s.t))
+    .filter((s) => batSeen(s) && Number.isFinite(s.u) && Number.isFinite(s.v) && Number.isFinite(s.t))
     .map((s) => { const p = world(s.u, s.v, zcRef, s.t); return { t: s.t, x: p.x, y: p.y, z: p.z, u: s.u, v: s.v, src: s.src }; });
   // Scale. A model-found batter box spans the whole batter (helmet to boots),
   // so the batter is the ruler: PERSON_H metres = the box height in pixels, and
@@ -191,7 +220,7 @@ export function batterMotion(players, { cam, pixelPts = [], contactT = null, han
     acrossM: r2(acrossM),
     footwork: footworkLabelSafe,
     footworkReliable,
-    footworkReason: footworkReliable ? null : (motionBox ? 'motion-only batter box' : !enough ? 'insufficient stable batter track' : wVar >= 0.9 ? 'batter box size unstable' : 'movement too small to classify'),
+    footworkReason: footworkReliable ? null : traced ? (stride ? 'step too small to be sure of' : 'feet not seen at both moments') : (motionBox ? 'motion-only batter box' : !enough ? 'insufficient stable batter track' : wVar >= 0.9 ? 'batter box size unstable' : 'movement too small to classify'),
     swing: swing.slice(-30).map((p) => ({ t: r2(p.t), x: r2(p.x), y: r2(p.y), z: r2(p.z) })),
     batKmh: Number.isFinite(batMs) && batMs > 3 ? Math.round(batMs * 3.6) : null,
     swingDir,

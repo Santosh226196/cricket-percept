@@ -1,19 +1,11 @@
 // match.js — pure match-scoring helpers. No DOM, no React: unit-testable.
 // A dot ball is still a delivery: it is analysed, logged and counted in overs.
 
+import { simulateRuns } from "./runModel.js";
+import { carryOf } from "./battingCharts.js";
+
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
 const finite = (v) => (Number.isFinite(v) ? v : null);
-
-/** Standard fielding positions, metres from the batter's stumps.
- *  +x = off side for a right-hander, +z = toward the bowler. Shared with the 3D ground. */
-export const FIELDERS = [
-  { n: "Keeper", x: 0, z: -1.5 }, { n: "Slip", x: 1.1, z: -1 },
-  { n: "Gully", x: 2.6, z: 1 }, { n: "Point", x: 6.5, z: 2.5 },
-  { n: "Cover", x: 9, z: 9 }, { n: "Mid-off", x: 3.2, z: 17 },
-  { n: "Mid-on", x: -3.2, z: 17 }, { n: "Mid-wicket", x: -9, z: 9 },
-  { n: "Square leg", x: -6.5, z: 2.5 }, { n: "Fine leg", x: -2.5, z: -7 },
-  { n: "Third man", x: 4, z: -7 },
-];
 
 /** The nine wagon-wheel sectors, in hand-relative degrees (0 = straight, + = off). */
 export const WAGON = ["Fine leg", "Square leg", "Mid-wicket", "Mid-on", "Straight", "Mid-off", "Cover", "Point", "Third man"];
@@ -59,63 +51,84 @@ export function wagonWheel(deliveries = []) {
   return WAGON.map((k) => map[k]);
 }
 
+const RUN_LABEL = { 0: "DOT BALL", 1: "ONE", 4: "FOUR", 6: "SIX" };
+const pct = (p) => `${Math.round(p * 100)}%`;
+
 /**
- * Production-style run estimate from the measured shot.
- * Boundaries come from the flight simulation (carry past the rope, or carry +
- * roll). Non-boundary runs are decided from carry, exit speed, launch and the
- * gap to the nearest fielder — so a mistimed chip is a dot/one and a ball into
- * a gap in the outfield is two or three, instead of always one.
+ * Likely runs for a measured shot against the chosen field (see runModel.js).
+ * `confidence` is the share of the shot's measurement error that gives this
+ * score; `probs` lists the others. A shot with no measured carry has no run
+ * value: that is unknown, not a dot ball.
  */
-export function estimateRuns(shot, { ropeM = 65 } = {}) {
+export function estimateRuns(shot, { ropeM = 65, fieldKey } = {}) {
   if (!shot) return { runs: 0, label: "DOT BALL", reason: "No bat contact", confidence: 0 };
-  const carry = Math.max(0, finite(shot.distance) ?? 0);
-  const total = Math.max(carry, finite(shot.carryAndRoll) ?? carry);
-  const exit = Math.max(0, finite(shot.exitKmh) ?? 0);
-  const launch = Math.max(0, finite(shot.launchAngle) ?? 0);
-  const angle = finite(shot.direction?.angleDeg) ?? 0;
-  const rad = (angle * Math.PI) / 180;
-  const land = shot.path?.[shot.path.length - 1];
-  // Landing point in hand-relative terms (+x = off side), from the shot angle,
-  // which already follows the batter's hand. Raw world x would mirror the gap
-  // for a left-hander.
-  const reach = (finite(land?.x) != null && finite(land?.z) != null) ? Math.hypot(land.x, land.z) : carry;
-  const x = Math.sin(rad) * reach;
-  const z = Math.cos(rad) * reach;
-  const nearest = FIELDERS.reduce((best, f) => {
-    const d = Math.hypot(x - f.x, z - f.z);
-    return d < best.d ? { d, n: f.n } : best;
-  }, { d: Infinity, n: "–" });
-
-  if (shot.label === "SIX" || carry >= ropeM)
-    return { runs: 6, label: "SIX", reason: `Carried ${Math.round(carry)} m over the ${ropeM} m rope`, confidence: .95, nearest: nearest.n };
-  if (shot.label === "FOUR" || total >= ropeM)
-    return { runs: 4, label: "FOUR", reason: `Landed ${Math.round(carry)} m and reached the rope after ${Math.round(total - carry)} m of roll`, confidence: .9, nearest: nearest.n };
-  if (shot.label === "SINGLE")
-    return { runs: 1, label: "ONE", reason: "Measured single", confidence: .8, nearest: nearest.n };
-
-  let runs, reason;
-  if (carry < 8 || exit < 55 || (launch < 8 && carry < 18)) {
-    runs = 0; reason = `Mistimed: ${Math.round(carry)} m carry at ${Math.round(exit)} km/h — fielded close`;
-  } else if (nearest.d > 8 && carry > ropeM * .82) {
-    runs = 3; reason = `Deep into the ${nearest.n} gap (${Math.round(carry)} m carry)`;
-  } else if (carry >= 27.43 || (nearest.d > 6 && carry > 16)) {
-    runs = 2; reason = `Past the ${nearest.n} gap into the outfield (${Math.round(carry)} m carry)`;
-  } else if (nearest.d < 2.5 && carry < 15) {
-    runs = 0; reason = `Straight to ${nearest.n} (${Math.round(carry)} m carry)`;
-  } else {
-    runs = 1; reason = `${Math.round(carry)} m carry, ${nearest.d.toFixed(1)} m from ${nearest.n}`;
+  const carry = finite(shot.distance);
+  if (carry == null) {
+    // Entered by hand: the result was given, not measured.
+    const given = { SIX: 6, FOUR: 4, SINGLE: 1 }[shot.label];
+    return given ? { runs: given, label: RUN_LABEL[given], reason: "Entered result", confidence: 0.8 }
+      : { runs: null, label: "unverified", reason: "Carry was not measured, so runs are unknown", confidence: 0, unverified: true };
   }
-  if (Math.abs(angle) > 90 && runs > 2) { runs = 2; reason += " · behind the wicket"; }
-  return { runs, label: runs === 0 ? "DOT BALL" : runs === 1 ? "ONE" : `${runs} RUNS`, reason,
-    confidence: clamp(.55 + carry / ropeM * .3 + (nearest.d > 5 ? .1 : 0), 0, .95), nearest: nearest.n };
+  const r = simulateRuns(shot, { ropeM, fieldKey });
+  const by = fielderForAngle(shot.direction?.angleDeg);
+  const hit = `${Math.round(carry)} m carry at ${Math.round(finite(shot.exitKmh) ?? 0)} km/h toward ${by}`;
+  const vs = r.open ? "no fielders" : `${r.field} field`;
+  let reason;
+  if (r.runs === 6) reason = `${hit}: clears the ${ropeM} m rope`;
+  else if (r.runs === 4 && r.open) reason = `${hit}: runs on to the ${ropeM} m boundary`;
+  else if (r.runs === 4) reason = `${hit}: beats the ${vs} to the ${ropeM} m rope`;
+  else if (r.runs === 0 && r.catchChance >= 0.35) reason = `${hit}: in the air near ${r.fielder}, a catching chance`;
+  else if (r.runs === 0) reason = r.fielder ? `${hit}: ${r.fielder} ${r.open ? "picks it up" : "cuts it off"}, no run` : `${hit}: stays close to the bat`;
+  else reason = `${hit}: ${r.fielder} fields it, time for ${r.runs}`;
+  if (r.runs === 0 && r.catchChance >= 0.35) reason += ` (held ${pct(r.catchChance)} of the time, ${vs})`;
+  else if (r.p < 0.95) reason += ` (${pct(r.p)} likely, ${vs})`;
+  return { runs: r.runs, label: RUN_LABEL[r.runs] ?? `${r.runs} RUNS`, reason,
+    confidence: Math.round(Math.min(0.95, r.p) * 100) / 100,
+    probs: r.probs, expected: r.expected, boundaryChance: r.boundaryChance, catchChance: r.catchChance, nearest: r.fielder || by, field: r.field, open: r.open, rollM: r.rollM, stop: r.stop };
+}
+
+/** What `estimateRuns` and `shotHeight` need of a shot, small enough to keep with a logged ball. */
+export function runInput(shot) {
+  if (!shot) return undefined;
+  const keep = {};
+  for (const k of ["distance", "exitKmh", "launchAngle", "maxHeight", "flightTime", "landingMs", "landingDeg", "rollM", "drag", "grounded", "after", "seen", "direction", "directionQuality", "errors"]) if (shot[k] !== undefined) keep[k] = shot[k];
+  return keep;
+}
+
+/** Runs for an analysed ball against a field, or null when they cannot be told. */
+export function predictRuns(ball, { ropeM = 65, fieldKey } = {}) {
+  if (!ball || ball.contact !== true || ball.missed || ball.untrusted || carryOf(ball) == null) return null;
+  const shot = ball.shotResult || ball.runInput;
+  if (!shot) return null;
+  const r = estimateRuns(shot, { ropeM, fieldKey });
+  return r.runs == null || r.unverified ? null : r;
+}
+
+/** The same ball scored against another field. Scores set by hand, wickets and extras stay. */
+export function rescore(ball, opts) {
+  if (!ball || ball.runsCorrected || ball.wicket || ball.extraType || ball.extras || ball.runUnverified || ball.runDetail?.unverified) return ball;
+  const r = predictRuns(ball, opts);
+  if (!r) return ball;
+  const next = { ...ball, runs: r.runs, batterRuns: r.runs, dot: isDot(r.runs), runDetail: { ...(ball.runDetail || {}), ...r } };
+  return { ...next, broadcast: broadcastCall(next) };
 }
 
 /** Auto result from the measured shot: boundaries, gaps, dots — not always 1. */
-export function runsFromShot(shot) {
-  return estimateRuns(shot).runs;
+export function runsFromShot(shot, opts = {}) {
+  return estimateRuns(shot, opts).runs;
+}
+
+/** Runs off the bat; -1 stays a wicket. Penalty runs and byes are not the batter's: a four off a no-ball is a four. */
+export function batRunsOf(d) {
+  if (d?.runs === -1) return -1;
+  if (finite(d?.batterRuns) != null) return Math.max(0, d.batterRuns);
+  return d?.extraType ? 0 : Math.max(0, finite(d?.runs) ?? 0);
 }
 
 export const isDot = (runs) => runs === 0;
+
+// A named shot reads as itself; a bare field region needs "to".
+const shotPhrase = (b) => (b.shotType || /not measured/i.test(b.shot) ? b.shot.toLowerCase() : `to ${b.shot.toLowerCase()}`);
 
 /** Broadcast-style commentary line for a delivery (production scorecard feed). */
 export function broadcastCall(b = {}) {
@@ -135,7 +148,7 @@ export function broadcastCall(b = {}) {
     if (b.speed) bits.push(`${b.speed} km/h`);
     if (b.lengthZone && b.lengthZone !== "–") bits.push(b.lengthZone.toLowerCase());
     if (b.exitSpeed) bits.push(`${b.exitSpeed} km/h off the bat`);
-    if (b.shot && b.shot !== "NO CONTACT" && b.shot !== "DOT BALL" && b.directionQuality?.ok !== false) bits.push(`to ${b.shot.toLowerCase()}`);
+    if (b.shot && b.shot !== "NO CONTACT" && b.shot !== "DOT BALL" && b.directionQuality?.ok !== false) bits.push(shotPhrase(b));
   } else {
     if (b.speed) bits.push(`${b.speed} km/h off the bat`);
     if (b.shot && b.shot !== "NO CONTACT" && b.shot !== "DOT BALL") {
@@ -143,13 +156,13 @@ export function broadcastCall(b = {}) {
       const q = b.directionQuality;
       if (q && q.ok === false) {
         if (q.lateral === "clear" && Number.isFinite(b.angleDeg)) bits.push(b.angleDeg >= 0 ? "into the off side" : "into the leg side");
-      } else bits.push(`to ${b.shot.toLowerCase()}`);
+      } else bits.push(shotPhrase(b));
     }
     if (b.carry) bits.push(`${b.carry} m carry`);
   }
   if (b.power != null && !held) bits.push(`power ${b.power}/100`);
   const kind = b.wicket?.kind ? `${b.wicket.kind}` : "";
-  bits.push(b.runs === -1 ? (kind ? `OUT, ${kind}${b.wicket.confirmed ? "" : " (to confirm)"}` : "wicket") : b.runs === 0 ? "no run" : `${b.runs} run${b.runs === 1 ? "" : "s"}`);
+  bits.push(b.runs === -1 ? (kind ? `OUT, ${kind}${b.wicket.confirmed ? "" : " (to confirm)"}` : "wicket") : b.runs === 0 ? "no run" : b.runs == null ? "runs not verified" : `${b.runs} run${b.runs === 1 ? "" : "s"}`);
   return bits.join(" · ");
 }
 
@@ -200,8 +213,8 @@ export function matchStats(deliveries = []) {
     overs: oversText(balls),
     runRate: balls ? runs / (balls / 6) : 0,
     extras: deliveries.reduce((a, d) => a + (d.extras || 0), 0),
-    fours: deliveries.filter((d) => d.runs === 4).length,
-    sixes: deliveries.filter((d) => d.runs === 6).length,
+    fours: deliveries.filter((d) => batRunsOf(d) === 4).length,
+    sixes: deliveries.filter((d) => batRunsOf(d) === 6).length,
     avgMs: deliveries.length ? Math.round(deliveries.reduce((a, d) => a + (d.ms || 0), 0) / deliveries.length) : 0,
     perOver: perOver.reverse().slice(0, 4),
   };

@@ -1,12 +1,13 @@
 import { useState } from "react";
 
 const STATUS = {
-  ready: { label: "Ready for air", hint: "All checks passed" },
-  check: { label: "Check before air", hint: "Some numbers need a look" },
-  hold: { label: "Hold — do not show", hint: "A number is not possible" },
+  ready: { label: "Reliable", hint: "All checks passed" },
+  check: { label: "Check these figures", hint: "Some need a look" },
+  manual: { label: "Entered by hand", hint: "Not read from a video" },
+  hold: { label: "Do not rely on this", hint: "A figure is not possible" },
 };
 
-/** Air-readiness of one ball: a status pill that opens the full checklist. */
+/** How far one ball's figures can be trusted: a line that opens the full checklist. */
 export default function BroadcastChecks({ result, engine, defaultOpen = false }) {
   const [open, setOpen] = useState(defaultOpen);
   if (!result?.checks?.length) return null;
@@ -28,7 +29,7 @@ export default function BroadcastChecks({ result, engine, defaultOpen = false })
               <div><b>{c.label}</b>{c.detail && <span>{c.detail}</span>}</div>
             </li>
           ))}
-          {engine && <li className="bc-ok"><i aria-hidden="true">✓</i><div><b>Engine: {engine.startsWith("python") ? (engine.includes("-") ? `Python (${engine.replace("python-", "")})` : "Python") : "Browser"}</b></div></li>}
+          {engine && <li className="bc-ok"><i aria-hidden="true">✓</i><div><b>{engine.startsWith("python") ? "Read by the Python engine" : "Read in the browser"}</b></div></li>}
         </ul>
       )}
     </div>

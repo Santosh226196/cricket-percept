@@ -1,8 +1,12 @@
 // analytics.js — local, deterministic match analysis. No cloud, no trained artifacts.
 // The projection functions are deliberately labelled "local form model": they can
 // be replaced by LightGBM / XGBoost ONNX outputs later without changing the UI.
-import { WAGON_ZONES } from "./match.js";
+import { WAGON_ZONES, batRunsOf } from "./match.js";
 
+/** Fewer legal balls than this say nothing about a batter. */
+export const TACTICS_MIN_BALLS = 6;
+/** Fewer shots than this into an area do not make it a strong or a weak one. */
+const ZONE_MIN_BALLS = 2;
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
 const num = (v) => (Number.isFinite(v) ? v : 0);
 const legal = (d) => d && d.legalBall !== false;
@@ -21,15 +25,16 @@ function summarise(rows = []) {
 
 /** Batter card + hand-relative scoring zones. */
 export function batterProfile(deliveries = [], hand = "right") {
-  const rows = deliveries.filter(legal);
-  const runs = rows.reduce((a, d) => a + Math.max(0, num(Number.isFinite(d.batterRuns) ? d.batterRuns : d.runs)), 0);
-  const fours = rows.filter((d) => d.runs === 4).length;
-  const sixes = rows.filter((d) => d.runs === 6).length;
+  // A no-ball is faced and its runs off the bat count; a wide is neither.
+  const rows = deliveries.filter((d) => legal(d) || d?.extraType === "No-ball");
+  const runs = rows.reduce((a, d) => a + Math.max(0, batRunsOf(d)), 0);
+  const fours = rows.filter((d) => batRunsOf(d) === 4).length;
+  const sixes = rows.filter((d) => batRunsOf(d) === 6).length;
   const dots = rows.filter((d) => d.runs === 0).length;
   const balls = rows.length;
   const zones = WAGON_ZONES.map((z) => {
     const inZone = rows.filter((d) => Number.isFinite(d.angleDeg) && d.angleDeg >= z.lo && d.angleDeg < z.hi);
-    const zRuns = inZone.reduce((a, d) => a + Math.max(0, num(d.runs)), 0);
+    const zRuns = inZone.reduce((a, d) => a + Math.max(0, batRunsOf(d)), 0);
     return {
       zone: z.key,
       balls: inZone.length,
@@ -38,9 +43,11 @@ export function batterProfile(deliveries = [], hand = "right") {
       strikeRate: inZone.length ? (zRuns / inZone.length) * 100 : 0,
     };
   });
-  const played = zones.filter((z) => z.balls > 0);
+  // One shot says nothing about an area.
+  const played = zones.filter((z) => z.balls >= ZONE_MIN_BALLS);
   const strong = played.slice().sort((a, b) => b.strikeRate - a.strikeRate || b.runs - a.runs)[0] || null;
-  const weak = played.slice().sort((a, b) => a.strikeRate - b.strikeRate || b.dots - a.dots)[0] || null;
+  // One zone played is no contrast: it cannot be both the strong and the weak one.
+  const weak = played.length < 2 ? null : played.slice().sort((a, b) => a.strikeRate - b.strikeRate || b.dots - a.dots)[0] || null;
   return {
     hand, runs, balls, fours, sixes, dots,
     strikeRate: balls ? (runs / balls) * 100 : 0,
@@ -101,9 +108,9 @@ export function tacticalAnalysis(deliveries = [], { hand = "right", totalOvers =
   if (profile.balls < 6) {
     insights.push("Need at least one over of legal balls before tactical reads become reliable.");
   } else {
-    insights.push(`Batter profile: ${profile.runs} off ${profile.balls} (SR ${profile.strikeRate.toFixed(0)}), ${profile.dots} dots, ${profile.controlPct.toFixed(0)}% control.`);
-    if (strong) insights.push(`Scoring pattern: ${strong} is the profit zone (${profile.strong.strikeRate.toFixed(0)} SR); keep a sweeper there.`);
-    if (weak) insights.push(`Batter weakness: ${weak} is the lowest-scoring zone (${profile.weak.strikeRate.toFixed(0)} SR); attack it.`);
+    insights.push(`${profile.runs} off ${profile.balls} (strike rate ${profile.strikeRate.toFixed(0)}), ${profile.dots} dot balls.`);
+    if (strong) insights.push(`Scores most through ${strong} (strike rate ${profile.strong.strikeRate.toFixed(0)}). Keep a fielder back there.`);
+    if (weak) insights.push(`Scores least through ${weak} (strike rate ${profile.weak.strikeRate.toFixed(0)}). Make the batter hit there.`);
   }
   if (phases.powerplay.balls >= 6) {
     insights.push(`Powerplay: ${phases.powerplay.runs}/${phases.powerplay.wickets} at ${phases.powerplay.runRate.toFixed(1)} rpo, ${phases.powerplay.dots} dots.`);
@@ -114,19 +121,19 @@ export function tacticalAnalysis(deliveries = [], { hand = "right", totalOvers =
 
   const bowlingPlan = weak
     ? [
-      `Primary matchup: ${ZONE_PLAN[weak] || `attack the ${weak} channel`}.`,
+      `Main plan: ${ZONE_PLAN[weak] || `attack the ${weak} channel`}.`,
       `Change-up: slower ball or yorker when the batter pre-meditates to ${strong || "the strong side"}.`,
-      `Protect: ${strong || "the scoring side"} boundary; keep the ring tight on the ${weak} channel.`,
+      `Protect: the ${strong || "scoring side"} boundary, and keep the single to ${weak} hard to get.`,
     ]
-    : ["Log a full over to generate a matchup plan."];
+    : ["A plan needs at least two shots into two different areas."];
 
   const bowlingCombos = weak
     ? [
-      `New-ball pair: wicket-to-wicket seamer into ${weak}, with a swing bowler attacking the stumps at the other end.`,
-      `Middle overs: wrist spin to ${weak} with slip and short leg; hold a sweeper on ${strong || "the scoring side"}.`,
-      `Death: wide yorker to ${weak}, slower bouncer as the change-up, long-on and long-off back.`,
+      `New ball: a seamer at the stumps who makes the batter play to ${weak}, with a swing bowler at the other end.`,
+      `Middle overs: spin with a slip in, and a fielder back at ${strong || "the scoring side"}.`,
+      `Last overs: yorkers, with the slower bouncer as the change-up and long-on and long-off back.`,
     ]
-    : ["Log a full over before choosing a bowling combination."];
+    : ["A choice of bowlers needs at least two shots into two different areas."];
 
   const battingPlan = profile.balls < 6
     ? ["Face a full over before the batting plan is reliable."]
@@ -134,27 +141,28 @@ export function tacticalAnalysis(deliveries = [], { hand = "right", totalOvers =
       strong ? `Score primarily through ${strong}; look to hit with the spin and use the depth of the crease.` : "Keep the scoreboard moving with low-risk rotation.",
       weak ? `Avoid forcing into ${weak} early; play straight until the bowler over-pitches there.` : "Back the strongest scoring zone.",
       risk >= 55
-        ? "High wicket risk: protect the stumps, avoid aerial risk and take safe singles."
-        : "Risk is manageable: attack the powerplay and take on the weaker bowler.",
+        ? "Under pressure: protect the stumps, avoid aerial risk and take safe singles."
+        : "Little pressure: attack the powerplay and take on the weaker bowler.",
     ];
 
   return {
     profile,
     phases,
     projections: [
-      { key: "runs", label: "Expected runs · next 5 ov", value: expectedNext5, unit: "runs", method: "local form model" },
-      { key: "risk", label: "Wicket risk", value: risk, unit: "/100", method: "local form model" },
-      { key: "contribution", label: "Batter projection", value: contribution, unit: "runs", method: "local form model" },
+      { key: "runs", label: "Runs in the next 5 overs", value: expectedNext5, unit: "runs", method: "local form model" },
+      { key: "risk", label: "Pressure on the batter", value: risk, unit: "/100", method: "local form model" },
+      { key: "contribution", label: "Batter's score by then", value: contribution, unit: "runs", method: "local form model" },
     ],
     insights,
     bowlingPlan,
     bowlingCombos,
     battingPlan,
     fieldPlan: strong
-      ? `Protect ${strong} first; keep the catcher in ${weak || "the opposite channel"}.`
-      : "Need more balls to set a field.",
+      ? `Protect ${strong} first; ${weak ? `bring the ${weak} fielder in to save the single` : "leave the rest of the field as it is"}.`
+      : "Two shots into one area are needed before moving the field.",
+    ballsNeeded: Math.max(0, TACTICS_MIN_BALLS - profile.balls),
     headline: profile.balls
-      ? `${profile.runs} runs off ${profile.balls} · SR ${profile.strikeRate.toFixed(0)} · ${profile.fours} fours, ${profile.sixes} sixes`
+      ? `${profile.runs} ${profile.runs === 1 ? "run" : "runs"} off ${profile.balls} balls, strike rate ${profile.strikeRate.toFixed(0)}, ${profile.fours} fours, ${profile.sixes} sixes`
       : "Waiting for valid deliveries",
   };
 }

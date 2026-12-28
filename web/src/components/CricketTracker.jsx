@@ -1,4 +1,5 @@
 import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
+import { cameraProblem } from "../lib/cameraRecorder";
 import { PITCH_M, bowlSpeed, focalFromFov, focalFromStumps } from "../lib/cricketMath";
 import { batterPower, bowlReport, findContact, shotReport, trackToWorld, validateBowl, validateShot } from "../lib/pitch";
 import { scanVideo } from "../lib/scanVideo";
@@ -128,7 +129,7 @@ export default function CricketTracker() {
       return true;
     } catch (e) {
       setCameraState("error");
-      setCamError(e?.message || "Camera permission denied or no camera found.");
+      setCamError(cameraProblem(e));
       return false;
     }
   };

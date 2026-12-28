@@ -100,7 +100,8 @@ export function evaluatePlausibility(ball, { pitchLen = 20.12, warnings = [] } =
   }
   // Size/depth artifact: very high launch with tiny carry/exit speed.
   // Makes speed/carry/power unavailable (not credible) but does NOT hold the whole result.
-  const sizeDepthArtifact = (launch != null && launch > 60 && ((carry != null && carry < 5) || (exit != null && exit < 40)));
+  // Not with a lens-measured distance: a ball skied off the edge is really that slow.
+  const sizeDepthArtifact = !['lens', 'stumps'].includes(b.distanceFrom) && (launch != null && launch > 60 && ((carry != null && carry < 5) || (exit != null && exit < 40)));
   if (sizeDepthArtifact) {
     issues.push('launch_speed_carry_artifact');
   }
@@ -166,6 +167,19 @@ export function applyPlausibilityGate(ball, { pitchLen = 20.12, warnings = [] } 
     out.exitSpeed = null;
     out.carry = null;
     out.distance = null;
+    // Mark the withdrawal explicitly and clear raw flight aliases: a stored
+    // shotResult.distance would otherwise be re-read as a measured carry by the
+    // wagon wheel and the batting charts.
+    out.carryUnavailable = true;
+    if (out.shotResult && typeof out.shotResult === 'object') {
+      out.shotResult = {
+        ...out.shotResult,
+        distance: null,
+        carry: null,
+        carryAndRoll: null,
+        exitKmh: null,
+      };
+    }
     out.power = null;
     // The power breakdown was derived from the same untrusted speed/carry, so a
     // per-metric bar must not keep showing the numbers the gate just withdrew.
@@ -178,10 +192,25 @@ export function applyPlausibilityGate(ball, { pitchLen = 20.12, warnings = [] } 
     // contradicting a "clean timing" badge (or inventing runs from bad numbers).
     if (String(out.quality || '').trim()) out.quality = null;
     if (String(out.timing || '').trim()) out.timing = null;
+    // Runs derived from the withdrawn carry/speed cannot stand. A dot ball is
+    // a positive scorecard claim; with no run evidence it would be fabricated.
+    // Withdraw the run fields instead of inventing zero.
     const runReason = String(out.runDetail?.reason || '');
-    if (/mistimed|carry|km\/h/i.test(runReason)) {
-      out.runDetail = { ...(out.runDetail || {}), reason: `Run estimate unverified — ${out.speedUnavailableReason}`, unverified: true };
+    if (/mistimed|carry|km\/h/i.test(runReason) || Number.isFinite(out.runDetail?.runs)) {
+      out.runDetail = {
+        ...(out.runDetail || {}),
+        reason: `Run estimate unverified — ${out.speedUnavailableReason}`,
+        unverified: true,
+        runs: null,
+        label: 'unverified',
+        probs: null,
+        catchChance: null,
+      };
     }
+    out.runs = null;
+    out.batterRuns = null;
+    out.dot = null;
+    out.runUnverified = true;
   }
   if (gate.confidenceCap) {
     const cap = gate.confidenceCap;

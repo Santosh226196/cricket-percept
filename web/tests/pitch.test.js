@@ -32,8 +32,14 @@ test("bounce is projected when the clip ends before ground contact", () => {
   assert.ok(Math.abs(bounce.z - 2.4) < 0.3, `bounce z was ${bounce.z}`);
   const report = bowlReport(points, { hand: "right" });
   assert.equal(report.length.label, "Full length");
-  assert.equal(report.direction.kind, "in");
+  assert.equal(report.direction.kind, "straight", "angled across the pitch in a straight line is not swing");
   assert.equal(report.line.side, "off");
+});
+
+test("swing is the bend in the flight, on top of the angle it was bowled at", () => {
+  const kind = (bend, hand) => bowlReport(sample((t) => ({ x: 0.5 - 0.6 * t + bend * t * t, y: 2 - 0.5 * G * t * t, z: 20.12 - 28 * t }), 66), { hand }).direction;
+  assert.equal(kind(-1.2, "right").kind, "in"); assert.equal(kind(-1.2, "left").kind, "out");
+  assert.ok(Math.abs(kind(1.2, "right").cm - 48) < 6, `${kind(1.2, "right").cm} cm`);
 });
 
 test("bounce is read directly when it is visible", () => {
@@ -160,6 +166,17 @@ test("bat contact is found after a bounce even when the ball is struck low", () 
   const bounceT = points[5].t;                    // the bounce, not the bat
   const contact = findContact(points, { bounceT });
   assert.equal(contact, 10, "contact is the last low frame before the launch");
+});
+
+test("a measured batter contact is used when the shot has no sharp turn", () => {
+  const ys = [1.8, 1.4, 1.0, .5, .12, .05, .11, .10, .09, .08, .07, .06];
+  const points = ys.map((y, i) => ({ t: i / 60, x: .05 * i, y, z: 14 - i * .6 }));
+  const bounceT = points[5].t;
+  assert.equal(findContact(points, { bounceT }), null, "a checked ball leaves no geometric turn");
+  assert.equal(findContact(points, { bounceT, contactT: points[9].t }), 9);
+  assert.equal(findContact(points, { bounceT, contactT: points[5].t }), null, "the bounce is still rejected");
+  assert.equal(findContact(points, { bounceT, contactT: points[9].t, noContact: true }), null,
+    "a measured no-contact verdict outranks a pixel-path kink");
 });
 
 test("a ball that only bounces is not mistaken for a shot", () => {

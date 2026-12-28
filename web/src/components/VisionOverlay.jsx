@@ -1,4 +1,6 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { batAt } from "../lib/batFlow";
+import { oneBatter } from "../lib/oneBatter";
 import { interpolateVision, motionTrail } from "../lib/visionOverlay";
 
 const ROLE_COLOURS = { batsman: "#5BE3A0", bowler: "#FF8A4C" };
@@ -8,6 +10,7 @@ const BALL_COLOUR = "#FFB45B";
 const BAT_COLOUR = "#FF6B6B";
 const WICKET_COLOUR = "#5FA8FF";
 const LINE_COLOUR = "#D8E36A";
+const CREASE_COLOUR = "#FFFFFF";
 
 /**
  * Draws cricket detections on the Match Centre video:
@@ -16,24 +19,41 @@ const LINE_COLOUR = "#D8E36A";
  * interpolated at video time and painted every animation frame so posture and
  * detections move smoothly frame-by-frame.
  */
-export default function VisionOverlay({ videoRef, vision, ballPath = [], visionStatus = "idle", children }) {
+export default function VisionOverlay({ videoRef, vision: seen, ballPath = [], players = null, visionStatus = "idle", crease = null, children }) {
+  const swing = players?.swing || null;
+  const vision = useMemo(() => oneBatter(seen, players), [seen, players]);
   const canvasRef = useRef(null);
+  const wrapRef = useRef(null);
   const [layers, setLayers] = useState({
-    players: true, bones: true, ball: true, bat: true, wicket: true,
+    players: true, bones: true, ball: true, bat: true, wicket: true, crease: true, debug: false,
   });
-  const [expanded, setExpanded] = useState(false);
+  const [isFullscreen, setIsFullscreen] = useState(false);
 
+  // Keep the overlay inside the real fullscreen element. If the browser puts
+  // only the <video> in fullscreen (native controls), promote the wrapper so
+  // the canvas and layer buttons stay in the same top layer as the picture.
   useEffect(() => {
-    if (!expanded) return undefined;
-    const previousOverflow = document.body.style.overflow;
-    document.body.style.overflow = "hidden";
-    const onKey = (event) => { if (event.key === "Escape") setExpanded(false); };
-    window.addEventListener("keydown", onKey);
-    return () => {
-      document.body.style.overflow = previousOverflow;
-      window.removeEventListener("keydown", onKey);
+    const syncFullscreen = () => {
+      const root = document.fullscreenElement || document.webkitFullscreenElement || null;
+      const wrap = wrapRef.current;
+      const video = videoRef?.current;
+      setIsFullscreen(root === wrap);
+      if (root === video && wrap) {
+        try {
+          const exit = document.exitFullscreen || document.webkitExitFullscreen;
+          const enter = wrap.requestFullscreen || wrap.webkitRequestFullscreen;
+          Promise.resolve(exit?.call(document)).then(() => enter?.call(wrap)).catch(() => {});
+        } catch { /* fullscreen promotion is best-effort */ }
+      }
     };
-  }, [expanded]);
+    document.addEventListener("fullscreenchange", syncFullscreen);
+    document.addEventListener("webkitfullscreenchange", syncFullscreen);
+    syncFullscreen();
+    return () => {
+      document.removeEventListener("fullscreenchange", syncFullscreen);
+      document.removeEventListener("webkitfullscreenchange", syncFullscreen);
+    };
+  }, [videoRef]);
 
   useEffect(() => {
     const video = videoRef?.current;
@@ -164,6 +184,26 @@ export default function VisionOverlay({ videoRef, vision, ballPath = [], visionS
         }
       }
 
+      // Popping creases: solid where the paint was seen, dashed where worked out.
+      if (layers.crease && Array.isArray(crease?.size)) {
+        const kx = vw / crease.size[0], ky = vh / crease.size[1];
+        ["striker", "bowler"].forEach((end) => {
+          const c = crease[end];
+          if (!Array.isArray(c?.line) || c.status === "unavailable") return;
+          const [[u1, v1], [u2, v2]] = c.line, seen = c.status === "detected";
+          const a = [px(u1 * kx), py(v1 * ky)], b = [px(u2 * kx), py(v2 * ky)];
+          g.save();
+          g.lineCap = "butt";
+          g.strokeStyle = "rgba(8, 12, 20, 0.55)"; g.lineWidth = Math.max(3.5, line * 2);
+          g.beginPath(); g.moveTo(...a); g.lineTo(...b); g.stroke();
+          g.strokeStyle = CREASE_COLOUR; g.lineWidth = Math.max(2, line * 1.1);
+          if (!seen) g.setLineDash(c.status === "reconstructed" ? [line * 6, line * 2] : [line * 2.5, line * 2]);
+          g.beginPath(); g.moveTo(...a); g.lineTo(...b); g.stroke();
+          g.restore();
+          tag(`Crease, ${c.status}`, a[0], a[1] + line * 7, CREASE_COLOUR);
+        });
+      }
+
       // Flow of the ball and the bat up to the frame on screen: fading trails
       // that grow as the video plays. Gaps in the sightings break the trail.
       const drawTrail = (segments, colour, width) => {
@@ -192,7 +232,26 @@ export default function VisionOverlay({ videoRef, vision, ballPath = [], visionS
           }
         });
       };
-      if (layers.bat) drawTrail(motionTrail(vision, t, "bat", { windowS: 0.5 }), BAT_COLOUR, Math.max(2.5, line * 1.3));
+      // The bat traced through the swing. Where it was not seen, nothing is drawn.
+      const traced = layers.bat ? batAt(swing, t) : null;
+      const swinging = Boolean(traced?.traced);
+      if (!traced && layers.bat) drawTrail(motionTrail(vision, t, "bat", { windowS: 0.5 }), BAT_COLOUR, Math.max(2.5, line * 1.3));
+      // Drawn last, over the player's box and bones. No label: at this size it would cover the bat.
+      const drawBat = () => {
+        if (!traced) return;
+        const size = traced.line ? Math.hypot(...[0, 1].map((k) => (traced.line[1][k] - traced.line[0][k]) * scale)) : 0;
+        drawTrail(traced.trail, BAT_COLOUR, Math.max(1.5, line * 0.6));
+        if (!traced.line) return;
+        const [a, b] = traced.line.map((q) => [px(q[0]), py(q[1])]);
+        const wide = Math.max(1.8, Math.min(line * 1.6, size * 0.07));
+        g.save();
+        g.lineCap = "round";
+        [["rgba(8, 12, 20, 0.6)", wide + 2], [BAT_COLOUR, wide]].forEach(([colour, w]) => {
+          g.strokeStyle = colour; g.lineWidth = w;
+          g.beginPath(); g.moveTo(...a); g.lineTo(...b); g.stroke();
+        });
+        g.restore();
+      };
       if (layers.ball) drawTrail(motionTrail(vision, t, "ball", { windowS: 0.8 }), BALL_COLOUR, Math.max(2, line));
 
       // The analysed ball path, drawn only up to the frame on screen.
@@ -227,12 +286,12 @@ export default function VisionOverlay({ videoRef, vision, ballPath = [], visionS
           g.arc(px(b.u), py(b.v), r, 0, Math.PI * 2);
           g.stroke();
           g.restore();
-          tag(conf > 0 ? `Ball ${Math.round(conf * 100)}%` : "Ball",
+          if (!swinging) tag(conf > 0 ? `Ball ${Math.round(conf * 100)}%` : "Ball",
             px(b.u) + r, py(b.v) - r, BALL_COLOUR);
         });
       }
 
-      if (layers.bat && Array.isArray(frame?.bats)) {
+      if (layers.bat && !traced?.traced && Array.isArray(frame?.bats)) {
         frame.bats.forEach((bat) => {
           const box = bat.box || [];
           if (box.length !== 4) return;
@@ -248,13 +307,6 @@ export default function VisionOverlay({ videoRef, vision, ballPath = [], visionS
           g.lineWidth = Math.max(2, line * 1.1);
           roundRect(x, y, w, h, Math.max(3, line));
           g.fill();
-          g.stroke();
-          // A simple bat-like axis line to show orientation hint.
-          g.beginPath();
-          g.moveTo(x + w * 0.2, y + h * 0.8);
-          g.lineTo(x + w * 0.8, y + h * 0.2);
-          g.strokeStyle = "rgba(255, 220, 200, 0.9)";
-          g.lineWidth = Math.max(1.5, line * 0.7);
           g.stroke();
           g.restore();
           tag(conf > 0 ? `Bat ${Math.round(conf * 100)}%` : "Bat", x, y, BAT_COLOUR);
@@ -293,7 +345,8 @@ export default function VisionOverlay({ videoRef, vision, ballPath = [], visionS
           g.moveTo(x + w - cLen, y + h); g.lineTo(x + w, y + h); g.lineTo(x + w, y + h - cLen);
           g.stroke();
           g.restore();
-          tag(conf > 0 ? `${ROLE_LABELS[role]} ${Math.round(conf * 100)}%` : ROLE_LABELS[role], x, y, colour);
+          // During the swing the batter's label goes below the crease, clear of the bat.
+          tag(conf > 0 ? `${ROLE_LABELS[role]} ${Math.round(conf * 100)}%` : ROLE_LABELS[role], x, swinging && role === "batsman" ? y + h + line * 13 : y, colour);
         }
         const points = person.keypoints || [];
         if (!layers.bones || points.length < 17) return;
@@ -335,6 +388,44 @@ export default function VisionOverlay({ videoRef, vision, ballPath = [], visionS
         });
         g.restore();
       });
+
+      drawBat();
+
+      // Debug overlay: every candidate person with per-cue scores and the
+      // final role, so it is visible why a role was chosen. Enable with
+      // localStorage.setItem("visionDebug", "1") before loading a clip.
+      if (layers.debug && samples.length) {
+        let nearest = samples[0];
+        samples.forEach((s) => {
+          if (Math.abs(Number(s.t) - t) < Math.abs(Number(nearest.t) - t)) nearest = s;
+        });
+        (nearest?.debugCandidates || []).forEach((cand) => {
+          const box = cand.box || [];
+          if (box.length !== 4) return;
+          const x = px(box[0]);
+          const y = py(box[1]);
+          const w = (box[2] - box[0]) * scale;
+          const h = (box[3] - box[1]) * scale;
+          const role = String(cand.role || "none");
+          const cues = cand.roleCues || {};
+          const score = cand.roleScore != null ? Number(cand.roleScore).toFixed(1) : "-";
+          const text = `#${cand.trackId ?? "?"} ${role} ${score} | hold ${cues.batHold ?? 0} `
+            + `run ${cues.batRun ?? 0} ${cand.roleReason || ""} | bat ${cues.bat ?? 0} `
+            + `end ${cues.strikerEnd ?? 0} stump ${cues.stump ?? 0} `
+            + `ballS ${cues.ballStart ?? 0} ballE ${cues.ballEnd ?? 0} `
+            + `near ${cues.nearCamera ?? 0} mot ${cues.motion ?? 0}`;
+          g.save();
+          g.setLineDash([line * 2, line * 2]);
+          g.strokeStyle = role === "batsman" ? ROLE_COLOURS.batsman
+            : role === "bowler" ? ROLE_COLOURS.bowler : "#C9D2E3";
+          g.lineWidth = Math.max(1.5, line * 0.8);
+          roundRect(x, y, w, h, Math.max(3, line));
+          g.stroke();
+          g.restore();
+          tag(text, x, y, role === "batsman" ? ROLE_COLOURS.batsman
+            : role === "bowler" ? ROLE_COLOURS.bowler : "#C9D2E3");
+        });
+      }
     };
 
     let raf = 0;
@@ -361,6 +452,8 @@ export default function VisionOverlay({ videoRef, vision, ballPath = [], visionS
     const events = ["timeupdate", "seeking", "seeked", "loadeddata", "canplay", "play", "playing", "pause", "ended", "resize"];
     events.forEach((name) => video.addEventListener(name, wake));
     window.addEventListener("resize", wake);
+    document.addEventListener("fullscreenchange", wake);
+    document.addEventListener("webkitfullscreenchange", wake);
     const observer = typeof ResizeObserver !== "undefined" ? new ResizeObserver(wake) : null;
     observer?.observe(video);
     if (canvas.parentElement) observer?.observe(canvas.parentElement);
@@ -370,9 +463,11 @@ export default function VisionOverlay({ videoRef, vision, ballPath = [], visionS
       if (vfc && hasVfc) video.cancelVideoFrameCallback?.(vfc);
       events.forEach((name) => video.removeEventListener(name, wake));
       window.removeEventListener("resize", wake);
+      document.removeEventListener("fullscreenchange", wake);
+      document.removeEventListener("webkitfullscreenchange", wake);
       observer?.disconnect();
     };
-  }, [videoRef, vision, ballPath, layers, expanded]);
+  }, [videoRef, vision, swing, ballPath, crease, layers, isFullscreen]);
 
   const frames = Array.isArray(vision?.frames) ? vision.frames : [];
   const ballCount = frames.some((f) => (f.balls || []).length) ? 1 : 0;
@@ -396,9 +491,23 @@ export default function VisionOverlay({ videoRef, vision, ballPath = [], visionS
       className={layers[key] ? "on" : ""}>{label}</button>
   );
 
+  const toggleFullscreen = (event) => {
+    if (event?.target?.closest?.("button, input")) return;
+    event?.preventDefault?.();
+    const wrap = wrapRef.current;
+    if (!wrap) return;
+    const root = document.fullscreenElement || document.webkitFullscreenElement || null;
+    if (root) {
+      const exit = document.exitFullscreen || document.webkitExitFullscreen;
+      try { Promise.resolve(exit?.call(document)).catch(() => {}); } catch { /* ignore */ }
+      return;
+    }
+    const enter = wrap.requestFullscreen || wrap.webkitRequestFullscreen;
+    try { Promise.resolve(enter?.call(wrap)).catch(() => {}); } catch { /* ignore */ }
+  };
+
   return (
-    <div className={`mc-vision-wrap${expanded ? " expanded" : ""}`}
-      onClick={(event) => { if (expanded && event.target === event.currentTarget) setExpanded(false); }}>
+    <div ref={wrapRef} className="mc-vision-wrap" onDoubleClick={toggleFullscreen}>
       {children}
       <canvas ref={canvasRef} className="mc-vision-canvas" aria-label="Cricket detection overlay" />
       <div className={`mc-vision-bar${visionStatus === "loading" ? " scanning" : ""}`}>
@@ -407,8 +516,10 @@ export default function VisionOverlay({ videoRef, vision, ballPath = [], visionS
         {toggle("ball", "Ball")}
         {toggle("bat", "Bat")}
         {toggle("wicket", "Wicket/Line")}
-        <button type="button" className="mc-vision-expand" aria-pressed={expanded}
-          onClick={() => setExpanded((value) => !value)}>{expanded ? "Fit screen" : "Expand"}</button>
+        {crease ? toggle("crease", "Crease") : null}
+        {vision?.debug ? toggle("debug", "Debug") : null}
+        <button type="button" className="mc-vision-expand" aria-pressed={isFullscreen}
+          onClick={toggleFullscreen}>{isFullscreen ? "Exit full" : "Fullscreen"}</button>
         <span className="mc-vision-status">{overlayLabel}</span>
       </div>
     </div>

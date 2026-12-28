@@ -19,9 +19,7 @@ import { PITCH_M } from "./cricketMath.js";
 
 export const CONTACT_H = 0.8;          // typical bat-ball contact height (m), start of each line
 export const STUB_M = 9;               // length of a direction-only stub
-export const RUN_COLORS = {
-  0: "#94a3b8", 1: "#a78bfa", 2: "#d97706", 3: "#eab308", 4: "#f8fafc", 5: "#2563eb", 6: "#ef4444",
-};
+export const RUN_COLORS = { 0: "#9fb3a6", 1: "#ffffff", 2: "#8fc4ff", 3: "#8fc4ff", 4: "#d4f24a", 5: "#d4f24a", 6: "#ffb020" };
 
 const fin = (v) => typeof v === "number" && Number.isFinite(v);
 const norm = (a) => {
@@ -45,21 +43,38 @@ export function groundPoint(deg, r, hand = "right") {
  * against one rope distance, so each line is scaled along its own ray: a
  * carry equal to the rope distance lands on the drawn rope in every direction.
  */
+/** How far down the pitch the middle of the ground is. In a box-cricket net the
+    batter plays from one end, so there it is close to the batter instead. */
+export function groundCentre(ropeM = 65) {
+  return (PITCH_M / 2) * Math.max(0, Math.min(1, (ropeM - 25) / 30));
+}
+
 export function boundaryRadius(ropeM = 65) {
-  return Math.hypot(ropeM, PITCH_M / 2);
+  return Math.hypot(ropeM, groundCentre(ropeM));
 }
 
 export function boundaryDistance(deg, ropeM = 65) {
   const a = (deg * Math.PI) / 180;
-  const dz = Math.cos(a), cz = PITCH_M / 2, R = boundaryRadius(ropeM);
+  const dz = Math.cos(a), cz = groundCentre(ropeM), R = boundaryRadius(ropeM);
   // |t·(sin a, cos a) − (0, cz)| = R  →  t² − 2t·cz·cos a + cz² − R² = 0
   return dz * cz + Math.sqrt((dz * cz) ** 2 - (cz * cz - R * R));
 }
 
 function shotAngle(d) {
-  if (fin(d?.angleDeg)) return d.angleDeg;
-  if (fin(d?.track?.shot?.angleDeg)) return d.track.shot.angleDeg;
-  if (fin(d?.shotResult?.direction?.angleDeg)) return d.shotResult.direction.angleDeg;
+  for (const v of [d?.angleDeg, d?.angle, d?.direction?.angleDeg,
+    d?.track?.shot?.angleDeg, d?.shotResult?.direction?.angleDeg]) {
+    if (fin(v)) return v;
+  }
+  return null;
+}
+
+function shotCarry(d) {
+  if (d?.carryUnavailable || d?.track?.shot?.carryUnavailable ||
+      d?.carryUnavailableReason || d?.angles?.bat?.carryUnavailable) return null;
+  for (const v of [d?.carry, d?.distance, d?.shotResult?.distance, d?.shotResult?.carry,
+    d?.track?.shot?.distance]) {
+    if (fin(v)) return v;
+  }
   return null;
 }
 
@@ -87,13 +102,21 @@ export function wagonShots(deliveries = [], { hand = "right", ropeM = 65, labelO
     // A delivery that was never hit has no wagon line, whatever its angle.
     if (d.contact === false || d.shot === "NO CONTACT") return;
     const runs = fin(d.runs) ? d.runs : null;
-    const carry = fin(d.carry) && d.carry > 0 ? d.carry : null;
+    const carryValue = shotCarry(d);
+    const carry = carryValue != null && carryValue > 0 ? carryValue : null;
     const carryKnown = carry != null;
     const apexRaw = apexOf(d);
     const heightKnown = carryKnown && fin(apexRaw);
     const apex = heightKnown ? Math.max(CONTACT_H, apexRaw) : null;
-    const aerial = heightKnown && apex > 1.6;
-    const reach = carryKnown ? carry : STUB_M;
+    // No measured height, but it left the ground: from the launch angle, or because a six has to fly.
+    const launch = d?.angles?.bat?.launchDeg;
+    const guess = !carryKnown || heightKnown ? null
+      : fin(launch) && launch > 8 ? (carry * Math.tan((Math.min(launch, 70) * Math.PI) / 180)) / 4
+      : runs === 6 ? carry * 0.16 : null;
+    const top = heightKnown ? apex : guess != null ? Math.max(CONTACT_H, guess) : null;
+    const aerial = top != null && top > 1.6;
+    // A score entered by hand can say 2 for a carry past this rope: only a six is drawn over it.
+    const reach = !carryKnown ? STUB_M : runs != null && runs !== 6 ? Math.min(carry, ropeM - 1) : carry;
     const scale = boundaryDistance(angle, ropeM) / ropeM;      // metres → drawn metres on this ray
 
     const points = [];
@@ -106,7 +129,7 @@ export function wagonShots(deliveries = [], { hand = "right", ropeM = 65, labelO
       if (aerial) {
         // Parabola from the contact height through the apex to the ground.
         // Peak at mid-carry: y(0.5) = apex, y(1) = 0.
-        const a = (apex - CONTACT_H * 0.5) / 0.25;
+        const a = (top - CONTACT_H * 0.5) / 0.25;
         y = Math.max(0.05, CONTACT_H * (1 - u) + a * u * (1 - u));
       } else {
         y = Math.max(0.06, CONTACT_H * Math.max(0, 1 - u * 6));   // drops to the turf in the first metres
@@ -118,6 +141,10 @@ export function wagonShots(deliveries = [], { hand = "right", ropeM = 65, labelO
     if (carryKnown && runs === 4 && carry < ropeM) {
       const p = groundPoint(angle, boundaryDistance(angle, ropeM) - 0.4, hand);
       rollTo = { x: p.x, y: 0.06, z: p.z };
+    } else if (carryKnown && runs !== 6 && carry < ropeM) {
+      // On to where it was fielded, or to where it would stop.
+      const total = fin(d.runDetail?.stop?.s) ? d.runDetail.stop.s : fin(d.runDetail?.rollM) ? carry + d.runDetail.rollM : carry;
+      if (total > carry + 1) { const p = groundPoint(angle, Math.min(total, ropeM - 1) * scale, hand); rollTo = { x: p.x, y: 0.06, z: p.z }; }
     }
     const a = norm(angle);
     out.push({
@@ -159,4 +186,21 @@ export function wagonSummary(shots = []) {
     if (x.carryKnown) s.measuredCarry += 1;
   }
   return s;
+}
+
+/** The nine areas of the 3D wheel (hand-relative degrees, + = off side). */
+export const AREAS_3D = [
+  [-150, -90, "Fine leg"], [-90, -60, "Square leg"], [-60, -30, "Mid-wicket"], [-30, -12, "Mid-on"],
+  [-12, 12, "Straight"], [12, 30, "Mid-off"], [30, 60, "Cover"], [60, 90, "Point"], [90, 150, "Third man"],
+];
+
+/** Runs and shots in each area; the arc behind the keeper counts to its nearer side. */
+export function zoneRuns(shots = []) {
+  const areas = AREAS_3D.map(([lo, hi, name]) => ({ lo, hi, name, runs: 0, shots: 0 }));
+  for (const s of shots) {
+    const a = Math.max(-149.9, Math.min(149.9, norm(s.angle)));
+    const z = areas.find((q) => a >= q.lo && a < q.hi);
+    z.shots += 1; z.runs += s.runs > 0 ? s.runs : 0;
+  }
+  return areas;
 }

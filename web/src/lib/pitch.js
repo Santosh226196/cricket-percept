@@ -4,7 +4,7 @@
 //   +x = off side for a right-handed batter (see relativeX below).
 
 import { BALL_D, BALL_R, PITCH_M, STUMP_W, fitLaunch, shotResult, toWorld } from "./cricketMath.js";
-import { fitDepth, sizeTrend } from "./depth.js";
+import { fitDepth, fitDepthAt, sizeTrend } from "./depth.js";
 
 export const PITCH_W = 3.05;            // 10 ft
 export const HALF_PITCH_W = PITCH_W / 2;
@@ -72,8 +72,9 @@ export function groundDepth(v, cam) {
  * Pixel track ({ t, u, v, d }) -> world points ({ t, x, y, z }, plus the source u, v, d).
  * opts.groundFrom: from this time on the ball is placed on the ground plane
  * instead of by its size (a small, noisy ball rolling along the ground).
+ * opts.knots: measured times where the ball's speed changed (bounce, contact).
  */
-export function trackToWorld(points, cam, { smoothHalf = 2, regularize = true, groundFrom = null } = {}) {
+export function trackToWorld(points, cam, { smoothHalf = 2, regularize = true, groundFrom = null, knots = null } = {}) {
   if (!points || points.length < 2 || !cam) return [];
   let ds = smooth(points.map((p) => Math.max(2, p.d || 10)), smoothHalf);
   if (Number.isFinite(groundFrom) && Number.isFinite(cam.f)) {
@@ -89,7 +90,7 @@ export function trackToWorld(points, cam, { smoothHalf = 2, regularize = true, g
   if (regularize && points.length >= 6 && Number.isFinite(cam.f)) {
     const ts = points.map((p) => p.t);
     const zc = ds.map((d) => (cam.f * BALL_D) / d);
-    const fit = fitDepth(ts, zc);
+    const fit = knots ? fitDepthAt(ts, zc, knots) : fitDepth(ts, zc);
     if (fit) {
       ds = ds.map((d, i) => {
         const z = fit.predict(ts[i]);
@@ -135,8 +136,13 @@ export function lineZone(x) {
 /* ───────────── bowling side ───────────── */
 
 /** Lowest point of the flight. Projected forward if the bounce is off-clip. */
-export function findBounce(points, { ballR = BALL_R } = {}) {
+export function findBounce(points, { ballR = BALL_R, bounceT = null } = {}) {
   if (!points || points.length < 4) return null;
+  // The engine saw the ball turn upwards in the picture: that is the bounce.
+  if (Number.isFinite(bounceT)) {
+    const p = points.reduce((b, q) => (Math.abs(q.t - bounceT) < Math.abs(b.t - bounceT) ? q : b));
+    if (Math.abs(p.t - bounceT) <= 0.05) return { t: p.t, x: p.x, y: ballR, z: p.z, method: "observed" };
+  }
   const t0 = points[0].t;
   // The delivery bounce is the FIRST low valley where the ball stops falling
   // and starts to rise. Taking the global minimum picked up a later shot
@@ -174,18 +180,23 @@ export function findBounce(points, { ballR = BALL_R } = {}) {
 }
 
 export function swingDirection(points, bounce, hand = "right") {
-  const moveM = relativeX(bounce.x, hand) - relativeX(points[0].x, hand);
+  // Swing is how far the ball left the straight line it set out on. A ball bowled
+  // across the pitch arrives wide of where it started without swinging at all.
+  const pre = points.filter((p) => p.t < bounce.t && Number.isFinite(p.x) && Number.isFinite(p.z));
+  const from = pre[0]?.z, run = from - bounce.z;
+  const bend = pre.length >= 8 && run > 3 ? fitPoly(pre.map((p) => (from - p.z) / run), pre.map((p) => relativeX(p.x, hand)), 2) : null;
+  const moveM = bend ? bend[2] : 0;
   const cm = Math.round(Math.abs(moveM) * 100);
-  const kind = Math.abs(moveM) < 0.08 ? "straight" : moveM < 0 ? "in" : "out";
+  const kind = Math.abs(moveM) < 0.1 ? "straight" : moveM < 0 ? "in" : "out";
   const label = {
-    straight: "Straight through",
+    straight: bend ? "Straight through" : "–",
     in: "Inswinger (into the batter)",
     out: "Outswinger (away from the batter)",
   }[kind];
   const lateral = kind === "straight"
     ? "little lateral movement"
     : `${cm} cm toward the ${moveM > 0 ? "off" : "leg"} side`;
-  return { kind, label, lateral, moveM, cm };
+  return { kind: bend ? kind : null, label, lateral, moveM, cm: bend ? cm : null };
 }
 
 function flightPath(points, bounce) {
@@ -194,8 +205,8 @@ function flightPath(points, bounce) {
   return [...before, { ...bounce, phase: "bounce" }, ...after];
 }
 
-export function bowlReport(points, { hand = "right", pitchLen = PITCH_M } = {}) {
-  const bounce = findBounce(points);
+export function bowlReport(points, { hand = "right", pitchLen = PITCH_M, bounceT = null } = {}) {
+  const bounce = findBounce(points, { bounceT });
   if (!bounce) return null;
   const lengthM = clamp(bounce.z, 0, pitchLen);
   const x = relativeX(bounce.x, hand);
@@ -255,8 +266,11 @@ export function validateBowl(report, points, {
  * exact moment a bat meets a ball. `bounceT` is optional so a clip that starts
  * at contact still works via the rise fallback.
  */
-export function findContact(points, { bounceT = null } = {}) {
-  if (!points || points.length < 4) return null;
+export function findContact(points, { bounceT = null, contactT = null, noContact = false } = {}) {
+  // The person detector can measure that the ball never reached the batter.
+  // A sharp turn somewhere else is then a bounce/net/fielding deflection, not
+  // a bat strike: never promote it to contact just because the pixel path kinks.
+  if (noContact || !points || points.length < 4) return null;
   const n = points.length;
   const vel = (from, to) => {
     const a = points[from], b = points[to];
@@ -268,6 +282,20 @@ export function findContact(points, { bounceT = null } = {}) {
     ? points.reduce((best, p, i) =>
       Math.abs(p.t - bounceT) < Math.abs(points[best].t - bounceT) ? i : best, 0)
     : -1;
+  // A batter detector can see a soft check or a deflected bat that leaves no
+  // sharp pixel jump. Its contact time is measured evidence, not a guess: use
+  // it when a tracked frame exists near that time. The bounce gate below still
+  // rejects a contact placed at the bounce.
+  if (Number.isFinite(contactT)) {
+    const at = points.reduce((best, p, i) =>
+      Math.abs(p.t - contactT) < Math.abs(points[best].t - contactT) ? i : best, 0);
+    // A measured contact time may coincide with the first tracked frame (a
+    // shot-only clip). Index 0 is valid here: no previous point is needed.
+    if (Math.abs(points[at].t - contactT) <= 0.09 && at >= 0 && at < n - 2) {
+      const thisT = points[at].t;
+      if (!Number.isFinite(bounceT) || thisT > bounceT + 0.02) return at;
+    }
+  }
   const start = bounceIdx >= 0 ? bounceIdx + 1 : 1;
 
   let best = null;
@@ -312,7 +340,7 @@ export function findContact(points, { bounceT = null } = {}) {
 }
 
 /** Ball-in-play gate for batting mode: no bat contact means no shot stats. */
-export function validateShot(shot, { minCarry = 1.5 } = {}) {
+export function validateShot(shot, { minCarry = 1.5, minLaunch = -30 } = {}) {
   if (!shot) return { ok: false, reason: "No bat contact / shot trajectory" };
   const nums = [shot.distance, shot.exitKmh, shot.launchAngle, shot.rms];
   if (nums.some((n) => !Number.isFinite(n)))
@@ -321,7 +349,7 @@ export function validateShot(shot, { minCarry = 1.5 } = {}) {
     return { ok: false, reason: "Ball did not travel off the bat" };
   if (shot.exitKmh < 15 || shot.exitKmh > 200)
     return { ok: false, reason: "Exit speed is outside a realistic range" };
-  if (shot.launchAngle < -30 || shot.launchAngle > 90)
+  if (shot.launchAngle < minLaunch || shot.launchAngle > 90)
     return { ok: false, reason: "Launch angle is outside a realistic range" };
   if (shot.rms > 3.5)
     return { ok: false, reason: "Tracked flight is too noisy to trust" };
@@ -412,13 +440,15 @@ export function shotDirection(launch, hand = "right", points = []) {
   };
 }
 
-export function shotReport(points, { hand = "right", ropeM = 65 } = {}) {
+export function shotReport(points, { hand = "right", ropeM = 65, drag, runOn = null, after = null } = {}) {
   if (!points || points.length < 3) return null;
-  const result = shotResult(points, { ropeM });
+  const result = shotResult(points, { ropeM, drag, runOn, after });
   if (!result) return null;
-  const launch = fitLaunch(points);
-  const direction = shotDirection(launch, hand, points);
-  return { ...result, launch, direction, directionQuality: directionQuality(points, launch, direction) };
+  const launch = fitLaunch(points, { runOn, drag: result.drag, after });
+  const seen = runOn?.length > points.length ? runOn : points;
+  // The long path is already one fitted line: its first frames add only noise.
+  const direction = shotDirection(launch, hand, seen === points ? points : []);
+  return { ...result, ...(seen !== points ? { grounded: true } : {}), launch, direction, directionQuality: directionQuality(seen, launch, direction) };
 }
 
 /**
