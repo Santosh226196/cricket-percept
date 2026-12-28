@@ -101,6 +101,9 @@ Phones and tablets get a single-column layout built around one action:
      its clip and full report. A ball that could not be measured says why, is not scored,
      and lets you enter what happened. Uploading the same video again does not score it twice.
      Videos over 9 seconds go this way when the engine is running.
+   - **Speed:** on a Mac with an M chip the graphics chip reads people, hands and bat four pictures at a
+     time (`read_together` in `service/turbo.py`), and a video of up to about 5 seconds is read once instead
+     of twice. The answers are those of the slower way (`service/test_same_answers.py`).
    - **Shot report:** the shot, its figures, the full shot list with each shot's share,
      and a wagon wheel in 3D (delivery, bounce, contact, shot and estimated roll, with
      playback) or 2D. A miss, a held result or an unmeasured direction still gets a

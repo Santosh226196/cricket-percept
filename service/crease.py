@@ -32,14 +32,50 @@ CAMERA_H = 1.6           # held at chest or eye height when nothing measures it
 PERSON_H = 1.6           # a batter in stance
 
 
+def _ranked(pictures, i):
+    """The i-th and (i+1)-th smallest value at every pixel, i from 0.
+
+    np.partition works pixel by pixel; comparing whole pictures gives the same
+    values many times sooner for the few dozen frames there are here.
+    """
+    q, n = list(pictures), len(pictures)
+    if i + 1 >= n:
+        i = n - 2
+    if n - i <= i + 2:                                   # fewer steps from the top
+        for p in range(n - 1, i - 1, -1):
+            for j in range(p):
+                q[j], q[p] = cv2.min(q[j], q[p]), cv2.max(q[j], q[p])
+    else:
+        for p in range(i + 2):
+            for j in range(p + 1, n):
+                q[p], q[j] = cv2.min(q[p], q[j]), cv2.max(q[p], q[j])
+    return q[i], q[i + 1]
+
+
+def _percentile(pictures, share):
+    """np.percentile(pictures, 100 * share, axis=0) of float pictures."""
+    if len(pictures) == 1:
+        return pictures[0]
+    at = share * (len(pictures) - 1)
+    i = min(int(at), len(pictures) - 2)
+    a, b = _ranked(pictures, i)
+    return a + (b - a) * np.float32(at - i)
+
+
+def _median(pictures):
+    """np.median(pictures, axis=0).astype(np.uint8) of 8-bit pictures."""
+    n = len(pictures)
+    a, b = _ranked(pictures, (n - 1) // 2)
+    return a if n % 2 else (a >> 1) + (b >> 1) + (a & b & 1)
+
+
 def background(frames):
     """Per-pixel median of a few frames: people who move disappear, the ground stays."""
     if not frames:
         return None
     if len(frames) < 3:
         return frames[0]
-    stack = np.stack(frames)
-    return np.vstack(pmap(lambda y: np.median(stack[:, y:y + 128], axis=0).astype(np.uint8), range(0, stack.shape[1], 128)))
+    return np.vstack(pmap(lambda y: _median([f[y:y + 64] for f in frames]), range(0, frames[0].shape[0], 64)))
 
 
 def _ridge(lab, w):
@@ -51,14 +87,18 @@ def _ridge(lab, w):
     k = max(1, int(round(w)))
     mean = cv2.blur(lab, (k, 1), borderType=cv2.BORDER_REPLICATE)
     gap = int(round(1.35 * k)) + 1
-    left = np.roll(mean, gap, axis=1)
-    right = np.roll(mean, -gap, axis=1)
-    a, b = mean - left, mean - right
-    same = np.where(np.sign(a) == np.sign(b), np.minimum(np.abs(a), np.abs(b)), 0.0)
-    out = np.sqrt((same ** 2).sum(axis=2))
-    out[:, :gap + k] = 0
-    out[:, -(gap + k):] = 0
-    return np.minimum(out, 40.0)
+    n, edge = lab.shape[1], gap + k
+    out = np.zeros(lab.shape[:2], np.float32)
+    if n <= 2 * edge:
+        return out
+    here = mean[:, edge:n - edge]
+    a, b = cv2.subtract(here, mean[:, k:n - edge - gap]), cv2.subtract(here, mean[:, edge + gap:n - k])
+    # The smaller of the two steps where both go the same way, else nothing.
+    up, down = cv2.max(cv2.min(a, b), 0), cv2.min(cv2.max(a, b), 0)
+    same = cv2.add(up, down)
+    x, y, z = cv2.split(cv2.multiply(same, same))
+    out[:, edge:n - edge] = np.minimum(np.sqrt(x + y + z), 40.0)
+    return out
 
 
 def _extent(column, top, foot):
@@ -134,8 +174,9 @@ def _one_wood(labs, xs, strong, bar, top, tall):
     return spread <= 85 if len(shades) == 3 else spread <= 28 and min(clear) >= 0.75 * max(clear)
 
 
-def _wicket_match(images, region, heights, need, cropped, showing, skip):
-    """The best match, skipping those starting near a place in `skip`. A place instead of a wicket: that match had the wrong shape or was not one wood."""
+def _wicket_match(images, region, heights, need, cropped, showing, skip, done):
+    """The best match, skipping those starting near a place in `skip`. A place instead of a wicket: that match had the wrong shape or was not one wood.
+    done: what was worked out per frame, for the next search in the same frames and region."""
     frames = images if isinstance(images, (list, tuple)) else [images]
     if not frames or not len(heights):
         return None
@@ -148,26 +189,35 @@ def _wicket_match(images, region, heights, need, cropped, showing, skip):
     # video) are enlarged: their stumps stand 8-10 px apart, and in whole-pixel
     # steps that alone put the wicket a tenth nearer or further than it is.
     k = min(2.0, 120.0 / float(np.median(heights)))
-    cuts = [f[y0:y1, x0:x1] for f in frames]
-    if k < 0.9 or k > 1.1:
-        cuts = [cv2.resize(c, None, fx=k, fy=k, interpolation=cv2.INTER_AREA if k < 1 else cv2.INTER_CUBIC) for c in cuts]
-    else:
+    if 0.9 <= k <= 1.1:
         k = 1.0
-    labs = pmap(lambda c: cv2.cvtColor(c, cv2.COLOR_BGR2LAB).astype(np.float32), cuts)
+
+    def lab(f):
+        c = f[y0:y1, x0:x1]
+        if k != 1.0:
+            c = cv2.resize(c, None, fx=k, fy=k, interpolation=cv2.INTER_AREA if k < 1 else cv2.INTER_CUBIC)
+        return cv2.cvtColor(c, cv2.COLOR_BGR2LAB).astype(np.float32)
+
+    def once(key, work):
+        if key not in done:
+            done[key] = work()
+        return done[key]
+    ids = [id(f) for f in frames]                        # the caller holds the frames: an id stays theirs
+    labs = pmap(lambda f: once((id(f), 'lab'), lambda: lab(f)), frames)
     h, w = labs[0].shape[:2]
-    ridges, best = {}, None
+    best = None
+
+    def stands_out(key):
+        each = pmap(lambda q: once((q[0], 'ridge', key), lambda: _ridge(q[1], key)), list(zip(ids, labs)))
+        r = np.vstack(pmap(lambda a: _percentile([e[a:a + 64] for e in each], 0.65), range(0, h, 64)))
+        return (r, np.vstack([np.zeros((1, w), np.float32), np.cumsum(r, axis=0)]),
+                np.vstack([np.zeros((1, w), np.float32), np.cumsum((r >= 4.0).astype(np.float32), axis=0)]))
     for tall in [float(q) * k for q in heights]:
         bar, step = tall * STUMP_D / STUMP_H, tall * SPACING / STUMP_H
         if bar < 1.5 or 2 * step + 4 * bar >= w:
             continue
         key = max(1, int(round(bar)))
-        if key not in ridges:
-            each = pmap(lambda q, key=key: _ridge(q, key), labs)
-            r = each[0] if len(each) == 1 else np.vstack(pmap(
-                lambda a, each=each: np.percentile([e[a:a + 64] for e in each], 65, axis=0).astype(np.float32), range(0, h, 64)))
-            ridges[key] = (r, np.vstack([np.zeros((1, w), np.float32), np.cumsum(r, axis=0)]),
-                           np.vstack([np.zeros((1, w), np.float32), np.cumsum((r >= 4.0).astype(np.float32), axis=0)]))
-        r, c, on = ridges[key]
+        r, c, on = once((tuple(ids), key), lambda key=key: stands_out(key))
         seen = int(round(tall * (showing if cropped else 1.0)))
         pad = max(2, int(round(tall * 0.12)))
         tops = np.arange(pad, h - seen + 1, max(1, int(tall / 60)))
@@ -183,8 +233,9 @@ def _wicket_match(images, region, heights, need, cropped, showing, skip):
         bars = (inside - (above if cropped else np.maximum(above, below))) * np.clip((cover - 0.45) / 0.35, 0, 1)
         s = int(round(step))
         left, mid, right = bars[:, :w - 2 * s], bars[:, s:w - s], bars[:, 2 * s:]
-        trio = np.sort(np.stack([left, mid, right]), axis=0)
-        score = trio[2] * 0.4 + trio[1] * 0.4 + np.maximum(trio[0], 0) * 0.2 if need == 2 else trio[0]
+        weak, strong = np.minimum(left, mid), np.maximum(left, mid)
+        least = np.minimum(weak, right)
+        score = np.maximum(strong, right) * 0.4 + np.maximum(weak, np.minimum(strong, right)) * 0.4 + np.maximum(least, 0) * 0.2 if need == 2 else least
         for x in skip:
             m = int((x - x0) * k)
             score[:, max(0, m - s // 2):max(0, m + s // 2 + 1)] = -1.0
@@ -198,7 +249,7 @@ def _wicket_match(images, region, heights, need, cropped, showing, skip):
     strong = [v >= max(5.0, 0.4 * max(best['bars'])) for v in best['bars']]
     if sum(strong) < need or best['score'] < 6.0:
         return None
-    r = ridges[best['key']][0]
+    r = done[(tuple(ids), best['key'])][0]
     tall, foot = best['tall'], best['top'] + best['tall']
     ends = [_extent(r[:, x], best['top'], min(h, foot)) for x, ok in zip(best['x'], strong) if ok]
     ends = [e for e in ends if e]
@@ -250,7 +301,7 @@ def _wicket_match(images, region, heights, need, cropped, showing, skip):
 # ---------------------------------------------------------------- the camera
 
 
-def find_wicket(images, region, heights, need=2, cropped=False, showing=0.45):
+def find_wicket(images, region, heights, need=2, cropped=False, showing=0.45, done=None):
     """Three evenly spaced upright bars with the proportions of a wicket.
 
     images: one picture, or frames of a still camera. A stump the batter hides in
@@ -260,11 +311,12 @@ def find_wicket(images, region, heights, need=2, cropped=False, showing=0.45):
     showing: with `cropped`, the share of a stump that is in the picture at least.
     Returns the wicket in image pixels, or None. One hidden stump is allowed when
     need=2: its place follows from the other two.
+    done: a dict shared by searches with the same region and heights.
     """
-    skip = []
+    skip, done = [], {} if done is None else done
     for _ in range(4):
         # A second choice has to show all three stumps.
-        got = _wicket_match(images, region, heights, 3 if skip else need, cropped, showing, skip)
+        got = _wicket_match(images, region, heights, 3 if skip else need, cropped, showing, skip, done)
         if not isinstance(got, float):
             return got
         skip.append(got)
@@ -282,17 +334,17 @@ def agreed_wicket(frames, region, heights):
         return find_wicket(frames, region, heights)
     same = lambda p, q: (abs(p['x'][1] - q['x'][1]) < 0.35 * p['step'] and abs(p['tall'] / q['tall'] - 1) < 0.1  # noqa: E731
                          and abs(p['top'] - q['top']) < 0.1 * p['tall'])   # not the foot: a shoe in front stretches it
-    n, votes, best = len(frames), [], []
+    n, votes, best, done = len(frames), [], [], {}
     # Before the swing the batter often leaves all three stumps free: early, middle and late are asked too.
     for sets in ([frames[k::3] for k in range(3)], [frames[k * n // 3:(k + 1) * n // 3] for k in range(3)]):
-        votes += [v for v in (find_wicket(q, region, heights) for q in sets) if v]
+        votes += [v for v in (find_wicket(q, region, heights, done=done) for q in sets) if v]
         groups = [[q for q in votes if same(p, q)] for p in votes]
         best = max(groups, key=lambda g: (max(q['seen'] for q in g), len(g), sum(q['seen'] for q in g)), default=[])
         if len(best) >= 2 and max(q['seen'] for q in best) == 3:
             break
     # Two stumps alone do not tell which of the three is hidden: somewhere all of them have to show.
     if len(best) < 2 or max(q['seen'] for q in best) < 3:
-        whole = find_wicket(frames, region, heights)
+        whole = find_wicket(frames, region, heights, done=done)
         if not whole or whole['seen'] < 3:
             return None
         backed = [v for v in votes if v['seen'] == 3 and same(whole, v)]

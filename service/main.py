@@ -29,7 +29,7 @@ from live_analysis import analyse_live_frames
 from over import BallFinder, Recording, video_seconds
 from remote import RemoteHub, normalize_code, normalize_role
 from source import make_source
-from turbo import CREW, First, Stopped, crew_map, give_way, run_until, use_cores
+from turbo import CREW, First, Stopped, crew_map, give_way, read_together, run_until, use_cores
 
 SOURCE = os.getenv('SOURCE', 'sample.mp4')
 AUTO_GAP = float(os.getenv('AUTO_GAP', '8'))
@@ -140,7 +140,13 @@ def _warm_up():
         players.batter_hands(blank, [200, 100, 440, 600])
         # The chip prepares itself once per picture shape, about a second: this is the
         # shape of the batter's close-up.
-        players.bat_boxes(np.zeros((850, 1000, 3), np.uint8))
+        for shape in ((850, 1000, 3), (700, 700, 3)):            # ... and of the part round the hands
+            close = np.zeros(shape, np.uint8)
+            read_together(players._bats_model(), [close], conf=0.03, classes=players.BAT_CLASSES, imgsz=640)
+            read_together(players._pose_model(), [close], **players.POSE_SETTINGS)
+            people = players.PeopleReader()
+            people.read(0, close)
+            people.finish()
         together = threading.Barrier(CREW)                   # one blank picture for every worker, not all for one
 
         def get_ready(_):

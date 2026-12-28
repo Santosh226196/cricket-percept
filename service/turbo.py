@@ -91,6 +91,9 @@ class First:
         global _busy
         with _busy_lock:
             _busy -= 1
+            last = not _busy
+        if last:
+            _hand_back()
 
 
 def give_way(limit=60.0):
@@ -196,6 +199,90 @@ def pick_on_processor(model):
         return x.cpu() if hasattr(x, 'cpu') else type(x)(move(v) for v in x) if isinstance(x, (list, tuple)) else x
     # Only the first part of (boxes, training extras) is ever read.
     tool.postprocess = lambda raw, *args, **kw: pick((move(raw[0]),) if isinstance(raw, (list, tuple)) else move(raw), *args, **kw)
+
+
+TOGETHER = 4              # pictures the chip reads at once: the same boxes in two thirds of the time
+_chip = {}                # its own copies of the models: one that changes between chip and processor starts over
+
+
+def same_input(picture, side=640):
+    """Pictures with the same answer reach a model at the same size, so they can be read together."""
+    h, w = picture.shape[:2]
+    r = side / max(h, w)
+    sides = [n + (side - n) % 32 for n in (int(round(h * r)), int(round(w * r)))]
+    return 'square' if sides == [side, side] else (h, w)
+
+
+def on_chip(model):
+    """True when read_together() can use the graphics chip for this model."""
+    return isinstance(getattr(model, 'ckpt_path', None), str) and type(model).__module__.startswith('ultralytics') \
+        and _chip.get(model.ckpt_path, True) and fast_device() == 'mps'
+
+
+def read_together(model, pictures, **settings):
+    """The model's results for at most TOGETHER pictures that are alike in same_input()."""
+    if on_chip(model):
+        # The chip prepares itself for every new number of pictures: always give it the same.
+        batch = pictures + pictures[-1:] * (TOGETHER - len(pictures))
+        with gpu:
+            try:
+                key = (model.ckpt_path, tuple(settings.get('classes') or ()))
+                if key not in _chip:
+                    import torch
+                    torch.mps.empty_cache()          # weights in a block of working memory would keep all of it
+                    _chip[key] = type(model)(model.ckpt_path)
+                    _chip[key].model.to('mps')
+                copy = _chip[key]
+                words = getattr(copy.model, 'txt_feats', None)
+                if words is not None and len(words) != len(batch):
+                    # One row of words per picture, really there: the model's own way to
+                    # repeat them ends the process on this chip.
+                    copy.model.txt_feats = words[:1].repeat(len(batch), 1, 1)
+                pick_on_processor(copy)
+                return copy.predict(batch, verbose=False, device='mps', **settings)[:len(pictures)]
+            except Exception:  # noqa: BLE001 - the chip refused: carry on without it
+                _chip[model.ckpt_path] = False
+    return [res for found in crew_map(lambda p: own(model).predict(p, verbose=False, **settings), pictures) for res in found]
+
+
+class Together:
+    """Collects pictures for read_together(). Use it from one thread."""
+
+    def __init__(self, done, model, **settings):
+        """done(tag, result) is called for every picture, a few pictures after it was added."""
+        self.done, self.model, self.settings, self.waiting = done, model, settings, {}
+
+    def add(self, tag, picture):
+        group = self.waiting.setdefault(same_input(picture), [])
+        group.append((tag, picture))
+        if len(group) == TOGETHER:
+            self._read(group)
+
+    def _read(self, group):
+        still_wanted()
+        now, group[:] = list(group), []
+        for (tag, _), res in zip(now, read_together(self.model, [p for _, p in now], **self.settings)):
+            self.done(tag, res)
+
+    def finish(self):
+        for group in list(self.waiting.values()):
+            if group:
+                self._read(group)
+
+
+def _hand_back():
+    """Give the chip's working memory back, about 1 GB: the Mac shares it with every other program."""
+    if not any(isinstance(key, tuple) for key in _chip):
+        return
+    with gpu:
+        for key, model in _chip.items():
+            if isinstance(key, tuple) and getattr(model, 'predictor', None):
+                model.predictor.batch = model.predictor.results = None
+        try:
+            import torch
+            torch.mps.empty_cache()
+        except Exception:  # noqa: BLE001 - only memory
+            pass
 
 
 def fast_device():

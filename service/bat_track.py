@@ -49,9 +49,19 @@ def _standing(times, hands, boxes, m):
     """Boxes of things that stay where they are while the hands do not: stumps, net cords, poles."""
     off = [(i, b) for i, bs in enumerate(boxes) for b in bs if hands[i] is not None and _gap(b, hands[i]) > OFF_HANDS_M * m]
     need = max(3, len(times) // 10)
+    if not off:
+        return []
+    frame, box = np.array([i for i, _ in off]), np.array([b[:4] for _, b in off], float)
+    at = np.array(times, float)[frame]
+    size = (box[:, 2] - box[:, 0]) * (box[:, 3] - box[:, 1])
+    starts = np.flatnonzero(np.r_[True, frame[1:] != frame[:-1]])          # the boxes of one frame count once
     out = []
-    for i, b in off:
-        if len({j for j, o in off if abs(times[j] - times[i]) >= APART_S and _iou(b, o) > 0.5}) >= need:
+    for n, (_, b) in enumerate(off):
+        w = np.minimum(box[:, 2], b[2]) - np.maximum(box[:, 0], b[0])
+        h = np.minimum(box[:, 3], b[3]) - np.maximum(box[:, 1], b[1])
+        both = np.maximum(w, 0) * np.maximum(h, 0)
+        same = (both > 0.5 * np.maximum(1e-6, size[n] + size - both)) & (np.abs(at - at[n]) >= APART_S)
+        if np.logical_or.reduceat(same, starts).sum() >= need:
             out.append(b)
     return out
 

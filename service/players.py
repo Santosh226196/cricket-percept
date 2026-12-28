@@ -25,7 +25,7 @@ from ball_colour import CAMERA_M
 from bat_track import Moving, follow_bat, shrink
 
 from config import vision_config
-from turbo import crew, fast_device, gpu, hand, own, pick_on_processor, still_wanted
+from turbo import Together, hand, on_chip, own, still_wanted
 
 DEFAULT_MODEL = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'models', 'yolo11n.pt')
 # The bundled pose weights also emit person boxes (COCO class 0). Use them when
@@ -276,63 +276,106 @@ def detect_bat_near(frame, batter_box, conf=0.15):
 
 BAT_MODEL = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'models', 'yolov8s-worldv2.pt')
 _bat_model = None
-_bat_device = None
 _bat_error = ''
 
 
-def bat_boxes(picture, conf=0.05):
-    """Bat boxes [x1, y1, x2, y2, score] in a full-size close-up of the batter.
-
-    The larger model sees the bat through most of a swing when it is given source
-    pixels; most boxes are weak, so follow_bat() decides which ones are the bat.
-    """
-    global _bat_model, _bat_error, _bat_device
+def _bats_model():
+    """The larger model that sees the bat in a full-size close-up, or None."""
+    global _bat_model, _bat_error
     path = os.getenv('BAT_MODEL', '').strip() or BAT_MODEL
     if path.lower() == 'off' or _bat_error or not os.path.exists(path):
-        return []
+        return None
     if _bat_model is None:
         try:
             from ultralytics import YOLO  # optional dependency
-            _bat_model, _bat_device = YOLO(path), fast_device()
+            _bat_model = YOLO(path)
         except Exception as exc:  # noqa: BLE001
             _bat_error = str(exc)
-            return []
-    out = []
-    ask = lambda dev: _bat_model.predict(picture, conf=conf, classes=BAT_CLASSES, imgsz=640, verbose=False, **({'device': dev} if dev else {}))  # noqa: E731
-    with gpu:
-        pick_on_processor(_bat_model)
-        try:
-            found = ask(_bat_device)
-        except Exception:  # noqa: BLE001 - the GPU refused: carry on without it
-            _bat_device = 'cpu'
-            found = ask(_bat_device)
-    for res in found:
-        for box in getattr(res, 'boxes', []) or []:
-            out.append([*[float(v) for v in box.xyxy[0]], float(box.conf[0])])
-    return out
+    return _bat_model
 
 
-def bat_near_hands(picture, hands, metre, conf=0.03):
-    """bat_boxes() of the close-up, and again of the part a bat in these hands can reach.
+class SwingReader:
+    """Hands and bat boxes in the close-ups of one swing. Everything here runs on one thread.
 
-    The part looks larger to the model, so a blurred or end-on bat is found that it
-    misses in the whole; a blade above the shoulder is found better in the whole.
-    hands: a future of batter_hands(); metre: pixels.
+    For the bat each close-up is read whole, and again the part a bat in these hands can
+    reach. The part looks larger to the model, so a blurred or end-on bat is found that it
+    misses in the whole; a blade above the shoulder is found better in the whole. Most
+    boxes are weak: follow_bat() decides which ones are the bat.
     """
-    found = hands.result()
-    if found is None:
-        return []
-    whole = bat_boxes(picture, conf)
-    h, w = picture.shape[:2]
-    r = 1.15 * metre
-    x0, y0 = int(max(0, found['u'] - r)), int(max(0, found['v'] - r))
-    x1, y1 = int(min(w, found['u'] + r)), int(min(h, found['v'] + r))
-    if x1 - x0 < 32 or y1 - y0 < 32:
-        return whole
-    return whole + [[b[0] + x0, b[1] + y0, b[2] + x0, b[3] + y0, b[4]] for b in bat_boxes(np.ascontiguousarray(picture[y0:y1, x0:x1]), conf)]
+
+    def __init__(self, metre, conf=0.03):
+        """metre: pixels of a close-up."""
+        self.metre, self.hands, self.found = metre, {}, {}
+        self.poses = Together(self._posed, _pose_model(), **POSE_SETTINGS)
+        model = _bats_model()
+        self.bats = model and Together(self._boxes, model, conf=conf, classes=BAT_CLASSES, imgsz=640)
+
+    def frame(self, i, picture, batter_box):
+        self.hands[i], self.found[i] = None, [[], []]
+        x0, y0, x1, y1 = _crop_box(picture, batter_box)
+        if x1 - x0 >= 16 and y1 - y0 >= 16:
+            self.poses.add((i, picture, batter_box, x0, y0), picture[y0:y1, x0:x1])
+
+    def _posed(self, tag, res):
+        i, picture, batter_box, x0, y0 = tag
+        found = self.hands[i] = _hands_in([res], batter_box, x0, y0)
+        if found is None or self.bats is None:
+            return
+        self.bats.add((i, 0, 0, 0), picture)
+        h, w = picture.shape[:2]
+        r = 1.15 * self.metre
+        x0, y0 = int(max(0, found['u'] - r)), int(max(0, found['v'] - r))
+        x1, y1 = int(min(w, found['u'] + r)), int(min(h, found['v'] + r))
+        if x1 - x0 >= 32 and y1 - y0 >= 32:
+            self.bats.add((i, 1, x0, y0), np.ascontiguousarray(picture[y0:y1, x0:x1]))
+
+    def _boxes(self, tag, res):
+        i, which, x0, y0 = tag
+        self.found[i][which] = [[b[0] + x0, b[1] + y0, b[2] + x0, b[3] + y0, b[4]] for b in _boxes_of(res)]
+
+    def finish(self):
+        """{frame: (hands or None, bat boxes)}"""
+        self.poses.finish()
+        if self.bats is not None:
+            self.bats.finish()
+        return {i: (self.hands[i], whole + part) for i, (whole, part) in self.found.items()}
 
 
-_bats = ThreadPoolExecutor(max_workers=1)
+def _boxes_of(res):
+    boxes = getattr(res, 'boxes', None)
+    return [] if boxes is None or not len(boxes) else [[*q[:4], q[4]] for q in boxes.data.tolist()]
+
+
+_chip_jobs = ThreadPoolExecutor(max_workers=1)
+
+
+class PeopleReader:
+    """detect_people() with the bats, for many pictures: read(tag, picture) for each, then finish()."""
+
+    def __init__(self):
+        self.found, self.jobs = {}, []
+        self.reader = Together(self._done, _yolo_person(), conf=vision_config().person_conf, classes=[COCO_PERSON] + BAT_CLASSES)
+
+    @staticmethod
+    def ready():
+        """True when the graphics chip can do it; else the workers are quicker."""
+        return on_chip(_yolo_person())
+
+    def _done(self, tag, res):
+        out, bats = [], []
+        for box, cls in zip(_boxes_of(res), res.boxes.cls.tolist()):
+            (bats if int(cls) in BAT_CLASSES else out).append(box)
+        self.found[tag] = (out, 'yolo', bats)
+
+    def read(self, tag, picture):
+        self.jobs.append(hand(_chip_jobs, self.reader.add, tag, picture))
+
+    def finish(self):
+        """{tag: (people, 'yolo', bats)}"""
+        for job in self.jobs:
+            job.result()
+        hand(_chip_jobs, self.reader.finish).result()
+        return self.found
 
 
 def closeup_swing(times, batter_box, hires, centre_t, before, after, contact=None, beside=None, ball=None, stills=None):
@@ -349,22 +392,27 @@ def closeup_swing(times, batter_box, hires, centre_t, before, after, contact=Non
     at = [i for i, t in enumerate(times) if centre_t - before <= t <= centre_t + after]
     x1, y1, x2, y2 = batter_box[:4]
     h, cx = y2 - y1, (x1 + x2) / 2
-    rows, boxes, jobs, small, shots = [], [], {}, [], []
+    rows, boxes, jobs, small, shots, reader = [], [], {}, [], [], None
 
     def look(i, shot):
-        # Bat and hands are read side by side, while the next frame is still being decoded.
+        # Hands and bat are read while the next frame is still being decoded.
+        nonlocal reader
         pic, ox, oy, k = shot
         if pic.size:
-            hands = crew(batter_hands, pic, [(x1 - ox) * k, (y1 - oy) * k, (x2 - ox) * k, (y2 - oy) * k])
-            jobs[i] = (hands, hand(_bats, bat_near_hands, pic, hands, h / PERSON_M * k), ox, oy, k, shrink(pic, h / PERSON_M * k),
+            reader = reader or SwingReader(h / PERSON_M * k)
+            box = [(x1 - ox) * k, (y1 - oy) * k, (x2 - ox) * k, (y2 - oy) * k]
+            jobs[i] = (hand(_chip_jobs, reader.frame, i, pic, box), ox, oy, k, shrink(pic, h / PERSON_M * k),
                        shrink(pic, h / PERSON_M * k, STILL_METRE) if stills is not None else None)
 
     hires.closeups(at, (cx - h, y1 - h * 0.55, cx + h, y2 + h * 0.15), look, beside)
+    for job in jobs.values():
+        job[0].result()
+    read = hand(_chip_jobs, reader.finish).result() if reader else {}
     for i in at:
         if i not in jobs:
             continue
-        hands, bats, ox, oy, k, tiny, shown = jobs[i]
-        hands, bats = hands.result(), bats.result()
+        _, ox, oy, k, tiny, shown = jobs[i]
+        hands, bats = read[i]
         if hands is None:
             continue
         back = lambda p, k=k, ox=ox, oy=oy: [p[0] / k + ox, p[1] / k + oy]  # noqa: E731
@@ -528,9 +576,17 @@ def batter_hands(frame, batter_box, min_conf=0.3):
     cx1, cy1, cx2, cy2 = _crop_box(frame, batter_box)
     if cx2 - cx1 < 16 or cy2 - cy1 < 16:
         return None
+    return _hands_in(model.predict(frame[cy1:cy2, cx1:cx2], verbose=False, **POSE_SETTINGS), batter_box, cx1, cy1, min_conf)
+
+
+POSE_SETTINGS = {'conf': 0.25, 'imgsz': 640}
+
+
+def _hands_in(results, batter_box, cx1, cy1, min_conf=0.3):
+    """batter_hands() from the pose model's results for a cut-out that starts at (cx1, cy1)."""
     bcx, bcy = (batter_box[0] + batter_box[2]) / 2 - cx1, (batter_box[1] + batter_box[3]) / 2 - cy1
     best = None
-    for res in model.predict(frame[cy1:cy2, cx1:cx2], conf=0.25, imgsz=640, verbose=False):
+    for res in results:
         kps = getattr(res, 'keypoints', None)
         if kps is None or kps.data is None or not len(kps.data):
             continue
